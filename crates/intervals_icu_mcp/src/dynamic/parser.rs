@@ -57,9 +57,8 @@ pub fn parse_openapi_spec(
                 .map(ToOwned::to_owned)
                 .unwrap_or_else(|| generate_operation_name(method_name, path));
 
-            let method = match method_name.to_ascii_uppercase().parse::<reqwest::Method>() {
-                Ok(m) => m,
-                Err(_) => continue,
+            let Ok(method) = method_name.to_ascii_uppercase().parse::<reqwest::Method>() else {
+                continue;
             };
 
             let description = op
@@ -127,13 +126,12 @@ pub fn parse_openapi_spec(
 fn extract_operation_tags(op: &Map<String, Value>) -> Vec<String> {
     op.get("tags")
         .and_then(Value::as_array)
-        .map(|arr| {
+        .map_or_default(|arr| {
             arr.iter()
                 .filter_map(Value::as_str)
                 .map(ToOwned::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn should_filter_operation(

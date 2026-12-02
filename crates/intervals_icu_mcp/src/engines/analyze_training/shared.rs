@@ -375,12 +375,11 @@ pub fn requested_metrics(input: &Value) -> Vec<String> {
     input
         .get("metrics")
         .and_then(Value::as_array)
-        .map(|items| {
+        .map_or_default(|items| {
             items
                 .iter()
                 .filter_map(Value::as_str)
                 .map(str::to_lowercase)
                 .collect::<Vec<_>>()
         })
-        .unwrap_or_default()
 }

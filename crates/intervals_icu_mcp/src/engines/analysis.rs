@@ -415,19 +415,19 @@ mod tests {
             duration_minutes: 60,
             ..Default::default()
         };
-        assert!(matches!(
+        std::assert_matches!(
             AnalysisEngine::grade_workout(&perfect, Some(&planned)),
             WorkoutGrade::A
-        ));
+        );
 
         let close = WorkoutMetrics {
             duration_minutes: 65,
             ..Default::default()
         };
-        assert!(matches!(
+        std::assert_matches!(
             AnalysisEngine::grade_workout(&close, Some(&planned)),
             WorkoutGrade::B
-        ));
+        );
     }
 
     #[test]
@@ -459,7 +459,7 @@ mod tests {
         let trend = AnalysisEngine::analyze_trend(&data, 30, "Volume");
         assert!(trend.is_some());
         let trend = trend.unwrap();
-        assert!(matches!(trend.direction, TrendDirection::Increasing));
+        std::assert_matches!(trend.direction, TrendDirection::Increasing);
     }
 
     #[test]
@@ -474,50 +474,50 @@ mod tests {
             duration_minutes: 62,
             ..Default::default()
         };
-        assert!(matches!(
+        std::assert_matches!(
             AnalysisEngine::grade_workout(&perfect, Some(&planned)),
             WorkoutGrade::A
-        ));
+        );
 
         // Grade B: Within 10%
         let close = WorkoutMetrics {
             duration_minutes: 65,
             ..Default::default()
         };
-        assert!(matches!(
+        std::assert_matches!(
             AnalysisEngine::grade_workout(&close, Some(&planned)),
             WorkoutGrade::B
-        ));
+        );
 
         // Grade C: Within 20%
         let moderate = WorkoutMetrics {
             duration_minutes: 70,
             ..Default::default()
         };
-        assert!(matches!(
+        std::assert_matches!(
             AnalysisEngine::grade_workout(&moderate, Some(&planned)),
             WorkoutGrade::C
-        ));
+        );
 
         // Grade D: Within 30%
         let off = WorkoutMetrics {
             duration_minutes: 75,
             ..Default::default()
         };
-        assert!(matches!(
+        std::assert_matches!(
             AnalysisEngine::grade_workout(&off, Some(&planned)),
             WorkoutGrade::D
-        ));
+        );
 
         // Grade F: More than 30% off
         let fail = WorkoutMetrics {
             duration_minutes: 85,
             ..Default::default()
         };
-        assert!(matches!(
+        std::assert_matches!(
             AnalysisEngine::grade_workout(&fail, Some(&planned)),
             WorkoutGrade::F
-        ));
+        );
     }
 
     #[test]
@@ -527,20 +527,20 @@ mod tests {
             hr_drift_percent: Some(4.0),
             ..Default::default()
         };
-        assert!(matches!(
+        std::assert_matches!(
             AnalysisEngine::grade_workout(&metrics, None),
             WorkoutGrade::A
-        ));
+        );
 
         let metrics_high_drift = WorkoutMetrics {
             duration_minutes: 60,
             hr_drift_percent: Some(8.0),
             ..Default::default()
         };
-        assert!(matches!(
+        std::assert_matches!(
             AnalysisEngine::grade_workout(&metrics_high_drift, None),
             WorkoutGrade::B
-        ));
+        );
     }
 
     #[test]
@@ -718,10 +718,7 @@ mod tests {
         ];
         let trend = AnalysisEngine::analyze_trend(&increasing_data, 30, "Test");
         assert!(trend.is_some());
-        assert!(matches!(
-            trend.unwrap().direction,
-            TrendDirection::Increasing
-        ));
+        std::assert_matches!(trend.unwrap().direction, TrendDirection::Increasing);
 
         // Decreasing trend
         let decreasing_data = vec![
@@ -732,10 +729,7 @@ mod tests {
         ];
         let trend = AnalysisEngine::analyze_trend(&decreasing_data, 30, "Test");
         assert!(trend.is_some());
-        assert!(matches!(
-            trend.unwrap().direction,
-            TrendDirection::Decreasing
-        ));
+        std::assert_matches!(trend.unwrap().direction, TrendDirection::Decreasing);
 
         // Stable trend - values very close together (slope < 0.05)
         let stable_data = vec![
@@ -746,7 +740,7 @@ mod tests {
         ];
         let trend = AnalysisEngine::analyze_trend(&stable_data, 30, "Test");
         assert!(trend.is_some());
-        assert!(matches!(trend.unwrap().direction, TrendDirection::Stable));
+        std::assert_matches!(trend.unwrap().direction, TrendDirection::Stable);
     }
 
     #[test]

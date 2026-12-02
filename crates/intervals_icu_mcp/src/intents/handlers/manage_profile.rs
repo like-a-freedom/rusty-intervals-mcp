@@ -56,12 +56,11 @@ fn primary_sport_setting<'a>(
             setting
                 .get("types")
                 .and_then(Value::as_array)
-                .map(|types| {
+                .is_some_and(|types| {
                     types.iter().any(|value| {
                         matches!(value.as_str(), Some("Run" | "TrailRun" | "VirtualRun"))
                     })
                 })
-                .unwrap_or(false)
         })
         .or_else(|| settings.first().copied())
 }

@@ -35,7 +35,7 @@ async fn legacy_jwt_replays_only_its_own_result() {
             athlete_id: "i123".into(),
             encrypted_api_key: Some(state.jwt_manager.encrypt_credential(api_key).unwrap()),
         };
-        let claims = Claims::with_custom_claims(custom, Duration::from_secs(3600))
+        let claims = Claims::with_custom_claims(custom, Duration::from_hours(1))
             .with_issuer("intervals-icu-mcp")
             .with_audience("intervals-icu-mcp")
             .with_subject("i123");

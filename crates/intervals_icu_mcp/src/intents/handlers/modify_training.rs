@@ -119,8 +119,7 @@ impl ModifyTrainingHandler {
             || event
                 .description
                 .as_ref()
-                .map(|description| description.to_lowercase().contains(&needle))
-                .unwrap_or(false)
+                .is_some_and(|description| description.to_lowercase().contains(&needle))
     }
 
     fn parse_duration_to_seconds(duration: &str) -> Result<i64, IntentError> {

@@ -533,7 +533,7 @@ mod tests {
             .await
             .expect("install failure trigger");
 
-        assert!(matches!(
+        std::assert_matches!(
             registry
                 .record(record(
                     "jti-fail",
@@ -543,7 +543,7 @@ mod tests {
                 ))
                 .await,
             Err(TokenRegistryError::Storage)
-        ));
+        );
         assert!(
             registry
                 .find("jti-fail")
@@ -579,10 +579,10 @@ mod tests {
             .await
             .expect("install failure trigger");
 
-        assert!(matches!(
+        std::assert_matches!(
             registry.revoke("jti-revoke").await,
             Err(TokenRegistryError::Storage)
-        ));
+        );
         assert!(
             !registry
                 .find("jti-revoke")
@@ -609,7 +609,7 @@ mod tests {
             .await
             .expect("record revoked token");
 
-        assert!(matches!(
+        std::assert_matches!(
             registry
                 .record(record(
                     "same-jti",
@@ -619,7 +619,7 @@ mod tests {
                 ))
                 .await,
             Err(TokenRegistryError::Storage)
-        ));
+        );
         assert!(
             registry
                 .find("same-jti")
@@ -644,9 +644,9 @@ mod tests {
             .await
             .expect("remove token table to inject read failure");
 
-        assert!(matches!(
+        std::assert_matches!(
             registry.find("jti-read-fail").await,
             Err(TokenRegistryError::Storage)
-        ));
+        );
     }
 }

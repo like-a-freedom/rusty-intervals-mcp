@@ -226,8 +226,7 @@ pub async fn analyze_period(
             .filter(|a| {
                 a.name
                     .as_ref()
-                    .map(|n| n.to_lowercase().contains(&desc_lower))
-                    .unwrap_or(false)
+                    .is_some_and(|n| n.to_lowercase().contains(&desc_lower))
             })
             .collect()
     } else {
@@ -268,9 +267,8 @@ pub async fn analyze_period(
         .iter()
         .filter_map(|activity| parse_activity_date(&activity.start_date_local))
         .min();
-    let load_history_sufficient = earliest_activity_date
-        .map(|date| date <= load_window.start_date)
-        .unwrap_or(false);
+    let load_history_sufficient =
+        earliest_activity_date.is_some_and(|date| date <= load_window.start_date);
 
     let api_load_snapshot = wellness_for_end_date
         .as_ref()
@@ -291,9 +289,9 @@ pub async fn analyze_period(
             .activities
             .iter()
             .filter(|activity| {
-                parse_activity_date(&activity.start_date_local)
-                    .map(|date| date >= load_window.start_date && date <= load_window.end_date)
-                    .unwrap_or(false)
+                parse_activity_date(&activity.start_date_local).is_some_and(|date| {
+                    date >= load_window.start_date && date <= load_window.end_date
+                })
             })
             .collect::<Vec<_>>();
         let daily_loads =
@@ -307,7 +305,7 @@ pub async fn analyze_period(
         period_context
             .metrics
             .load_management
-            .get_or_insert_with(Default::default)
+            .get_or_insert_default()
             .acwr = Some(api_acwr);
     }
 
@@ -397,8 +395,7 @@ pub async fn analyze_period(
         .metrics
         .volume
         .as_ref()
-        .map(|volume| volume.weekly_avg_hours)
-        .unwrap_or_default();
+        .map_or_default(|volume| volume.weekly_avg_hours);
 
     let period = period.into_iter().cloned().collect();
     let previous_period = previous_period.into_iter().cloned().collect();

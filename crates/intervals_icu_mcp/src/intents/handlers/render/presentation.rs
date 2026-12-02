@@ -771,8 +771,8 @@ pub fn append_stream_insights(content: &mut Vec<ContentBlock>, streams: Option<&
         .collect::<Vec<_>>();
 
     rows.sort_by(|left, right| {
-        let left_name = left.first().map(String::as_str).unwrap_or_default();
-        let right_name = right.first().map(String::as_str).unwrap_or_default();
+        let left_name = left.first().map_or_default(String::as_str);
+        let right_name = right.first().map_or_default(String::as_str);
 
         stream_priority(left_name)
             .cmp(&stream_priority(right_name))

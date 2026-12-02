@@ -115,18 +115,15 @@ impl ManageGearHandler {
         let filtered: Vec<&Value> = gear_array
             .iter()
             .filter(|g| {
-                g.get("type")
-                    .and_then(|t| t.as_str())
-                    .map(|t| {
-                        let normalized = match t {
-                            "Shoes" | "CyclingShoes" => "Shoes",
-                            "Bike" | "Trainer" => "Bike",
-                            "Computer" => "Watch",
-                            _ => "Other",
-                        };
-                        normalized == type_filter
-                    })
-                    .unwrap_or(false)
+                g.get("type").and_then(|t| t.as_str()).is_some_and(|t| {
+                    let normalized = match t {
+                        "Shoes" | "CyclingShoes" => "Shoes",
+                        "Bike" | "Trainer" => "Bike",
+                        "Computer" => "Watch",
+                        _ => "Other",
+                    };
+                    normalized == type_filter
+                })
             })
             .collect();
 
@@ -304,8 +301,7 @@ impl ManageGearHandler {
         let target_gear = gear_array.iter().find(|g| {
             g.get("name")
                 .and_then(|n| n.as_str())
-                .map(|n| n.to_lowercase() == gear_name.to_lowercase())
-                .unwrap_or(false)
+                .is_some_and(|n| n.to_lowercase() == gear_name.to_lowercase())
         });
 
         if let Some(gear) = target_gear {

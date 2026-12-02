@@ -450,8 +450,7 @@ pub mod mock {
             self.observations
                 .wellness_last_days_back
                 .lock()
-                .map(|opt| opt.map_or_else(Vec::new, |d| vec![Some(d)]))
-                .unwrap_or_default()
+                .map_or_default(|opt| opt.map_or_default(|d| vec![Some(d)]))
         }
     }
 
@@ -2765,8 +2764,8 @@ mod tests {
         let missing = clone_intervals_error(&IntervalsError::NotFound("missing".into()));
         let auth = clone_intervals_error(&IntervalsError::Auth("forbidden".into()));
 
-        assert!(matches!(missing, IntervalsError::NotFound(message) if message == "missing"));
-        assert!(matches!(auth, IntervalsError::Auth(message) if message == "forbidden"));
+        std::assert_matches!(missing, IntervalsError::NotFound(message) if message == "missing");
+        std::assert_matches!(auth, IntervalsError::Auth(message) if message == "forbidden");
     }
 
     #[test]
@@ -3216,7 +3215,7 @@ mod tests {
     async fn test_mock_get_fitness_summary_none() {
         let client = MockIntervalsClient::default();
         let err = client.get_fitness_summary().await.unwrap_err();
-        assert!(matches!(err, IntervalsError::NotFound(_)));
+        std::assert_matches!(err, IntervalsError::NotFound(_));
     }
 
     #[tokio::test]
@@ -3277,7 +3276,7 @@ mod tests {
             .get_wellness_for_date("2026-03-21")
             .await
             .unwrap_err();
-        assert!(matches!(err, IntervalsError::NotFound(_)));
+        std::assert_matches!(err, IntervalsError::NotFound(_));
     }
 
     #[tokio::test]
@@ -3353,7 +3352,7 @@ mod tests {
     async fn test_mock_get_event_not_found() {
         let client = MockIntervalsClient::default();
         let err = client.get_event("evt-1").await.unwrap_err();
-        assert!(matches!(err, IntervalsError::NotFound(_)));
+        std::assert_matches!(err, IntervalsError::NotFound(_));
     }
 
     #[tokio::test]

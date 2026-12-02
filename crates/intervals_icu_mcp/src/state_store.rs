@@ -59,7 +59,7 @@ pub(crate) struct StateStore {
 
 impl StateStore {
     pub(crate) fn open(path: PathBuf, encryption_key: [u8; 32]) -> Result<Self, StateStoreError> {
-        if path.as_os_str().is_empty() {
+        if path.is_empty() {
             return Err(StateStoreError::Configuration(
                 "MCP_STATE_DB_PATH cannot be empty".to_string(),
             ));
@@ -70,7 +70,7 @@ impl StateStore {
             ));
         }
         if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
+            && !parent.is_empty()
         {
             std::fs::create_dir_all(parent)?;
         }
@@ -552,6 +552,7 @@ mod tests {
         let path = dir.path().join("state.sqlite3");
         let sidecar = dir.path().join("state.sqlite3-journal");
         std::fs::create_dir(&sidecar).unwrap();
+        // cargo-modernize: keep assert-matches — StateStore holds the encryption key, so deriving Debug would risk printing it if this assertion fails
         assert!(matches!(
             StateStore::open(path.clone(), [4; 32]),
             Err(StateStoreError::Configuration(_))

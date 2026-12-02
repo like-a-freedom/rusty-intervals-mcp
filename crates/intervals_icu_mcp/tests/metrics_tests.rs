@@ -158,7 +158,7 @@ async fn http_startup_refreshes_unknown_operation_metrics_from_sqlite() {
     drop(reservation);
 
     let server = intervals_icu_mcp::run_http_server(address, 1024);
-    tokio::pin!(server);
+    let mut server = std::pin::pin!(server);
     let response = tokio::select! {
         result = &mut server => panic!("HTTP server stopped before metrics could be scraped: {result:?}"),
         response = async {
@@ -170,7 +170,7 @@ async fn http_startup_refreshes_unknown_operation_metrics_from_sqlite() {
                         .unwrap();
                     let mut bytes = Vec::new();
                     stream.read_to_end(&mut bytes).await.unwrap();
-                    return Some(String::from_utf8_lossy(&bytes).into_owned());
+                    return Some(String::from_utf8_lossy_owned(bytes));
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }

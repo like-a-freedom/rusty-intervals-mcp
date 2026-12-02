@@ -384,8 +384,7 @@ pub(crate) fn render_period(report: PeriodReport) -> crate::intents::IntentOutpu
                 activity
                     .name
                     .as_ref()
-                    .map(|name| name.to_lowercase().contains(&interval_keyword))
-                    .unwrap_or(false)
+                    .is_some_and(|name| name.to_lowercase().contains(&interval_keyword))
             })
             .map(|activity| {
                 vec![

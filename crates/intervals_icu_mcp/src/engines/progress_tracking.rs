@@ -232,8 +232,7 @@ pub fn match_hypotheses(report: &ProgressReport) -> Vec<ProgressHypothesis> {
             ),
             report
                 .monotony
-                .map(|value| value < MONOTONY_HIGH_THRESHOLD)
-                .unwrap_or(false),
+                .is_some_and(|value| value < MONOTONY_HIGH_THRESHOLD),
             matches!(report.tid_drift.drift_state, TidDriftState::Stable),
         ],
         &[0.35, 0.25, 0.20, 0.20],
@@ -265,8 +264,7 @@ pub fn match_hypotheses(report: &ProgressReport) -> Vec<ProgressHypothesis> {
             report.plateau.trend == crate::domains::progress::TrendState::Flat,
             report
                 .monotony
-                .map(|value| value >= MONOTONY_HIGH_THRESHOLD)
-                .unwrap_or(false),
+                .is_some_and(|value| value >= MONOTONY_HIGH_THRESHOLD),
             matches!(report.tid_drift.drift_state, TidDriftState::Converging),
             report.tid_drift.dominant_zone == Some(2),
         ],
@@ -471,8 +469,7 @@ pub fn build_progress_report_with_ctl_fallback(
         .and_then(|metrics| metrics.hrv_trend_state.clone());
     report.hrv_suppressed = wellness_metrics
         .as_ref()
-        .map(|metrics| metrics.hrv_suppression_flag)
-        .unwrap_or(false);
+        .is_some_and(|metrics| metrics.hrv_suppression_flag);
 
     if let Some(hrv_values) = extract_hrv_series(Some(wellness)) {
         let hrv_total = hrv_values.len();

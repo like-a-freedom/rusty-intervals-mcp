@@ -1066,11 +1066,11 @@ mod tests {
         }))
         .expect_err("invalid date should be rejected");
 
-        assert!(matches!(
+        std::assert_matches!(
             err,
             IntervalsError::Validation(ValidationError::InvalidFormat { field, value })
                 if field == "start_date_local" && value.contains("not-a-date")
-        ));
+        );
     }
 
     #[test]
@@ -1148,36 +1148,36 @@ mod tests {
             ReqwestIntervalsClient::resolve_sport_settings_id_from_settings(&settings, "PogoStick")
                 .expect_err("unknown sport should fail resolution");
 
-        assert!(matches!(
+        std::assert_matches!(
             err,
             IntervalsError::Validation(ValidationError::InvalidFormat { field, value })
                 if field == "sport_type" && value.contains("PogoStick")
-        ));
+        );
     }
 
     #[test]
     fn error_from_response_parts_maps_not_found() {
         let err = ReqwestIntervalsClient::error_from_response_parts(404, "missing activity");
 
-        assert!(matches!(err, IntervalsError::NotFound(body) if body == "missing activity"));
+        std::assert_matches!(err, IntervalsError::NotFound(body) if body == "missing activity");
     }
 
     #[test]
     fn error_from_response_parts_maps_auth() {
         let err = ReqwestIntervalsClient::error_from_response_parts(403, "forbidden");
 
-        assert!(matches!(err, IntervalsError::Auth(body) if body == "forbidden"));
+        std::assert_matches!(err, IntervalsError::Auth(body) if body == "forbidden");
     }
 
     #[test]
     fn error_from_response_parts_maps_validation() {
         let err = ReqwestIntervalsClient::error_from_response_parts(422, "bad payload");
 
-        assert!(matches!(
+        std::assert_matches!(
             err,
             IntervalsError::Validation(ValidationError::InvalidFormat { field, value })
                 if field == "request" && value == "bad payload"
-        ));
+        );
     }
 
     #[test]
@@ -1423,7 +1423,7 @@ mod tests {
         });
         let transport = IntervalsTransport {
             client: reqwest::Client::new(),
-            circuit_breaker: Arc::new(CircuitBreaker::new(1, Duration::from_secs(60))),
+            circuit_breaker: Arc::new(CircuitBreaker::new(1, Duration::from_mins(1))),
         };
         let client = ReqwestIntervalsClient::with_transport(
             &base,
@@ -1498,7 +1498,7 @@ mod tests {
         use std::sync::Arc;
         use std::time::Duration;
 
-        let cb = Arc::new(CircuitBreaker::new(1, Duration::from_secs(60)));
+        let cb = Arc::new(CircuitBreaker::new(1, Duration::from_mins(1)));
         cb.record_failure();
         assert!(!cb.allow_request());
 

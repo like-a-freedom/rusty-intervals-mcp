@@ -598,10 +598,7 @@ async fn test_execute_invalid_action() {
 
     let result = handler.execute(input, client, None).await;
     assert!(result.is_err());
-    assert!(matches!(
-        result.unwrap_err(),
-        IntentError::ValidationError(_)
-    ));
+    std::assert_matches!(result.unwrap_err(), IntentError::ValidationError(_));
 }
 
 #[tokio::test]
@@ -612,10 +609,7 @@ async fn test_execute_missing_action() {
 
     let result = handler.execute(input, client, None).await;
     assert!(result.is_err());
-    assert!(matches!(
-        result.unwrap_err(),
-        IntentError::ValidationError(_)
-    ));
+    std::assert_matches!(result.unwrap_err(), IntentError::ValidationError(_));
 }
 
 #[tokio::test]
@@ -630,10 +624,7 @@ async fn test_execute_update_thresholds_missing_token() {
 
     let result = handler.execute(input, client, None).await;
     assert!(result.is_err());
-    assert!(matches!(
-        result.unwrap_err(),
-        IntentError::ValidationError(_)
-    ));
+    std::assert_matches!(result.unwrap_err(), IntentError::ValidationError(_));
 }
 
 #[tokio::test]
@@ -648,10 +639,7 @@ async fn test_execute_update_thresholds_missing_new_aet_hr() {
 
     let result = handler.execute(input, client, None).await;
     assert!(result.is_err());
-    assert!(matches!(
-        result.unwrap_err(),
-        IntentError::ValidationError(_)
-    ));
+    std::assert_matches!(result.unwrap_err(), IntentError::ValidationError(_));
 }
 
 #[tokio::test]
@@ -666,10 +654,7 @@ async fn test_execute_update_thresholds_missing_new_lt_hr() {
 
     let result = handler.execute(input, client, None).await;
     assert!(result.is_err());
-    assert!(matches!(
-        result.unwrap_err(),
-        IntentError::ValidationError(_)
-    ));
+    std::assert_matches!(result.unwrap_err(), IntentError::ValidationError(_));
 }
 
 #[tokio::test]

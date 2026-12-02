@@ -10,7 +10,7 @@ const MAX_GLOBAL_UNRESOLVED_OPERATIONS: i64 = 1024;
 const MAX_ACTIVE_PER_TENANT: i64 = 16;
 const MAX_UNKNOWN_PER_TENANT: i64 = 128;
 const MAX_COMPLETED_PER_TENANT: i64 = 2048;
-const DEFAULT_COMPLETED_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const DEFAULT_COMPLETED_TTL: Duration = Duration::from_hours(24);
 const SCOPE_HASH_DOMAIN: &[u8] = b"intervals-icu-mcp:operation-scope:v1\0";
 const TENANT_HASH_DOMAIN: &[u8] = b"intervals-icu-mcp:operation-tenant:v1\0";
 const FINGERPRINT_HASH_DOMAIN: &[u8] = b"intervals-icu-mcp:operation-fingerprint:v1\0";
@@ -51,6 +51,7 @@ pub(crate) enum OperationJournalError {
     InvalidResult,
 }
 
+#[derive(Debug)]
 pub(crate) enum Reservation {
     Reserved,
     Replay(Box<IntentOutput>),
@@ -260,10 +261,7 @@ impl OperationJournal {
                      WHERE scope_hash = ?1 AND fingerprint_hash = ?2 AND owner_hash IS ?3 AND state = 'active'",
                     params![scope_hash.as_slice(), fingerprint_hash.as_slice(), owner_hash],
                 )?;
-                if updated != 1 {
-                    return Err(StateStoreError::InvalidTransition);
-                }
-                Ok(())
+                (updated == 1).ok_or(StateStoreError::InvalidTransition)
             })
             .await
             .map_err(|error| {
@@ -392,7 +390,7 @@ mod tests {
 
     #[test]
     fn reservation_does_not_embed_completed_output() {
-        assert!(std::mem::size_of::<Reservation>() < std::mem::size_of::<IntentOutput>());
+        assert!(size_of::<Reservation>() < size_of::<IntentOutput>());
     }
 
     #[tokio::test]
@@ -401,7 +399,7 @@ mod tests {
         let store = StateStore::open(directory.path().join("operations.sqlite3"), [3; 32]).unwrap();
         let journal = OperationJournal::new(store.clone());
         let reserve = || journal.reserve("token", "fingerprint", None, Some("tenant"), None);
-        assert!(matches!(reserve().await.unwrap(), Reservation::Reserved));
+        std::assert_matches!(reserve().await.unwrap(), Reservation::Reserved);
         journal
             .complete(
                 "token",
@@ -411,7 +409,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(matches!(reserve().await.unwrap(), Reservation::Replay(_)));
+        std::assert_matches!(reserve().await.unwrap(), Reservation::Replay(_));
 
         store
             .run(|connection| {
@@ -420,7 +418,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert!(matches!(reserve().await.unwrap(), Reservation::Reserved));
+        std::assert_matches!(reserve().await.unwrap(), Reservation::Reserved);
     }
 
     #[tokio::test]
@@ -458,12 +456,12 @@ mod tests {
             )
             .await;
 
-        assert!(matches!(
+        std::assert_matches!(
             result,
             Err(OperationJournalError::CapacityExhausted(
                 QuotaKind::UnresolvedGlobal
             ))
-        ));
+        );
     }
 
     #[tokio::test]
@@ -496,20 +494,20 @@ mod tests {
             .unwrap();
 
         let journal = OperationJournal::new(store.clone());
-        assert!(matches!(
+        std::assert_matches!(
             journal
                 .reserve("active-1", "fingerprint", None, Some("tenant-a"), None)
                 .await,
             Ok(Reservation::Reserved)
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             journal
                 .reserve("active-2", "fingerprint", None, Some("tenant-a"), None)
                 .await,
             Err(OperationJournalError::CapacityExhausted(
                 QuotaKind::UnknownPerTenant
             ))
-        ));
+        );
 
         journal
             .mark_unknown("active-1", "fingerprint", None)

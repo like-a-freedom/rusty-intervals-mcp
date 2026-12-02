@@ -132,7 +132,7 @@ Required checks after benchmark changes are:
 
 ```bash
 cargo fmt --all -- --check
-env RUSTC_WRAPPER= cargo test -p intervals_icu_mcp --lib interval_baseline -- --nocapture
+env RUSTC_WRAPPER= cargo test -p intervals_icu_mcp --lib interval_baseline -- --no-capture
 env RUSTC_WRAPPER= cargo clippy --all-targets --all-features -- -D warnings
 env RUSTC_WRAPPER= cargo test --all-targets --all-features
 ```

@@ -96,7 +96,7 @@ impl DynamicRuntimeConfigBuilder {
             athlete_id: self.athlete_id.unwrap_or_default(),
             api_key: self.api_key.unwrap_or_default(),
             spec_source: self.spec_source,
-            refresh_interval: self.refresh_interval.unwrap_or(Duration::from_secs(300)),
+            refresh_interval: self.refresh_interval.unwrap_or(Duration::from_mins(5)),
         }
     }
 }
@@ -760,7 +760,7 @@ mod tests {
         assert_eq!(config.base_url, "https://intervals.icu");
         assert_eq!(config.athlete_id, "");
         assert_eq!(config.api_key, "");
-        assert_eq!(config.refresh_interval, Duration::from_secs(300));
+        assert_eq!(config.refresh_interval, Duration::from_mins(5));
     }
 
     #[test]
@@ -769,13 +769,13 @@ mod tests {
             .base_url("https://test.example.com")
             .athlete_id("12345")
             .api_key("test-key")
-            .refresh_interval(Duration::from_secs(600))
+            .refresh_interval(Duration::from_mins(10))
             .build();
 
         assert_eq!(config.base_url, "https://test.example.com");
         assert_eq!(config.athlete_id, "12345");
         assert_eq!(config.api_key, "test-key");
-        assert_eq!(config.refresh_interval, Duration::from_secs(600));
+        assert_eq!(config.refresh_interval, Duration::from_mins(10));
     }
 
     #[test]
@@ -946,8 +946,7 @@ mod tests {
         assert!(
             spec.get("paths")
                 .and_then(serde_json::Value::as_object)
-                .map(|paths| !paths.is_empty())
-                .unwrap_or(false),
+                .is_some_and(|paths| !paths.is_empty()),
             "spec should contain at least one path"
         );
 
@@ -974,8 +973,7 @@ mod tests {
         assert!(
             spec.get("paths")
                 .and_then(serde_json::Value::as_object)
-                .map(|paths| !paths.is_empty())
-                .unwrap_or(false),
+                .is_some_and(|paths| !paths.is_empty()),
             "spec should contain at least one path"
         );
     }
@@ -1081,7 +1079,7 @@ mod tests {
             config.spec_source,
             Some("https://spec.example.com/openapi.json".to_string())
         );
-        assert_eq!(config.refresh_interval, Duration::from_secs(120));
+        assert_eq!(config.refresh_interval, Duration::from_mins(2));
     }
 
     #[test]
@@ -1093,7 +1091,7 @@ mod tests {
         }
 
         let config = DynamicRuntimeConfig::from_env();
-        assert_eq!(config.refresh_interval, Duration::from_secs(300));
+        assert_eq!(config.refresh_interval, Duration::from_mins(5));
     }
 
     // ========================================================================
@@ -1133,7 +1131,7 @@ mod tests {
 
         let config = DynamicRuntimeConfig::builder()
             .spec_source(format!("{}/api/v1/docs", mock_server.uri()))
-            .refresh_interval(Duration::from_secs(3600))
+            .refresh_interval(Duration::from_hours(1))
             .build();
         let runtime = DynamicRuntime::new(config);
 
@@ -1209,7 +1207,7 @@ mod tests {
 
         {
             let mut guard = runtime.last_refresh_attempt.lock().await;
-            *guard = Some(Instant::now() - Duration::from_secs(3600));
+            *guard = Some(Instant::now() - Duration::from_hours(1));
         }
 
         let second = runtime
@@ -1278,7 +1276,7 @@ mod tests {
     #[tokio::test]
     async fn test_should_attempt_refresh_recent_refresh() {
         let config = DynamicRuntimeConfig::builder()
-            .refresh_interval(Duration::from_secs(300))
+            .refresh_interval(Duration::from_mins(5))
             .build();
         let runtime = DynamicRuntime::new(config);
 
@@ -1293,7 +1291,7 @@ mod tests {
     #[tokio::test]
     async fn test_should_attempt_refresh_no_prior() {
         let config = DynamicRuntimeConfig::builder()
-            .refresh_interval(Duration::from_secs(300))
+            .refresh_interval(Duration::from_mins(5))
             .build();
         let runtime = DynamicRuntime::new(config);
 
@@ -1309,7 +1307,7 @@ mod tests {
 
         {
             let mut guard = runtime.last_refresh_attempt.lock().await;
-            *guard = Some(Instant::now() - Duration::from_secs(3600));
+            *guard = Some(Instant::now() - Duration::from_hours(1));
         }
 
         assert!(runtime.should_attempt_refresh().await);

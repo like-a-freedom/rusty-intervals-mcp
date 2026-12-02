@@ -595,7 +595,7 @@ mod tests {
     fn athlete_tracker_new_creates_empty_tracker() {
         let tracker = AthleteTracker::new(300);
         assert!(tracker.athletes.lock().unwrap().is_empty());
-        assert_eq!(tracker.window_duration, Duration::from_secs(300));
+        assert_eq!(tracker.window_duration, Duration::from_mins(5));
     }
 
     #[test]

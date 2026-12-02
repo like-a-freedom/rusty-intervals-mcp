@@ -267,8 +267,7 @@ pub fn transform_curves(value: &Value, summary_only: bool, durations: Option<&[u
             let is_parallel = arr
                 .first()
                 .and_then(|item| item.get("secs"))
-                .map(|s| s.is_array())
-                .unwrap_or(false);
+                .is_some_and(|s| s.is_array());
 
             if is_parallel {
                 let filtered: Vec<Value> = arr
@@ -283,8 +282,7 @@ pub fn transform_curves(value: &Value, summary_only: bool, durations: Option<&[u
                     .filter(|item| {
                         item.get("secs")
                             .and_then(|s| s.as_u64())
-                            .map(|s| dur_filter.contains(&(s as u32)))
-                            .unwrap_or(false)
+                            .is_some_and(|s| dur_filter.contains(&(s as u32)))
                     })
                     .cloned()
                     .collect();
@@ -394,7 +392,7 @@ pub fn transform_histogram(value: &Value, summary_only: bool, max_bins: usize) -
 /// Returns the sum of the two highest consecutive-day load pairs.
 pub fn back_to_back_load(daily_loads: &[f64]) -> f64 {
     daily_loads
-        .windows(2)
+        .array_windows::<2>()
         .map(|w| w[0] + w[1])
         .fold(f64::NEG_INFINITY, f64::max)
         .max(0.0)

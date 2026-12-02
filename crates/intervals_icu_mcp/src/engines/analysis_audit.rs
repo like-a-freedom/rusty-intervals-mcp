@@ -7,14 +7,12 @@ pub fn build_data_audit(fetched: &FetchedAnalysisData) -> DataAudit {
         .wellness
         .as_ref()
         .and_then(|value| value.as_array())
-        .map(|entries| !entries.is_empty())
-        .unwrap_or(false);
+        .is_some_and(|entries| !entries.is_empty());
 
     let fitness_available = fetched
         .fitness
         .as_ref()
-        .map(fitness_payload_has_signal)
-        .unwrap_or(false);
+        .is_some_and(fitness_payload_has_signal);
 
     let intervals_available = payload_has_entries(fetched.intervals.as_ref());
     let streams_available = payload_has_entries(fetched.streams.as_ref());

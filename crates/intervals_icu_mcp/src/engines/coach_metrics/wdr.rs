@@ -15,16 +15,14 @@ pub fn compute_wdr_metrics(
         Some(arr) if !arr.is_empty() => arr,
         _ => {
             // Fallback: use icu_max_wbal_depletion from activity detail
-            let detail_obj = match activity_detail.and_then(Value::as_object) {
-                Some(obj) => obj,
-                None => return WdrMetrics::unsupported(),
+            let Some(detail_obj) = activity_detail.and_then(Value::as_object) else {
+                return WdrMetrics::unsupported();
             };
-            let max_depletion = match get_number(
+            let Some(max_depletion) = get_number(
                 detail_obj,
                 &["icu_max_wbal_depletion", "max_wbal_depletion"],
-            ) {
-                Some(v) => v,
-                None => return WdrMetrics::unsupported(),
+            ) else {
+                return WdrMetrics::unsupported();
             };
             let depletion_pct = w_prime
                 .filter(|w| *w > 0.0)

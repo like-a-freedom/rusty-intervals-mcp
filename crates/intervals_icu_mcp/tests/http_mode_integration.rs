@@ -918,10 +918,10 @@ async fn test_auth_endpoint_issues_jwt_for_valid_credentials() {
             .await
             .expect("token revocation should succeed")
     );
-    assert!(matches!(
+    std::assert_matches!(
         app_state.authenticate(token).await,
         Err(intervals_icu_mcp::auth::AuthError::TokenRevoked)
-    ));
+    );
 }
 
 #[tokio::test]

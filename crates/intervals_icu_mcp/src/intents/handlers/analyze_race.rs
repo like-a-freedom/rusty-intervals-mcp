@@ -140,15 +140,12 @@ impl IntentHandler for AnalyzeRaceHandler {
             let target_date = Self::parse_requested_date(date)?;
             activities.iter().find(|activity| {
                 parse_activity_date(&activity.start_date_local) == Some(target_date)
-                    && desc_filter
-                        .map(|desc| {
-                            activity
-                                .name
-                                .as_ref()
-                                .map(|name| name.to_lowercase().contains(&desc.to_lowercase()))
-                                .unwrap_or(false)
-                        })
-                        .unwrap_or(true)
+                    && desc_filter.is_none_or(|desc| {
+                        activity
+                            .name
+                            .as_ref()
+                            .is_some_and(|name| name.to_lowercase().contains(&desc.to_lowercase()))
+                    })
             })
         } else if let Some(desc) = desc_filter {
             filter_activities_by_description(&activities, desc)
@@ -254,22 +251,15 @@ impl IntentHandler for AnalyzeRaceHandler {
                 });
             let durability_drifting = aerobic_decoupling
                 .as_ref()
-                .map(|d| d.state == "drifting")
-                .unwrap_or(false);
-            let system_mismatch = race_context
-                .metrics
-                .fitness
-                .as_ref()
-                .map(|f| {
-                    let ctl_positive = f.ctl.map(|c| c > 0.0).unwrap_or(false);
-                    let atl_zero = f.atl.map(|a| a <= 0.0).unwrap_or(true);
-                    ctl_positive && atl_zero
-                })
-                .unwrap_or(false);
+                .is_some_and(|d| d.state == "drifting");
+            let system_mismatch = race_context.metrics.fitness.as_ref().is_some_and(|f| {
+                let ctl_positive = f.ctl.is_some_and(|c| c > 0.0);
+                let atl_zero = f.atl.is_none_or(|a| a <= 0.0);
+                ctl_positive && atl_zero
+            });
             let ctl_drop_val = compute_ctl_drop(
                 extract_ctl_series(fetched.wellness.as_ref())
-                    .map(|(_, values)| values)
-                    .unwrap_or_default()
+                    .map_or_default(|(_, values)| values)
                     .as_slice(),
                 race_context.metrics.fitness.as_ref().and_then(|f| f.ctl),
             );
@@ -471,19 +461,15 @@ impl IntentHandler for AnalyzeRaceHandler {
                     .get_upcoming_workouts(Some(365), Some(300), None)
                     .await
                     .unwrap_or_default();
-                let planned_events: Vec<intervals_icu_client::Event> = planned_events
-                    .as_array()
-                    .map(|arr| {
+                let planned_events: Vec<intervals_icu_client::Event> =
+                    planned_events.as_array().map_or_default(|arr| {
                         arr.iter()
                             .filter_map(|v| serde_json::from_value(v.clone()).ok())
                             .collect()
-                    })
-                    .unwrap_or_default();
+                    });
                 let race_day = parse_activity_date(&race.start_date_local);
                 let matching_plan = planned_events.iter().find(|event| {
-                    race_day
-                        .map(|day| event.start_date_local.starts_with(&day.to_string()))
-                        .unwrap_or(false)
+                    race_day.is_some_and(|day| event.start_date_local.starts_with(&day.to_string()))
                         || event.name.to_lowercase().contains(&name.to_lowercase())
                 });
                 let comparison = if let Some(plan) = matching_plan {

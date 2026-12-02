@@ -67,14 +67,10 @@ pub fn compute_terrain_context(
     let terrain_index = compute_terrain_index(elevation_gain_m, distance_m);
     let vam = compute_vam(elevation_gain_m, moving_time_secs);
 
-    let terrain_induced = terrain_index
-        .map(|ti| {
-            ti > TERRAIN_STEEP_THRESHOLD
-                && efficiency_drift
-                    .map(|ed| ed < EFFICIENCY_DRIFT_THRESHOLD)
-                    .unwrap_or(false)
-        })
-        .unwrap_or(false);
+    let terrain_induced = terrain_index.is_some_and(|ti| {
+        ti > TERRAIN_STEEP_THRESHOLD
+            && efficiency_drift.is_some_and(|ed| ed < EFFICIENCY_DRIFT_THRESHOLD)
+    });
 
     TerrainContext {
         terrain_index,

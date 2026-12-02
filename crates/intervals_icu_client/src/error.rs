@@ -370,7 +370,7 @@ mod tests {
     fn intervals_error_io_from_std_io() {
         let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "file missing");
         let err: IntervalsError = io_err.into();
-        assert!(matches!(err, IntervalsError::Io(_)));
+        std::assert_matches!(err, IntervalsError::Io(_));
         assert!(err.to_string().contains("I/O error"));
         assert!(err.to_string().contains("file missing"));
     }
@@ -388,7 +388,7 @@ mod tests {
             Ok(())
         }
         let err = prop().unwrap_err();
-        assert!(matches!(err, IntervalsError::Io(_)));
+        std::assert_matches!(err, IntervalsError::Io(_));
     }
 
     #[test]
@@ -396,7 +396,7 @@ mod tests {
         let err = IntervalsError::Cancelled {
             reason: "download cancelled".to_string(),
         };
-        assert!(matches!(err, IntervalsError::Cancelled { .. }));
+        std::assert_matches!(err, IntervalsError::Cancelled { .. });
         assert_eq!(err.to_string(), "operation cancelled: download cancelled");
     }
 
@@ -406,7 +406,7 @@ mod tests {
             message: "missing field id".to_string(),
             snippet: "{\"foo\":1}".to_string(),
         };
-        assert!(matches!(err, IntervalsError::Decode { .. }));
+        std::assert_matches!(err, IntervalsError::Decode { .. });
         let s = err.to_string();
         assert!(s.contains("decode error"));
         assert!(s.contains("missing field id"));
@@ -423,8 +423,8 @@ mod tests {
         };
         let json_decode: IntervalsError =
             serde_json::from_str::<i32>("not_json").unwrap_err().into();
-        assert!(matches!(decode, IntervalsError::Decode { .. }));
-        assert!(matches!(json_decode, IntervalsError::JsonDecode(_)));
+        std::assert_matches!(decode, IntervalsError::Decode { .. });
+        std::assert_matches!(json_decode, IntervalsError::JsonDecode(_));
     }
 
     #[test]
@@ -466,7 +466,7 @@ mod tests {
             is_timeout: false,
             is_connect: true,
         });
-        assert!(matches!(err, IntervalsError::Transport(_)));
+        std::assert_matches!(err, IntervalsError::Transport(_));
     }
 
     /// `is_timeout` is a first-class query on `IntervalsError` so call sites

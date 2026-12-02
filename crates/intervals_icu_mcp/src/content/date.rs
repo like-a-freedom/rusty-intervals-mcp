@@ -343,7 +343,7 @@ mod tests {
     #[test]
     fn test_parse_date_garbage() {
         let err = parse_date("not-a-date", "x").unwrap_err();
-        assert!(matches!(err, IntentError::ValidationError(_)));
+        std::assert_matches!(err, IntentError::ValidationError(_));
     }
 
     fn act(id: &str, date: &str) -> ActivitySummary {

@@ -847,7 +847,7 @@ async fn router_rejects_same_token_for_different_mutation_payload() {
         .await
         .expect_err("reusing the same idempotency token for a different request should fail");
 
-    assert!(matches!(err, IntentError::IdempotencyConflict(_)));
+    std::assert_matches!(err, IntentError::IdempotencyConflict(_));
 }
 
 #[tokio::test]

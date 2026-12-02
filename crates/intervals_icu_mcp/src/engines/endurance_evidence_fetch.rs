@@ -35,17 +35,14 @@ pub async fn collect_endurance_evidence(
     request: &PeriodFetchRequest,
     fetched: &mut FetchedAnalysisData,
 ) {
-    let requested = match client
+    let Ok(requested) = client
         .get_recent_activities(None, Some(ENDURANCE_EVIDENCE_LOOKBACK_DAYS))
         .await
-    {
-        Ok(value) => value,
-        Err(_) => {
-            fetched
-                .fetch_warnings
-                .push("endurance evidence partial: failed to list historical activities".into());
-            return;
-        }
+    else {
+        fetched
+            .fetch_warnings
+            .push("endurance evidence partial: failed to list historical activities".into());
+        return;
     };
 
     // Sort by parsed date descending, ties broken by activity_id so the

@@ -46,7 +46,7 @@ fn athlete_flat_slope_band(ctl_values: &[f64]) -> f64 {
     }
 
     let deltas = weekly_means
-        .windows(2)
+        .array_windows::<2>()
         .map(|pair| pair[1] - pair[0])
         .collect::<Vec<_>>();
 
@@ -85,9 +85,7 @@ fn trailing_flat_start(ctl_values: &[f64], flat_band: f64) -> usize {
 
         let candidate = &ctl_values[candidate_start..candidate_end];
         let candidate_slope = linear_regression_slope(candidate).map(|s| s * DAYS_PER_WEEK as f64);
-        let candidate_is_flat = candidate_slope
-            .map(|slope| slope.abs() < flat_band)
-            .unwrap_or(false);
+        let candidate_is_flat = candidate_slope.is_some_and(|slope| slope.abs() < flat_band);
 
         if candidate_is_flat {
             start = candidate_start;
@@ -113,9 +111,7 @@ pub fn detect_trailing_ctl_plateau(dates: &[String], ctl_values: &[f64]) -> Chan
     let flat_band = athlete_flat_slope_band(ctl_values);
     let trailing_slope_per_week =
         linear_regression_slope(recent).map(|slope| slope * DAYS_PER_WEEK as f64);
-    let trend = trailing_slope_per_week
-        .map(|slope| classify_trend(slope, flat_band))
-        .unwrap_or_default();
+    let trend = trailing_slope_per_week.map_or_default(|slope| classify_trend(slope, flat_band));
 
     if trend != TrendState::Flat {
         return ChangepointResult {
@@ -192,7 +188,7 @@ mod tests {
         let dates = dates(56);
         let mut values = Vec::new();
         values.extend((0..28).map(|i| 55.0 + (i as f64 * 0.4)));
-        values.extend((0..28).map(|_| 66.0));
+        values.extend(std::iter::repeat_n(66.0, 28));
 
         let result = detect_trailing_ctl_plateau(&dates, &values);
         assert!(result.supported);

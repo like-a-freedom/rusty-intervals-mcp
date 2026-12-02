@@ -237,7 +237,7 @@ fn parse_response_body(bytes: &[u8], content_type: &str) -> Value {
         return json;
     }
 
-    match std::str::from_utf8(bytes) {
+    match str::from_utf8(bytes) {
         Ok(text) => Value::String(text.to_string()),
         Err(_) => serde_json::json!({
             "binary": true,

@@ -14,8 +14,8 @@ Purpose: crate-level operating manual for coding agents working in `crates/inter
 - Lint (strict): `cargo clippy -p intervals_icu_mcp --all-targets --all-features -- -D warnings`
 - Unit/lib tests: `cargo test -p intervals_icu_mcp --lib`
 - Integration tests: `cargo test -p intervals_icu_mcp --tests --all-features`
-- HTTP E2E: `cargo test -p intervals_icu_mcp --test e2e_http -- --nocapture`
-- STDIO E2E: `cargo test -p intervals_icu_mcp --test e2e_stdio -- --nocapture`
+- HTTP E2E: `cargo test -p intervals_icu_mcp --test e2e_http -- --no-capture`
+- STDIO E2E: `cargo test -p intervals_icu_mcp --test e2e_stdio -- --no-capture`
 
 ## Crate mission
 

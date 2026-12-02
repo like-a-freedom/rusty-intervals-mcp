@@ -218,20 +218,14 @@ pub fn validate_corpus(sessions: &[GoldSession]) -> CorpusReadiness {
         if session
             .label_confidence
             .as_ref()
-            .map(String::is_empty)
-            .unwrap_or(true)
+            .is_none_or(String::is_empty)
         {
             blockers.push(format!("session {} missing label confidence", session.id));
         }
-        if session.split.as_ref().map(String::is_empty).unwrap_or(true) {
+        if session.split.as_ref().is_none_or(String::is_empty) {
             blockers.push(format!("session {} missing split assignment", session.id));
         }
-        if session
-            .group_key
-            .as_ref()
-            .map(String::is_empty)
-            .unwrap_or(true)
-        {
+        if session.group_key.as_ref().is_none_or(String::is_empty) {
             blockers.push(format!(
                 "session {} missing leakage-control groups",
                 session.id
@@ -606,7 +600,7 @@ mod comparison {
     use super::*;
     use crate::domains::interval_detection::{RawStream, SessionKind, detect_intervals};
     use serde_json::Value;
-    use std::collections::hash_map::DefaultHasher;
+    use std::hash::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
     /// Locked, test-split gold corpus plus its derived streams.
@@ -883,9 +877,8 @@ mod comparison {
     #[test]
     fn comparison_rejects_provisional_corpus_before_scoring() {
         let corpus = load_locked_corpus_v1();
-        let error = match compare_legacy_and_candidate(&corpus, &[]) {
-            Ok(_) => panic!("provisional fixtures must be rejected before scoring"),
-            Err(error) => error,
+        let Err(error) = compare_legacy_and_candidate(&corpus, &[]) else {
+            panic!("provisional fixtures must be rejected before scoring");
         };
         assert!(error.contains("corpus validation gate failed"));
     }

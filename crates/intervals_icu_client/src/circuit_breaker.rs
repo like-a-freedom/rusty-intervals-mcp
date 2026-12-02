@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn circuit_opens_after_threshold_failures() {
-        let cb = CircuitBreaker::new(3, Duration::from_secs(60));
+        let cb = CircuitBreaker::new(3, Duration::from_mins(1));
         cb.record_failure();
         cb.record_failure();
         assert_eq!(cb.state(), CircuitState::Closed);
@@ -244,7 +244,7 @@ mod tests {
 
     #[test]
     fn circuit_resets_on_success() {
-        let cb = CircuitBreaker::new(3, Duration::from_secs(60));
+        let cb = CircuitBreaker::new(3, Duration::from_mins(1));
         cb.record_failure();
         cb.record_failure();
         cb.record_success();
@@ -298,7 +298,7 @@ mod tests {
     fn circuit_open_blocks_requests_immediately() {
         // Once Open, allow_request() must return false without waiting for the
         // reset_timeout — that is the whole point of the open state.
-        let cb = CircuitBreaker::new(1, Duration::from_secs(3600));
+        let cb = CircuitBreaker::new(1, Duration::from_hours(1));
         cb.record_failure();
         assert_eq!(cb.state(), CircuitState::Open);
         assert!(!cb.allow_request());

@@ -269,7 +269,7 @@ mod tests {
         let entry = super::super::idempotency::IdempotencyEntry::new(
             IntentOutput::markdown("private legacy result"),
             fingerprint_request("legacy_test", &input),
-            std::time::Duration::from_secs(3600),
+            std::time::Duration::from_hours(1),
         );
         let mut expired = entry.clone();
         expired.expires_at = chrono::Local::now() - chrono::Duration::seconds(1);
@@ -297,13 +297,14 @@ mod tests {
             let result = router
                 .route_with_base_url("legacy_test", input.clone(), athlete, upstream, owner)
                 .await;
-            assert!(
-                matches!(result, Err(IntentError::IdempotencyConflict(_))),
+            std::assert_matches!(
+                result,
+                Err(IntentError::IdempotencyConflict(_)),
                 "legacy token must not replay or execute: {result:?}"
             );
         }
         let changed = json!({"idempotency_token": "old-token", "changed": true});
-        assert!(matches!(
+        std::assert_matches!(
             router
                 .route_with_base_url(
                     "legacy_test",
@@ -314,7 +315,7 @@ mod tests {
                 )
                 .await,
             Err(IntentError::IdempotencyConflict(_))
-        ));
+        );
         for token in ["fresh-token", "expired-token"] {
             let result = router
                 .route("legacy_test", json!({"idempotency_token": token}), None)
@@ -684,10 +685,10 @@ mod tests {
             )
             .await
             .expect("completed replay must remain available at capacity");
-        assert!(matches!(
+        std::assert_matches!(
             &replay.content[0],
             crate::content::ContentBlock::Markdown { markdown } if markdown == "saved"
-        ));
+        );
         assert_eq!(calls.load(Ordering::SeqCst), COMPLETED_PER_TENANT_LIMIT);
     }
 
@@ -703,17 +704,17 @@ mod tests {
         );
         for i in 0..1024 {
             let input = json!({"idempotency_token": format!("invalid-{i}")});
-            assert!(matches!(
+            std::assert_matches!(
                 router
                     .route("plan_training", input.clone(), Some("athlete"))
                     .await,
                 Err(IntentError::ValidationError(_))
-            ));
+            );
             if i == 0 {
-                assert!(matches!(
+                std::assert_matches!(
                     router.route("plan_training", input, Some("athlete")).await,
                     Err(IntentError::ValidationError(_))
-                ));
+                );
             }
         }
         assert!(
@@ -742,12 +743,12 @@ mod tests {
             json!({"action": "delete", "idempotency_token": "four"}),
         ] {
             for _ in 0..2 {
-                assert!(matches!(
+                std::assert_matches!(
                     router
                         .route("modify_training", input.clone(), Some("athlete"))
                         .await,
                     Err(IntentError::ValidationError(_))
-                ));
+                );
             }
         }
     }
@@ -760,12 +761,12 @@ mod tests {
             Arc::new(IdempotencyMiddleware::new()),
         );
         let invalid = json!({"action": "create", "idempotency_token": "same-token"});
-        assert!(matches!(
+        std::assert_matches!(
             router
                 .route("modify_training", invalid, Some("athlete"))
                 .await,
             Err(IntentError::ValidationError(_))
-        ));
+        );
 
         let corrected = json!({
             "action": "create",
@@ -876,7 +877,7 @@ mod tests {
         let result = router.route("unknown_handler", input, None).await;
 
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), IntentError::UnknownIntent(_)));
+        std::assert_matches!(result.unwrap_err(), IntentError::UnknownIntent(_));
     }
 
     #[test]
@@ -965,10 +966,7 @@ mod tests {
         let result = router.route("idempotent_handler", input, None).await;
 
         assert!(result.is_err());
-        assert!(matches!(
-            result.unwrap_err(),
-            IntentError::ValidationError(_)
-        ));
+        std::assert_matches!(result.unwrap_err(), IntentError::ValidationError(_));
     }
 
     #[tokio::test]
@@ -1160,10 +1158,7 @@ mod tests {
         let result = router.route("requires_token", input, None).await;
 
         assert!(result.is_err());
-        assert!(matches!(
-            result.unwrap_err(),
-            IntentError::ValidationError(_)
-        ));
+        std::assert_matches!(result.unwrap_err(), IntentError::ValidationError(_));
     }
 
     // ------------------------------------------------------------------
@@ -1205,7 +1200,7 @@ mod tests {
 
         let result = router.route("failing_handler", json!({}), None).await;
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), IntentError::InternalError(_)));
+        std::assert_matches!(result.unwrap_err(), IntentError::InternalError(_));
     }
 
     #[tokio::test]
@@ -1250,10 +1245,7 @@ mod tests {
         let input = json!({"idempotency_token": "fail-token"});
         let result = router.route("failing_idempotent", input, None).await;
         assert!(result.is_err());
-        assert!(matches!(
-            result.unwrap_err(),
-            IntentError::ApiClientError(_)
-        ));
+        std::assert_matches!(result.unwrap_err(), IntentError::ApiClientError(_));
     }
 
     #[tokio::test]
@@ -1382,10 +1374,7 @@ mod tests {
         });
         let result2 = router.route("idempotent_handler", input2, None).await;
         assert!(result2.is_err());
-        assert!(matches!(
-            result2.unwrap_err(),
-            IntentError::IdempotencyConflict(_)
-        ));
+        std::assert_matches!(result2.unwrap_err(), IntentError::IdempotencyConflict(_));
     }
 
     // ------------------------------------------------------------------
@@ -1733,8 +1722,8 @@ mod tests {
         // A retry must fail without executing the handler again.
         let input2 = json!({"idempotency_token": "fail-once-token"});
         let r2 = router.route("fail_once", input2, None).await;
-        assert!(
-            matches!(r2, Err(IntentError::InternalError(message)) if message.contains("unknown outcome"))
+        std::assert_matches!(
+            r2, Err(IntentError::InternalError(message)) if message.contains("unknown outcome")
         );
 
         assert_eq!(

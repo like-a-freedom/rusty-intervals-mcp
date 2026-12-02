@@ -582,14 +582,14 @@ fn test_conflict_detection_excludes_races() {
     let race_b = intervals_icu_client::EventCategory::RaceB;
     let workout = intervals_icu_client::EventCategory::Workout;
     // Races should be excluded from conflicts
-    assert!(matches!(
+    std::assert_matches!(
         race_a,
         intervals_icu_client::EventCategory::RaceA | intervals_icu_client::EventCategory::RaceB
-    ));
-    assert!(matches!(
+    );
+    std::assert_matches!(
         race_b,
         intervals_icu_client::EventCategory::RaceA | intervals_icu_client::EventCategory::RaceB
-    ));
+    );
     // Workouts are conflicts
     assert!(!matches!(
         workout,

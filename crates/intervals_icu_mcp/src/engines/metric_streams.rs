@@ -24,7 +24,7 @@ pub fn parse_metric_streams(streams: &Value) -> Option<MetricStreams> {
     let time_s = numeric_series(streams, &["time", "time_s"])?;
     if time_s.len() < 2
         || time_s
-            .windows(2)
+            .array_windows::<2>()
             .any(|pair| !pair[0].is_finite() || !pair[1].is_finite() || pair[1] <= pair[0])
     {
         return None;

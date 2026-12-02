@@ -47,8 +47,8 @@ fn snapshot_analyze_training_single_activity() {
     eprintln!("=== ANALYZE TRAINING SNAPSHOT ===\n{}\n=== END ===", json);
 
     assert_eq!(output.content.len(), 8);
-    assert!(matches!(&output.content[0], ContentBlock::Markdown { .. }));
-    assert!(matches!(&output.content[1], ContentBlock::Table { .. }));
+    std::assert_matches!(&output.content[0], ContentBlock::Markdown { .. });
+    std::assert_matches!(&output.content[1], ContentBlock::Table { .. });
     assert_eq!(output.suggestions.len(), 1);
     assert_eq!(output.next_actions.len(), 1);
 

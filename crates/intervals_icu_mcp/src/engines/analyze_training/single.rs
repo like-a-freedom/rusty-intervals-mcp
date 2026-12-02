@@ -50,8 +50,7 @@ pub async fn analyze_single(
         matching.retain(|a| {
             a.name
                 .as_ref()
-                .map(|n| n.to_lowercase().contains(&desc_lower))
-                .unwrap_or(false)
+                .is_some_and(|n| n.to_lowercase().contains(&desc_lower))
         });
         tracing::debug!(
             "After description filter '{}': {} activities remain",

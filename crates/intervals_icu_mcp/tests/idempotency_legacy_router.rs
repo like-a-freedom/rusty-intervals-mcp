@@ -50,7 +50,7 @@ async fn old_raw_key_file_blocks_router_after_reload() {
     let entry = IdempotencyEntry::new(
         IntentOutput::markdown("private legacy result"),
         "old fingerprint".into(),
-        std::time::Duration::from_secs(3600),
+        std::time::Duration::from_hours(1),
     );
     std::fs::write(
         &path,
@@ -78,7 +78,7 @@ async fn old_raw_key_file_blocks_router_after_reload() {
             None,
         )
         .await;
-    assert!(matches!(result, Err(IntentError::IdempotencyConflict(_))));
+    std::assert_matches!(result, Err(IntentError::IdempotencyConflict(_)));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     middleware.flush().await.unwrap();
     let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();

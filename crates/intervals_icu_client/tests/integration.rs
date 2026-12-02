@@ -39,10 +39,7 @@ async fn get_athlete_profile_passes_basic_auth_and_parses() {
     let auth = received[0].headers.get("authorization").cloned();
     assert!(auth.is_some());
     let auth = auth.unwrap();
-    let ok = auth
-        .to_str()
-        .map(|s| s.starts_with("Basic "))
-        .unwrap_or(false);
+    let ok = auth.to_str().is_ok_and(|s| s.starts_with("Basic "));
     assert!(ok);
 }
 
@@ -255,10 +252,7 @@ async fn best_efforts_all_fallbacks_422_returns_error() {
 
     let err = client.get_best_efforts("act3", None).await.unwrap_err();
     // After exhausting fallbacks and finding no available streams, returns InvalidInput
-    assert!(matches!(
-        err,
-        intervals_icu_client::IntervalsError::Validation(_)
-    ));
+    std::assert_matches!(err, intervals_icu_client::IntervalsError::Validation(_));
 }
 
 #[tokio::test]
@@ -365,10 +359,7 @@ async fn best_efforts_stream_lookup_without_candidates_returns_error() {
 
     let err = client.get_best_efforts("act5", None).await.unwrap_err();
     // After exhausting fallbacks and finding no suitable streams, returns InvalidInput
-    assert!(matches!(
-        err,
-        intervals_icu_client::IntervalsError::Validation(_)
-    ));
+    std::assert_matches!(err, intervals_icu_client::IntervalsError::Validation(_));
 }
 
 #[tokio::test]

@@ -432,7 +432,7 @@ impl JwtManager {
             // already proves the token was minted by this manager, and
             // attribution must survive issuer/audience shape changes.
             accept_future: true,
-            time_tolerance: Some(Duration::from_secs(10 * 365 * 24 * 60 * 60)),
+            time_tolerance: Some(Duration::from_hours(87600)),
             ..Default::default()
         };
 
@@ -756,7 +756,7 @@ mod tests {
             [1u8; 32],
         );
         let result = wrong_manager.decrypt_api_key(&encrypted);
-        assert!(matches!(result, Err(AuthError::EncryptionError)));
+        std::assert_matches!(result, Err(AuthError::EncryptionError));
     }
 
     fn app_state() -> AppState {
@@ -832,10 +832,10 @@ mod tests {
                     .expect("reopen after revocation"),
             ),
         };
-        assert!(matches!(
+        std::assert_matches!(
             restarted.authenticate(&token).await,
             Err(AuthError::TokenRevoked)
-        ));
+        );
     }
 
     #[tokio::test]
@@ -893,21 +893,21 @@ mod tests {
             .issue_legacy_token("athlete", "legacy-key", 3600)
             .unwrap();
         for token in [&wrong_athlete, &unknown, &legacy] {
-            assert!(matches!(
+            std::assert_matches!(
                 state.rotate_upstream_api_key(token, "rejected-key").await,
                 Err(AuthError::InvalidToken)
-            ));
+            );
         }
-        assert!(matches!(
+        std::assert_matches!(
             state
                 .rotate_upstream_api_key(&expired, "rejected-key")
                 .await,
             Err(AuthError::TokenExpired)
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             state.rotate_upstream_api_key(&issued.token, " ").await,
             Err(AuthError::InvalidCredentials)
-        ));
+        );
         assert_eq!(state.tokens.all().await.unwrap(), vec![updated.clone()]);
 
         assert!(
@@ -917,16 +917,16 @@ mod tests {
                 .await
                 .expect("revoke token")
         );
-        assert!(matches!(
+        std::assert_matches!(
             state
                 .rotate_upstream_api_key(&issued.token, "rejected-key")
                 .await,
             Err(AuthError::InvalidToken)
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             state.authenticate(&issued.token).await,
             Err(AuthError::TokenRevoked)
-        ));
+        );
         assert_eq!(
             state.tokens.all().await.unwrap(),
             vec![TokenRecord {
@@ -959,12 +959,12 @@ mod tests {
             tokens,
         };
 
-        assert!(matches!(
+        std::assert_matches!(
             state
                 .issue_recorded_token("athlete", "upstream-key", 3600)
                 .await,
             Err(AuthError::ServerConfig)
-        ));
+        );
         assert!(state.tokens.all().await.expect("list tokens").is_empty());
     }
 
@@ -992,10 +992,10 @@ mod tests {
             .await
             .expect("remove token table to inject read failure");
 
-        assert!(matches!(
+        std::assert_matches!(
             state.authenticate(&token).await,
             Err(AuthError::ServerConfig)
-        ));
+        );
     }
 
     async fn record_token(state: &AppState, jti: &str, athlete_id: &str, api_key: &str) {
@@ -1045,7 +1045,7 @@ mod tests {
     async fn test_authenticate_rejects_invalid_token() {
         let state = app_state();
         let result = state.authenticate("invalid.token.here").await;
-        assert!(matches!(result, Err(AuthError::InvalidToken)));
+        std::assert_matches!(result, Err(AuthError::InvalidToken));
     }
 
     #[tokio::test]
@@ -1058,7 +1058,7 @@ mod tests {
             .issue_token("i123456", 3600, "ghost")
             .unwrap();
         let result = state.authenticate(&token).await;
-        assert!(matches!(result, Err(AuthError::InvalidToken)));
+        std::assert_matches!(result, Err(AuthError::InvalidToken));
     }
 
     #[tokio::test]
@@ -1098,7 +1098,7 @@ mod tests {
             athlete_id: "i123456".to_string(),
             encrypted_api_key: Some(manager.encrypt_credential("from_claims").unwrap()),
         };
-        let claims = Claims::with_custom_claims(custom, Duration::from_secs(3600))
+        let claims = Claims::with_custom_claims(custom, Duration::from_hours(1))
             .with_issuer(&manager.issuer)
             .with_audience(manager.audience.clone())
             .with_subject("i123456".to_string())
@@ -1120,7 +1120,7 @@ mod tests {
         assert!(state.tokens.revoke("jti-1").await.expect("revoke token"));
 
         let result = state.authenticate(&token).await;
-        assert!(matches!(result, Err(AuthError::TokenRevoked)));
+        std::assert_matches!(result, Err(AuthError::TokenRevoked));
     }
 
     #[tokio::test]
@@ -1135,7 +1135,7 @@ mod tests {
             .unwrap();
 
         let result = state.authenticate(&token).await;
-        assert!(matches!(result, Err(AuthError::InvalidToken)));
+        std::assert_matches!(result, Err(AuthError::InvalidToken));
     }
 
     /// Sign authentic claims whose `exp` lies one day in the past, producing
@@ -1151,7 +1151,7 @@ mod tests {
             .with_audience(manager.audience.clone())
             .with_subject(athlete_id.to_string())
             .with_jwt_id("expired-jti");
-        claims.expires_at = Some(Clock::now_since_epoch() - Duration::from_secs(86_400));
+        claims.expires_at = Some(Clock::now_since_epoch() - Duration::from_hours(24));
         manager
             .signing_key
             .authenticate(claims)
@@ -1163,7 +1163,7 @@ mod tests {
         let manager = create_test_manager();
         let token = create_expired_token(&manager, "i424242");
         let result = manager.verify_claims(&token);
-        assert!(matches!(result, Err(AuthError::TokenExpired)));
+        std::assert_matches!(result, Err(AuthError::TokenExpired));
     }
 
     #[test]
@@ -1226,7 +1226,7 @@ mod tests {
         tampered[10] = 'X';
         let tampered_token: String = tampered.into_iter().collect();
         let result = manager.verify_claims(&tampered_token);
-        assert!(matches!(result, Err(AuthError::InvalidToken)));
+        std::assert_matches!(result, Err(AuthError::InvalidToken));
     }
 
     #[tokio::test]
@@ -1252,7 +1252,7 @@ mod tests {
                 athlete_id: "i123456".to_string(),
                 encrypted_api_key: None,
             },
-            Duration::from_secs(3600),
+            Duration::from_hours(1),
         )
         .with_issuer("different-issuer")
         .with_audience(manager.audience.clone())
@@ -1261,7 +1261,7 @@ mod tests {
         let token = manager.signing_key.authenticate(claims).unwrap();
         let result = manager.verify_claims(&token);
 
-        assert!(matches!(result, Err(AuthError::InvalidToken)));
+        std::assert_matches!(result, Err(AuthError::InvalidToken));
     }
 
     #[test]
@@ -1272,7 +1272,7 @@ mod tests {
                 athlete_id: "i123456".to_string(),
                 encrypted_api_key: None,
             },
-            Duration::from_secs(3600),
+            Duration::from_hours(1),
         )
         .with_issuer(&manager.issuer)
         .with_audience("different-audience")
@@ -1281,7 +1281,7 @@ mod tests {
         let token = manager.signing_key.authenticate(claims).unwrap();
         let result = manager.verify_claims(&token);
 
-        assert!(matches!(result, Err(AuthError::InvalidToken)));
+        std::assert_matches!(result, Err(AuthError::InvalidToken));
     }
 
     #[tokio::test]
@@ -1418,7 +1418,7 @@ mod tests {
         )
         .await;
 
-        assert!(matches!(result, Err(AuthError::InvalidCredentials)));
+        std::assert_matches!(result, Err(AuthError::InvalidCredentials));
     }
 
     // ========================================
@@ -1447,7 +1447,7 @@ mod tests {
         let result = MasterKeyConfig::from_hex(invalid_hex);
 
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), AuthError::InvalidKeyFormat));
+        std::assert_matches!(result.unwrap_err(), AuthError::InvalidKeyFormat);
     }
 
     // RED: Test that wrong length key fails
@@ -1459,7 +1459,7 @@ mod tests {
         let result = MasterKeyConfig::from_hex(&short_key_hex);
 
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), AuthError::InvalidKeyLength));
+        std::assert_matches!(result.unwrap_err(), AuthError::InvalidKeyLength);
     }
 
     // RED: Test that HKDF produces different signing and encryption keys

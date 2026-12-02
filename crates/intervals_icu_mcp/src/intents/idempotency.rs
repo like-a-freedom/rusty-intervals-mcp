@@ -170,7 +170,7 @@ async fn reserve_with_cancellation(
 
 impl IdempotencyMiddleware {
     pub fn new() -> Self {
-        Self::with_ttl(Duration::from_secs(86400))
+        Self::with_ttl(Duration::from_hours(24))
     }
     pub fn with_ttl(ttl: Duration) -> Self {
         Self::with_parts(ttl, None, HashMap::new(), None)
@@ -178,7 +178,7 @@ impl IdempotencyMiddleware {
 
     pub(crate) fn with_journal(journal: OperationJournal) -> Self {
         Self::with_parts(
-            Duration::from_secs(86400),
+            Duration::from_hours(24),
             None,
             HashMap::new(),
             Some(journal),
@@ -206,7 +206,7 @@ impl IdempotencyMiddleware {
 
     pub fn with_file(path: PathBuf) -> Self {
         let entries = Self::load_from_file(&path);
-        Self::with_parts(Duration::from_secs(86400), Some(path), entries, None)
+        Self::with_parts(Duration::from_hours(24), Some(path), entries, None)
     }
 
     pub fn with_ttl_and_file(ttl: Duration, path: PathBuf) -> Self {
@@ -252,7 +252,7 @@ impl IdempotencyMiddleware {
     ) -> Result<IntentOutput, IntentError>
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<IntentOutput, IntentError>>,
+        Fut: Future<Output = Result<IntentOutput, IntentError>>,
     {
         self.execute_for_owner(token, request_fingerprint, None, action)
             .await
@@ -267,7 +267,7 @@ impl IdempotencyMiddleware {
     ) -> Result<IntentOutput, IntentError>
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<IntentOutput, IntentError>>,
+        Fut: Future<Output = Result<IntentOutput, IntentError>>,
     {
         self.execute_for_owner_with_legacy(token, request_fingerprint, owner, None, None, action)
             .await
@@ -284,7 +284,7 @@ impl IdempotencyMiddleware {
     ) -> Result<IntentOutput, IntentError>
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<IntentOutput, IntentError>>,
+        Fut: Future<Output = Result<IntentOutput, IntentError>>,
     {
         let token_hash: Digest256 = Sha256::digest(token.as_bytes()).into();
         let fingerprint_hash: Digest256 = Sha256::digest(request_fingerprint.as_bytes()).into();
@@ -385,7 +385,7 @@ impl IdempotencyMiddleware {
     ) -> Result<IntentOutput, IntentError>
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<IntentOutput, IntentError>>,
+        Fut: Future<Output = Result<IntentOutput, IntentError>>,
     {
         let (reservation, dispatch_ack, operation_finished) =
             reserve_with_cancellation(journal, token, request_fingerprint, owner, scope).await?;
@@ -588,7 +588,7 @@ mod tests {
                 Ok(IntentOutput::markdown("duplicate"))
             })
             .await;
-        assert!(matches!(result, Err(IntentError::IdempotencyConflict(_))));
+        std::assert_matches!(result, Err(IntentError::IdempotencyConflict(_)));
         assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
     }
 
@@ -621,7 +621,7 @@ mod tests {
                         Ok(IntentOutput::markdown("duplicate"))
                     })
                     .await;
-                assert!(matches!(result, Err(IntentError::InternalError(_))));
+                std::assert_matches!(result, Err(IntentError::InternalError(_)));
             }
         }
     }
@@ -689,7 +689,7 @@ mod tests {
                 Ok(IntentOutput::markdown("duplicate"))
             })
             .await;
-        assert!(matches!(conflict, Err(IntentError::IdempotencyConflict(_))));
+        std::assert_matches!(conflict, Err(IntentError::IdempotencyConflict(_)));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
@@ -834,7 +834,7 @@ mod tests {
             .args([
                 "--exact",
                 "intents::idempotency::tests::sqlite_process_death_after_upstream_acceptance_never_replays_write",
-                "--nocapture",
+                "--no-capture",
             ])
             .env("DURABLE_JOURNAL_CRASH_CHILD_PATH", &path)
             .output()
@@ -906,10 +906,10 @@ mod tests {
             })
             .await
             .unwrap();
-        assert!(matches!(
+        std::assert_matches!(
             &result.content[0],
             crate::content::ContentBlock::Markdown { markdown } if markdown == "private result"
-        ));
+        );
 
         let second_store = StateStore::open(path, [3; 32]).unwrap();
         let second = IdempotencyMiddleware::with_journal(OperationJournal::new(second_store));
@@ -919,10 +919,10 @@ mod tests {
             })
             .await
             .unwrap();
-        assert!(matches!(
+        std::assert_matches!(
             &replayed.content[0],
             crate::content::ContentBlock::Markdown { markdown } if markdown == "private result"
-        ));
+        );
 
         let called = std::sync::atomic::AtomicBool::new(false);
         let replay = second
@@ -931,7 +931,7 @@ mod tests {
                 Ok(IntentOutput::markdown("leaked result"))
             })
             .await;
-        assert!(matches!(replay, Err(IntentError::IdempotencyConflict(_))));
+        std::assert_matches!(replay, Err(IntentError::IdempotencyConflict(_)));
         assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
     }
 
@@ -1166,10 +1166,10 @@ mod tests {
             })
             .await
             .unwrap_err();
-        assert!(matches!(
+        std::assert_matches!(
             first,
             IntentError::InternalError(message) if message.contains("Do not retry automatically")
-        ));
+        );
 
         let retry = middleware
             .execute_with_idempotency("failed", "fingerprint", || async {
@@ -1291,16 +1291,16 @@ mod tests {
                 Err(IntentError::InternalError("upstream failed".into()))
             })
             .await;
-        assert!(
-            matches!(first, Err(IntentError::InternalError(message)) if message == "upstream failed")
+        std::assert_matches!(
+            first, Err(IntentError::InternalError(message)) if message == "upstream failed"
         );
         let retry = middleware
             .execute_with_idempotency("token", "fp", || async {
                 panic!("must not repeat a possibly completed write")
             })
             .await;
-        assert!(
-            matches!(retry, Err(IntentError::InternalError(message)) if message.contains("unknown outcome"))
+        std::assert_matches!(
+            retry, Err(IntentError::InternalError(message)) if message.contains("unknown outcome")
         );
     }
 
@@ -1362,14 +1362,14 @@ mod tests {
                 Err(IntentError::validation("possibly after a write"))
             })
             .await;
-        assert!(matches!(first, Err(IntentError::ValidationError(_))));
+        std::assert_matches!(first, Err(IntentError::ValidationError(_)));
         let retry = middleware
             .execute_with_idempotency("token", "fp", || async {
                 panic!("a validation error alone does not prove no write occurred")
             })
             .await;
-        assert!(
-            matches!(retry, Err(IntentError::InternalError(message)) if message.contains("unknown outcome"))
+        std::assert_matches!(
+            retry, Err(IntentError::InternalError(message)) if message.contains("unknown outcome")
         );
     }
 
@@ -1391,8 +1391,8 @@ mod tests {
         )
         .await
         .expect("retry must not block");
-        assert!(
-            matches!(retry, Err(IntentError::InternalError(message)) if message.contains("unknown outcome"))
+        std::assert_matches!(
+            retry, Err(IntentError::InternalError(message)) if message.contains("unknown outcome")
         );
     }
 
@@ -1411,7 +1411,7 @@ mod tests {
         m.set("t", "fingerprint-a", &out).await;
 
         let err = m.get("t", "fingerprint-b").await.unwrap_err();
-        assert!(matches!(err, IntentError::IdempotencyConflict(_)));
+        std::assert_matches!(err, IntentError::IdempotencyConflict(_));
     }
     #[test]
     fn test_token_gen() {

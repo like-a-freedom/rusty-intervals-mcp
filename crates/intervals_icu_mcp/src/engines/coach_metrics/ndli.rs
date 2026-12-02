@@ -30,8 +30,7 @@ pub fn compute_ndli_7d(
             // Fallback for running: icu_training_load > 80 TSS/day
             // Scaled relative to typical CTL: 80 TSS ≈ ~1.2× CTL for moderate athletes.
             get_number(detail, &["icu_training_load", "training_load", "tss"])
-                .map(|load| load > NDLI_RUNNING_TSS_PROXY_THRESHOLD)
-                .unwrap_or(false)
+                .is_some_and(|load| load > NDLI_RUNNING_TSS_PROXY_THRESHOLD)
         };
 
         if is_high {

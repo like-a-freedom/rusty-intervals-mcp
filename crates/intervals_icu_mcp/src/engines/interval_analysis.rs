@@ -185,6 +185,7 @@ pub enum IntervalOutputKind {
 }
 
 /// A derived interval output value.
+#[derive(Debug)]
 pub enum IntervalOutputValue {
     Power(f64),
     Pace(f64),
@@ -538,7 +539,7 @@ mod tests {
         let mut interval = serde_json::Map::new();
         interval.insert("average_watts".into(), json!(250.0));
         let result = derive_interval_output(&interval, None, IntervalOutputKind::Power);
-        assert!(matches!(result, Some(IntervalOutputValue::Power(250.0))));
+        std::assert_matches!(result, Some(IntervalOutputValue::Power(250.0)));
     }
 
     #[test]
@@ -546,7 +547,7 @@ mod tests {
         let mut interval = serde_json::Map::new();
         interval.insert("average_speed".into(), json!(5.0));
         let result = derive_interval_output(&interval, None, IntervalOutputKind::Pace);
-        assert!(matches!(result, Some(IntervalOutputValue::Pace(5.0))));
+        std::assert_matches!(result, Some(IntervalOutputValue::Pace(5.0)));
     }
 
     #[test]

@@ -298,18 +298,9 @@ pub fn compute_segment_metrics(
         power_cv_pct: power.as_ref().and_then(|s| {
             (s.accepted && s.mean > 0.0).then_some(100.0 * s.variance.max(0.0).sqrt() / s.mean)
         }),
-        speed_coverage: speed
-            .as_ref()
-            .map(|summary| summary.coverage)
-            .unwrap_or_default(),
-        hr_coverage: hr
-            .as_ref()
-            .map(|summary| summary.coverage)
-            .unwrap_or_default(),
-        power_coverage: power
-            .as_ref()
-            .map(|summary| summary.coverage)
-            .unwrap_or_default(),
+        speed_coverage: speed.as_ref().map_or_default(|summary| summary.coverage),
+        hr_coverage: hr.as_ref().map_or_default(|summary| summary.coverage),
+        power_coverage: power.as_ref().map_or_default(|summary| summary.coverage),
         ..IntervalSegmentMetrics::default()
     };
 

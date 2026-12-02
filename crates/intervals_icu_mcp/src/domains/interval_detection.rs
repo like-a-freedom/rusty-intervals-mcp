@@ -189,7 +189,7 @@ fn signal_spread(values: &[f64]) -> f64 {
 
 fn nominal_sample_interval(samples: &[NormalizedSample], gap_tolerance_s: f64) -> f64 {
     let mut intervals = samples
-        .windows(2)
+        .array_windows::<2>()
         .map(|pair| pair[1].t - pair[0].t)
         .filter(|delta| *delta > 0.0 && *delta <= gap_tolerance_s)
         .collect::<Vec<_>>();
@@ -420,7 +420,7 @@ mod tests {
     }
 
     fn constant_n(n: usize, value: f64) -> Vec<f64> {
-        (0..n).map(|_| value).collect()
+        std::iter::repeat_n(value, n).collect()
     }
 
     #[test]

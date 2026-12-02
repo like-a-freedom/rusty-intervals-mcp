@@ -259,13 +259,11 @@ impl IntentHandler for PlanTrainingHandler {
         // --- Parse extracted data ---
         let sport_info = sport_settings
             .as_ref()
-            .map(ExtractedSportSettings::from_sport_settings)
-            .unwrap_or_default();
+            .map_or_default(ExtractedSportSettings::from_sport_settings);
 
         let wellness_snapshot = wellness
             .as_ref()
-            .map(WellnessSnapshot::from_value)
-            .unwrap_or_default();
+            .map_or_default(WellnessSnapshot::from_value);
 
         // --- Conflict detection (Fix 1+2: exclude RaceA/B, check upcoming) ---
         // Non-race existing events in period
@@ -280,8 +278,7 @@ impl IntentHandler for PlanTrainingHandler {
             })
             .filter(|e| {
                 parse_activity_date(&e.start_date_local)
-                    .map(|d| d >= start_date && d <= end_date)
-                    .unwrap_or(false)
+                    .is_some_and(|d| d >= start_date && d <= end_date)
             })
             .collect();
 
@@ -289,7 +286,7 @@ impl IntentHandler for PlanTrainingHandler {
         let upcoming_conflict_dates: Vec<String> = upcoming
             .as_ref()
             .and_then(|v| v.as_array())
-            .map(|arr| {
+            .map_or_default(|arr| {
                 arr.iter()
                     .filter_map(|w| {
                         let date_str = w.get("start_date_local").and_then(|v| v.as_str())?;
@@ -302,8 +299,7 @@ impl IntentHandler for PlanTrainingHandler {
                         }
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
 
         if !existing_conflicts.is_empty() || !upcoming_conflict_dates.is_empty() {
             let mut conflict_content = Vec::new();
@@ -363,8 +359,7 @@ impl IntentHandler for PlanTrainingHandler {
             })
             .filter(|e| {
                 parse_activity_date(&e.start_date_local)
-                    .map(|d| d >= start_date && d <= end_date)
-                    .unwrap_or(false)
+                    .is_some_and(|d| d >= start_date && d <= end_date)
             })
             .map(|e| {
                 (
@@ -383,8 +378,7 @@ impl IntentHandler for PlanTrainingHandler {
                 let is_race = w
                     .get("category")
                     .and_then(|c| c.as_str())
-                    .map(|c| c == "RaceA" || c == "RaceB")
-                    .unwrap_or(false);
+                    .is_some_and(|c| c == "RaceA" || c == "RaceB");
                 if !is_race {
                     continue;
                 }
@@ -414,38 +408,32 @@ impl IntentHandler for PlanTrainingHandler {
         let race_info = input
             .get("target_race")
             .and_then(|r| r.as_str())
-            .map(|r| format!(" - {}", r))
-            .unwrap_or_default();
+            .map_or_default(|r| format!(" - {}", r));
 
         // --- Task 6: Enhanced header ---
         let sport_line = sport_info
             .sport_name
             .as_ref()
-            .map(|n| format!("\nSport: {}", n))
-            .unwrap_or_default();
+            .map_or_default(|n| format!("\nSport: {}", n));
         let ftp_line = sport_info
             .ftp
-            .map(|v| format!("\nFTP: {:.0}W", v))
-            .unwrap_or_default();
+            .map_or_default(|v| format!("\nFTP: {:.0}W", v));
         let lthr_line = sport_info
             .lthr
-            .map(|v| format!(" | LTHR: {:.0} bpm", v))
-            .unwrap_or_default();
-        let historical_line = historical_avg_hours
-            .map(|(moving_avg, elapsed_avg)| {
-                let wk_label = historical_weeks
-                    .map(|w| format!("{:.0}wk", w))
-                    .unwrap_or_else(|| "8wk".into());
-                format!(
-                    "\nHistorical Avg ({}): {:.1} hrs/wk (moving), {:.1} hrs/wk (elapsed)",
-                    wk_label, moving_avg, elapsed_avg
-                )
-            })
-            .unwrap_or_default();
+            .map_or_default(|v| format!(" | LTHR: {:.0} bpm", v));
+        let historical_line = historical_avg_hours.map_or_default(|(moving_avg, elapsed_avg)| {
+            let wk_label = historical_weeks
+                .map(|w| format!("{:.0}wk", w))
+                .unwrap_or_else(|| "8wk".into());
+            format!(
+                "\nHistorical Avg ({}): {:.1} hrs/wk (moving), {:.1} hrs/wk (elapsed)",
+                wk_label, moving_avg, elapsed_avg
+            )
+        });
         let tsb_line = fitness_metrics
             .as_ref()
             .and_then(|f| f.tsb)
-            .map(|tsb| {
+            .map_or_default(|tsb| {
                 let state = if tsb > 10.0 {
                     "Fresh"
                 } else if tsb < -10.0 {
@@ -454,36 +442,29 @@ impl IntentHandler for PlanTrainingHandler {
                     "Balanced"
                 };
                 format!("\nCurrent TSB: {:.0} ({})", tsb, state)
-            })
-            .unwrap_or_default();
+            });
         let ctl_line = fitness_metrics
             .as_ref()
             .and_then(|f| f.ctl)
-            .map(|ctl| format!("\nCurrent CTL: {:.0}", ctl))
-            .unwrap_or_default();
+            .map_or_default(|ctl| format!("\nCurrent CTL: {:.0}", ctl));
         let atl_line = fitness_metrics
             .as_ref()
             .and_then(|f| f.atl)
-            .map(|atl| format!("\nCurrent ATL: {:.0}", atl))
-            .unwrap_or_default();
+            .map_or_default(|atl| format!("\nCurrent ATL: {:.0}", atl));
         let ramp_rate_line = fitness_metrics
             .as_ref()
             .and_then(|f| f.ramp_rate)
-            .map(|rr| format!("\nRamp Rate: {:+.1}/wk", rr))
-            .unwrap_or_default();
-        let readiness_line = wellness_snapshot
-            .readiness
-            .map(|r| {
-                let state = if r >= 7.0 {
-                    "Good"
-                } else if r >= 5.0 {
-                    "Fair"
-                } else {
-                    "Low"
-                };
-                format!("\nReadiness: {:.1} ({})", r, state)
-            })
-            .unwrap_or_default();
+            .map_or_default(|rr| format!("\nRamp Rate: {:+.1}/wk", rr));
+        let readiness_line = wellness_snapshot.readiness.map_or_default(|r| {
+            let state = if r >= 7.0 {
+                "Good"
+            } else if r >= 5.0 {
+                "Fair"
+            } else {
+                "Low"
+            };
+            format!("\nReadiness: {:.1} ({})", r, state)
+        });
 
         content.push(ContentBlock::markdown(format!(
             "# Training Plan: {}{}\n\
@@ -1037,9 +1018,7 @@ impl PlanTrainingHandler {
     }
 
     fn build_sample_week(&self, focus: TrainingFocus, max_hours: f64, lthr: Option<f64>) -> String {
-        let hr_hint = lthr
-            .map(|l| format!(" (HR < {:.0} bpm)", l * 0.85))
-            .unwrap_or_default();
+        let hr_hint = lthr.map_or_default(|l| format!(" (HR < {:.0} bpm)", l * 0.85));
         match focus {
             TrainingFocus::AerobicBase => {
                 format!(

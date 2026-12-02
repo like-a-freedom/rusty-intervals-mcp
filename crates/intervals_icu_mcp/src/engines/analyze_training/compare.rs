@@ -31,8 +31,7 @@ pub async fn compare_periods(
     let requested = input
         .get("metrics")
         .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>())
-        .unwrap_or_default();
+        .map_or_default(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>());
 
     debug_assert!(
         a_start_date <= a_end_date,

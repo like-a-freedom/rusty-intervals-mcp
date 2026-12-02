@@ -556,8 +556,7 @@ impl UiState {
         SessionContext {
             csrf_token: session
                 .as_ref()
-                .map(|session| session.csrf_token.clone())
-                .unwrap_or_default(),
+                .map_or_default(|session| session.csrf_token.clone()),
             athlete_id: session.and_then(|session| session.athlete_id),
             session_id,
         }
@@ -663,8 +662,7 @@ impl UiState {
     async fn csrf_matches(&self, session_id: &str, submitted_csrf: &str) -> bool {
         self.session(session_id)
             .await
-            .map(|session| session.csrf_token == submitted_csrf)
-            .unwrap_or(false)
+            .is_some_and(|session| session.csrf_token == submitted_csrf)
     }
 
     async fn remember_athlete(&self, session_id: &str, athlete_id: &str) {

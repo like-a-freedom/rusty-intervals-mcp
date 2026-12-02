@@ -49,7 +49,7 @@ Purpose: operating manual for coding agents working in `rusty-intervals-mcp`.
   - `cargo test --all-targets --all-features`
 - MCP crate only:
   - `cargo test -p intervals_icu_mcp --lib`
-  - `cargo test -p intervals_icu_mcp --test e2e_http -- --nocapture`
+  - `cargo test -p intervals_icu_mcp --test e2e_http -- --no-capture`
 - Client crate only:
   - `cargo test -p intervals_icu_client --tests`
 

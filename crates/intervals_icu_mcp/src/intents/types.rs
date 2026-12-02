@@ -119,7 +119,7 @@ impl IdempotencyCache {
 
 impl Default for IdempotencyCache {
     fn default() -> Self {
-        Self::new(Duration::from_secs(86400))
+        Self::new(Duration::from_hours(24))
     }
 }
 
@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn test_content_block_from_str() {
         let block = ContentBlock::markdown("test");
-        assert!(matches!(block, ContentBlock::Markdown { .. }));
+        std::assert_matches!(block, ContentBlock::Markdown { .. });
     }
 
     // ========================================================================
@@ -457,10 +457,10 @@ mod tests {
     fn test_intent_output_markdown() {
         let output = IntentOutput::markdown("# Test");
         assert_eq!(output.content.len(), 1);
-        assert!(matches!(
+        std::assert_matches!(
             &output.content[0],
             ContentBlock::Markdown { markdown } if markdown == "# Test"
-        ));
+        );
     }
 
     #[test]
@@ -522,21 +522,21 @@ mod tests {
     #[test]
     fn test_intent_error_validation() {
         let err = IntentError::validation("Missing field");
-        assert!(matches!(err, IntentError::ValidationError(_)));
+        std::assert_matches!(err, IntentError::ValidationError(_));
         assert!(err.to_string().contains("Missing field"));
     }
 
     #[test]
     fn test_intent_error_api() {
         let err = IntentError::api("Connection failed");
-        assert!(matches!(err, IntentError::ApiClientError(_)));
+        std::assert_matches!(err, IntentError::ApiClientError(_));
         assert!(err.to_string().contains("Connection failed"));
     }
 
     #[test]
     fn test_intent_error_internal() {
         let err = IntentError::internal("Unexpected state");
-        assert!(matches!(err, IntentError::InternalError(_)));
+        std::assert_matches!(err, IntentError::InternalError(_));
         assert!(err.to_string().contains("Unexpected state"));
     }
 
@@ -629,7 +629,7 @@ mod tests {
     #[test]
     fn test_idempotency_entry_new() {
         let output = IntentOutput::markdown("Test");
-        let ttl = Duration::from_secs(3600);
+        let ttl = Duration::from_hours(1);
         let entry = IdempotencyEntry::new(output.clone(), ttl);
 
         assert_eq!(entry.result.content.len(), output.content.len());
@@ -651,7 +651,7 @@ mod tests {
     #[test]
     fn test_idempotency_entry_clone() {
         let output = IntentOutput::markdown("Test");
-        let entry = IdempotencyEntry::new(output, Duration::from_secs(60));
+        let entry = IdempotencyEntry::new(output, Duration::from_mins(1));
         let cloned = entry.clone();
 
         assert_eq!(cloned.result.content.len(), entry.result.content.len());
@@ -673,7 +673,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_idempotency_cache_get_missing() {
-        let cache = IdempotencyCache::new(Duration::from_secs(60));
+        let cache = IdempotencyCache::new(Duration::from_mins(1));
         assert!(cache.get("nonexistent").await.is_none());
     }
 
@@ -682,14 +682,14 @@ mod tests {
         let cache = IdempotencyCache::new(Duration::from_secs(1));
         let output = IntentOutput::markdown("Test");
         cache
-            .set_with_ttl("custom_ttl", &output, Duration::from_secs(60))
+            .set_with_ttl("custom_ttl", &output, Duration::from_mins(1))
             .await;
         assert!(cache.get("custom_ttl").await.is_some());
     }
 
     #[tokio::test]
     async fn test_idempotency_cache_overwrite() {
-        let cache = IdempotencyCache::new(Duration::from_secs(60));
+        let cache = IdempotencyCache::new(Duration::from_mins(1));
         let output1 = IntentOutput::markdown("First");
         let output2 = IntentOutput::markdown("Second");
 
@@ -702,7 +702,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_idempotency_cache_concurrent_access() {
-        let cache = Arc::new(IdempotencyCache::new(Duration::from_secs(60)));
+        let cache = Arc::new(IdempotencyCache::new(Duration::from_mins(1)));
         let mut handles = vec![];
 
         for i in 0..5 {

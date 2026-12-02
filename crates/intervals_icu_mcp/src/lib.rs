@@ -701,8 +701,7 @@ impl tracing_subscriber::fmt::time::FormatTime for UtcMillisTime {
     fn format_time(&self, w: &mut tracing_subscriber::fmt::format::Writer<'_>) -> std::fmt::Result {
         let unix_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_millis() as u64)
-            .unwrap_or_default();
+            .map_or_default(|elapsed| elapsed.as_millis() as u64);
         write_utc_rfc3339_millis(w, unix_ms)
     }
 }
@@ -1044,9 +1043,9 @@ pub async fn run_http_server(
 
     let handler = IntervalsMcpHandler::new_multi_tenant_with_journal(operation_journal)?;
 
-    let cookie_secure = std::env::var("MCP_COOKIE_SECURE")
-        .map(|v| v != "false" && v != "0")
-        .unwrap_or(true);
+    // cargo-modernize: keep option-is-none-or — std::env::var returns Result, which has no is_none_or
+    let cookie_secure =
+        std::env::var("MCP_COOKIE_SECURE").map_or(true, |v| v != "false" && v != "0");
     let base_path = normalize_base_path(&std::env::var("MCP_PUBLIC_BASE_PATH").unwrap_or_default());
     if !base_path.is_empty() {
         tracing::info!(
@@ -1191,8 +1190,7 @@ pub async fn run_http_server(
 
     let drain_ms = signal_at
         .get()
-        .map(|signal_time| signal_time.elapsed().as_millis())
-        .unwrap_or_default();
+        .map_or_default(|signal_time| signal_time.elapsed().as_millis());
     tracing::info!(drain_ms, "HTTP server stopped");
 
     Ok(())
@@ -1300,9 +1298,8 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     match transport_mode.as_str() {
         "stdio" => {
-            let handler = initialize_handler_single_user().await.map_err(|e| {
+            let handler = initialize_handler_single_user().await.inspect_err(|e| {
                 tracing::error!(error = %e, "failed to initialize STDIO handler");
-                e
             })?;
             run_stdio_server(handler).await?;
         }
@@ -1941,7 +1938,7 @@ mod tests {
         )
         .unwrap();
 
-        let idle = std::time::Duration::from_secs(60);
+        let idle = std::time::Duration::from_mins(1);
         configure_tcp_keepalive(&socket, idle).unwrap();
 
         // Verify keepalive is enabled by checking the socket option
@@ -2181,9 +2178,8 @@ mod tests {
             .build()
             .expect("create runtime");
 
-        let error = match runtime.block_on(crate::initialize_handler_single_user()) {
-            Err(error) => error,
-            Ok(_) => panic!("legacy JSON registry configuration must stop STDIO startup"),
+        let Err(error) = runtime.block_on(crate::initialize_handler_single_user()) else {
+            panic!("legacy JSON registry configuration must stop STDIO startup");
         };
 
         assert!(error.contains("MCP_TOKEN_REGISTRY_PATH"), "{error}");
