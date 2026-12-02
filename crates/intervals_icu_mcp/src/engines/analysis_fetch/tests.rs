@@ -790,6 +790,64 @@ fn single_workout_fetch_request_debug() {
     assert!(debug_str.contains("SingleWorkoutFetchRequest"));
 }
 
+#[tokio::test]
+async fn fetch_single_workout_data_degrades_when_activity_messages_unavailable() {
+    let client = MockIntervalsClient::default()
+        .with_activity_messages_error(IntervalsError::from_status(503, "upstream unavailable"));
+    let request = SingleWorkoutFetchRequest {
+        activity_id: "a1".to_string(),
+        include_intervals: false,
+        include_streams: false,
+        include_best_efforts: false,
+        include_hr_histogram: false,
+        include_power_histogram: false,
+        include_pace_histogram: false,
+    };
+
+    let fetched = fetch_single_workout_data(&client as &dyn IntervalsClient, &request)
+        .await
+        .expect("activity messages failure must not fail the single-workout fetch");
+
+    assert!(
+        fetched.activity_messages.is_empty(),
+        "failed messages fetch should yield no messages"
+    );
+    assert!(
+        fetched
+            .fetch_warnings
+            .iter()
+            .any(|warning| warning.contains("activity messages")),
+        "messages failure should surface a degradation warning, got: {:?}",
+        fetched.fetch_warnings
+    );
+}
+
+#[tokio::test]
+async fn fetch_single_workout_data_treats_missing_messages_resource_as_benign() {
+    let client = MockIntervalsClient::default()
+        .with_activity_messages_error(IntervalsError::NotFound("no messages".to_string()));
+    let request = SingleWorkoutFetchRequest {
+        activity_id: "a1".to_string(),
+        include_intervals: false,
+        include_streams: false,
+        include_best_efforts: false,
+        include_hr_histogram: false,
+        include_power_histogram: false,
+        include_pace_histogram: false,
+    };
+
+    let fetched = fetch_single_workout_data(&client as &dyn IntervalsClient, &request)
+        .await
+        .expect("NotFound on messages must not fail the single-workout fetch");
+
+    assert!(fetched.activity_messages.is_empty());
+    assert!(
+        fetched.fetch_warnings.is_empty(),
+        "NotFound must not raise a degradation warning, got: {:?}",
+        fetched.fetch_warnings
+    );
+}
+
 #[test]
 fn recovery_fetch_request_clone() {
     let request = RecoveryFetchRequest {

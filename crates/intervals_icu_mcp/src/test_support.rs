@@ -212,6 +212,8 @@ pub mod mock {
         pub upcoming_workouts: Option<Value>,
         pub upcoming_workouts_error: Option<IntervalsError>,
         pub upcoming_workouts_calls: Arc<AtomicUsize>,
+        /// Injectable error for `get_activity_messages`.
+        pub activity_messages_error: Option<IntervalsError>,
         /// Observations shared with the test. `Arc` so the test can keep its own
         /// reference after the mock is wrapped in a trait object.
         pub observations: Arc<MockObservations>,
@@ -387,6 +389,12 @@ pub mod mock {
 
         pub fn with_upcoming_workouts_error(mut self, error: IntervalsError) -> Self {
             self.upcoming_workouts_error = Some(error);
+            self
+        }
+
+        /// Make `get_activity_messages` fail with the given error.
+        pub fn with_activity_messages_error(mut self, error: IntervalsError) -> Self {
+            self.activity_messages_error = Some(error);
             self
         }
 
@@ -1685,6 +1693,9 @@ pub mod mock {
             &self,
             _activity_id: &str,
         ) -> Result<Vec<ActivityMessage>, IntervalsError> {
+            if let Some(error) = &self.activity_messages_error {
+                return Err(super::clone_intervals_error(error));
+            }
             if let Some(msgs) = self.activity_details.get(ACTIVITY_MESSAGES_KEY) {
                 return serde_json::from_value(msgs.clone()).map_err(|e| {
                     IntervalsError::Config(intervals_icu_client::ConfigError::Other(e.to_string()))

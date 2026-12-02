@@ -73,7 +73,7 @@ plus an explicit YAGNI-candidate note.
 
 | Method | Disposition | Rationale |
 |--------|------------|-----------|
-| `get_activity_messages` | **Keep + fix silent caller** | Already implemented in `http_client.rs:536`. Original ADR's "Err default body" claim was wrong. Open follow-up: replace `.unwrap_or_default()` at `engines/analysis_fetch/fetch.rs:405` with explicit match — out of scope for this ADR. |
+| `get_activity_messages` | **Keep + fix silent caller** | Already implemented in `http_client.rs:536`. Original ADR's "Err default body" claim was wrong. Follow-up **done**: `fetch.rs` now uses an explicit `match` — real failures log a warning and surface a degradation notice, `NotFound` stays benign. |
 | `update_wellness_bulk` | **Keep** | Has working implementation, contract test, mock test. Not YAGNI. Original ADR's "no production caller" claim was wrong. |
 | `get_weather_config` | **Hide via `#[doc(hidden)]`** | Genuinely YAGNI today. Mark YAGNI-candidate so it does not appear in rendered docs. Re-promote if a real caller appears. |
 | `update_weather_config` | **Hide via `#[doc(hidden)]`** | Same. |
@@ -143,9 +143,8 @@ When a new upstream endpoint needs client access:
 
 ## Open follow-ups (out of scope)
 
-1. Replace `.unwrap_or_default()` at
-   `crates/intervals_icu_mcp/src/engines/analysis_fetch/fetch.rs:405` with
-   explicit match on `IntervalsError::Transport` (transport is now isolated
-   via ADR-0003). Tracked separately.
+1. ~~Replace `.unwrap_or_default()` at `fetch.rs` with an explicit match~~ —
+   **done**: the activity-messages fetch now degrades with a logged warning and
+   a user-visible `fetch_warnings` entry; `NotFound` remains benign.
 2. Consider periodic audit (quarterly) of `#[doc(hidden)]` methods to
    re-evaluate whether any should be promoted to public.

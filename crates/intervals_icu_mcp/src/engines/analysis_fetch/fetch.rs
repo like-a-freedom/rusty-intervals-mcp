@@ -400,11 +400,35 @@ pub async fn fetch_single_workout_data(
         None
     };
 
+    // Activity messages (comments) are optional enrichment: a failure must not
+    // fail the whole fetch, but it must not be silent either — surface it as a
+    // degradation warning (ADR-0005 follow-up).
+    let messages_result = client.get_activity_messages(&request.activity_id).await;
+    let mut fetch_warnings = Vec::new();
+    let activity_messages = match messages_result {
+        Ok(messages) => messages,
+        Err(error) => {
+            tracing::warn!(
+                activity_id = %request.activity_id,
+                error = %error,
+                "Activity messages unavailable"
+            );
+            // A NotFound means the comments resource is absent/empty — benign.
+            // Any other failure (transport, 5xx, rate limit) hides user-visible
+            // comments, so surface it.
+            if !error.is_not_found() {
+                fetch_warnings.push(
+                    "activity messages unavailable; comments may be missing from this analysis"
+                        .to_string(),
+                );
+            }
+            Vec::new()
+        }
+    };
+
     Ok(FetchedAnalysisData {
-        activity_messages: client
-            .get_activity_messages(&request.activity_id)
-            .await
-            .unwrap_or_default(),
+        activity_messages,
+        fetch_warnings,
         workout_detail,
         intervals,
         streams,

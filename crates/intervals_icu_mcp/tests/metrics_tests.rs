@@ -48,15 +48,15 @@ impl Drop for EnvironmentSnapshot {
 /// Helper to ensure Prometheus recorder is available for tests.
 /// Safe to call multiple times - uses #[serial] to avoid env var races.
 fn ensure_recorder_initialized() {
-    use std::sync::OnceLock;
+    use std::sync::LazyLock;
 
-    static INITIALIZED: OnceLock<()> = OnceLock::new();
-    INITIALIZED.get_or_init(|| {
+    static INITIALIZED: LazyLock<()> = LazyLock::new(|| {
         // SAFETY: This test helper is only called in #[serial] tests,
         // ensuring no concurrent access to environment variables.
         unsafe { std::env::set_var("MCP_TRANSPORT", "http") };
         let _ = intervals_icu_mcp::metrics::init_prometheus_recorder();
     });
+    LazyLock::force(&INITIALIZED);
 }
 
 #[tokio::test]
