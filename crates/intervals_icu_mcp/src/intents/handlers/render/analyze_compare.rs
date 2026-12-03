@@ -51,16 +51,20 @@ pub(crate) fn render_comparison(report: ComparisonReport) -> crate::intents::Int
         ));
     }
 
-    content.push(comparison_trend_context_block(
-        later_label,
-        earlier_label,
-        &trend,
-        &later_volume,
-        &later_consistency,
-        later_stats.planned_count,
-        &earlier_consistency,
-        earlier_stats.planned_count,
-    ));
+    content.push(comparison_trend_context_block(&ComparisonTrendContext {
+        later: TrendPeriodSide {
+            label: later_label,
+            consistency: &later_consistency,
+            planned: later_stats.planned_count,
+        },
+        earlier: TrendPeriodSide {
+            label: earlier_label,
+            consistency: &earlier_consistency,
+            planned: earlier_stats.planned_count,
+        },
+        trend: &trend,
+        later_volume: &later_volume,
+    }));
 
     let mut suggestions = vec![comparison.summary.clone()];
     suggestions.extend(guidance.suggestions);

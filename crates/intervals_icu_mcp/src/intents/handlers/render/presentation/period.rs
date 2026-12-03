@@ -320,35 +320,46 @@ pub(crate) fn planned_workout_date_cell(activity: &ActivitySummary) -> String {
         .to_string()
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn comparison_trend_context_block(
-    later_label: &str,
-    earlier_label: &str,
-    trend: &TrendMetrics,
-    later_volume: &VolumeMetrics,
-    later_consistency: &ConsistencyMetrics,
-    later_planned: usize,
-    earlier_consistency: &ConsistencyMetrics,
-    earlier_planned: usize,
-) -> ContentBlock {
+/// One side of a period comparison: display label, consistency block, and
+/// the planned-session count that belongs to that side.
+pub(crate) struct TrendPeriodSide<'a> {
+    pub(crate) label: &'a str,
+    pub(crate) consistency: &'a ConsistencyMetrics,
+    pub(crate) planned: usize,
+}
+
+/// Inputs for the comparison trend-context block: trend deltas, the current
+/// (later) period volume, and both period sides in later/earlier order.
+pub(crate) struct ComparisonTrendContext<'a> {
+    pub(crate) later: TrendPeriodSide<'a>,
+    pub(crate) earlier: TrendPeriodSide<'a>,
+    pub(crate) trend: &'a TrendMetrics,
+    pub(crate) later_volume: &'a VolumeMetrics,
+}
+
+pub(crate) fn comparison_trend_context_block(ctx: &ComparisonTrendContext<'_>) -> ContentBlock {
     ContentBlock::markdown(format!(
         "Trend Context\n  Activity delta: {}\n  Time delta: {}\n  Distance delta: {}\n  Elevation delta: {}\n  Current period weekly average: {:.1} hrs\n  {} consistency: {} ({:.0}% of {} planned sessions)\n  {} consistency: {} ({:.0}% of {} planned sessions)",
-        trend
+        ctx.trend
             .activity_count_delta
             .map(|delta| format!("{:+}", delta))
             .unwrap_or_else(|| NA.into()),
-        format_pct(trend.time_delta_pct),
-        format_pct(trend.distance_delta_pct),
-        format_pct(trend.elevation_delta_pct),
-        later_volume.weekly_avg_hours,
-        later_label,
-        later_consistency.state.as_deref().unwrap_or("unknown"),
-        later_consistency.ratio.unwrap_or(0.0) * 100.0,
-        later_planned,
-        earlier_label,
-        earlier_consistency.state.as_deref().unwrap_or("unknown"),
-        earlier_consistency.ratio.unwrap_or(0.0) * 100.0,
-        earlier_planned,
+        format_pct(ctx.trend.time_delta_pct),
+        format_pct(ctx.trend.distance_delta_pct),
+        format_pct(ctx.trend.elevation_delta_pct),
+        ctx.later_volume.weekly_avg_hours,
+        ctx.later.label,
+        ctx.later.consistency.state.as_deref().unwrap_or("unknown"),
+        ctx.later.consistency.ratio.unwrap_or(0.0) * 100.0,
+        ctx.later.planned,
+        ctx.earlier.label,
+        ctx.earlier
+            .consistency
+            .state
+            .as_deref()
+            .unwrap_or("unknown"),
+        ctx.earlier.consistency.ratio.unwrap_or(0.0) * 100.0,
+        ctx.earlier.planned,
     ))
 }
 
@@ -383,4 +394,65 @@ pub(crate) fn like_for_like_table_block(
         ]);
     }
     ContentBlock::table(rows[0].clone(), rows[1..].to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trend_context_block_pins_later_and_earlier_consistency_sides() {
+        let trend = TrendMetrics {
+            activity_count_delta: Some(1),
+            ..Default::default()
+        };
+        let later_volume = VolumeMetrics {
+            weekly_avg_hours: 12.5,
+            ..Default::default()
+        };
+        let later_consistency = ConsistencyMetrics {
+            sessions_planned: 10,
+            sessions_completed: 9,
+            ratio: Some(0.9),
+            state: Some("good".into()),
+        };
+        let earlier_consistency = ConsistencyMetrics {
+            sessions_planned: 8,
+            sessions_completed: 4,
+            ratio: Some(0.5),
+            state: Some("weak".into()),
+        };
+
+        let block = comparison_trend_context_block(&ComparisonTrendContext {
+            later: TrendPeriodSide {
+                label: "Mar",
+                consistency: &later_consistency,
+                planned: 10,
+            },
+            earlier: TrendPeriodSide {
+                label: "Feb",
+                consistency: &earlier_consistency,
+                planned: 8,
+            },
+            trend: &trend,
+            later_volume: &later_volume,
+        });
+
+        let ContentBlock::Markdown { markdown } = &block else {
+            panic!("expected markdown block");
+        };
+        assert!(markdown.contains("Activity delta: +1"), "{markdown}");
+        assert!(
+            markdown.contains("Current period weekly average: 12.5 hrs"),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains("Mar consistency: good (90% of 10 planned sessions)"),
+            "later side must carry the later label/values: {markdown}"
+        );
+        assert!(
+            markdown.contains("Feb consistency: weak (50% of 8 planned sessions)"),
+            "earlier side must carry the earlier label/values: {markdown}"
+        );
+    }
 }

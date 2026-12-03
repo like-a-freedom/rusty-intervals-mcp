@@ -384,11 +384,7 @@ fn collect_session_windows(session: &CyclingSessionInput, eftp_w: f64) -> Vec<Co
     // 1-Hz samples.
     let mut left: usize = 0;
     let mut right: usize = 0;
-    let mut power_sum = 0.0_f64;
-    let mut power_sq_sum = 0.0_f64;
-    let mut hr_sum = 0.0_f64;
-    let mut power_count: u64 = 0;
-    let mut hr_count: u64 = 0;
+    let mut acc = WindowAccumulator::default();
     let mut next_stride: f64 = CONTROL_STRIDE_S;
     let mut emitted: Vec<ControlWindow> = Vec::new();
 
@@ -399,15 +395,7 @@ fn collect_session_windows(session: &CyclingSessionInput, eftp_w: f64) -> Vec<Co
             continue;
         }
 
-        add_sample(
-            &session.streams,
-            right,
-            &mut power_sum,
-            &mut power_sq_sum,
-            &mut hr_sum,
-            &mut power_count,
-            &mut hr_count,
-        );
+        acc.add_sample(&session.streams, right);
 
         // Increment right to make it exclusive before shrinking.
         right += 1;
@@ -419,15 +407,7 @@ fn collect_session_windows(session: &CyclingSessionInput, eftp_w: f64) -> Vec<Co
             if t_left.is_finite() && (t_window_end - t_left) <= CONTROL_WINDOW_S {
                 break;
             }
-            remove_sample(
-                &session.streams,
-                left,
-                &mut power_sum,
-                &mut power_sq_sum,
-                &mut hr_sum,
-                &mut power_count,
-                &mut hr_count,
-            );
+            acc.remove_sample(&session.streams, left);
             left += 1;
         }
 
@@ -444,21 +424,10 @@ fn collect_session_windows(session: &CyclingSessionInput, eftp_w: f64) -> Vec<Co
         // exactly CONTROL_WINDOW_S and we have signal.
         if t_window_end >= next_stride
             && (window_span - CONTROL_WINDOW_S).abs() < 1e-9
-            && power_count > 0
-            && hr_count > 0
+            && acc.power_count > 0
+            && acc.hr_count > 0
         {
-            if let Some(window) = build_window(
-                session,
-                left,
-                right - 1,
-                t_window_end,
-                power_sum,
-                power_sq_sum,
-                hr_sum,
-                power_count,
-                hr_count,
-                eftp_w,
-            ) {
+            if let Some(window) = build_window(session, left, t_window_end, &acc, eftp_w) {
                 emitted.push(window);
             }
             next_stride = t_window_end + CONTROL_STRIDE_S;
@@ -468,76 +437,76 @@ fn collect_session_windows(session: &CyclingSessionInput, eftp_w: f64) -> Vec<Co
     emitted
 }
 
-#[allow(clippy::too_many_arguments)]
-fn add_sample(
-    streams: &MetricStreams,
-    index: usize,
-    power_sum: &mut f64,
-    power_sq_sum: &mut f64,
-    hr_sum: &mut f64,
-    power_count: &mut u64,
-    hr_count: &mut u64,
-) {
-    if let Some(power) = streams.power_w.as_ref()
-        && let Some(value) = power.get(index)
-        && value.is_finite()
-    {
-        *power_sum += value;
-        *power_sq_sum += value * value;
-        *power_count += 1;
-    }
-    if let Some(hr) = streams.heartrate_bpm.as_ref()
-        && let Some(value) = hr.get(index)
-        && value.is_finite()
-        && *value > 0.0
-    {
-        *hr_sum += value;
-        *hr_count += 1;
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn remove_sample(
-    streams: &MetricStreams,
-    index: usize,
-    power_sum: &mut f64,
-    power_sq_sum: &mut f64,
-    hr_sum: &mut f64,
-    power_count: &mut u64,
-    hr_count: &mut u64,
-) {
-    if let Some(power) = streams.power_w.as_ref()
-        && let Some(value) = power.get(index)
-        && value.is_finite()
-    {
-        *power_sum -= value;
-        *power_sq_sum -= value * value;
-        *power_count = power_count.saturating_sub(1);
-    }
-    if let Some(hr) = streams.heartrate_bpm.as_ref()
-        && let Some(value) = hr.get(index)
-        && value.is_finite()
-        && *value > 0.0
-    {
-        *hr_sum -= value;
-        *hr_count = hr_count.saturating_sub(1);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_window(
-    session: &CyclingSessionInput,
-    left: usize,
-    _last_index: usize,
-    t_window_end: f64,
+/// Rolling aggregates over power/HR samples for the control-window scan.
+///
+/// Keeps sum / sum-of-squares / count state for the sliding window in one
+/// place so add and remove stay symmetric and callers pass a single `&mut`
+/// instead of five separate accumulators.
+#[derive(Default)]
+struct WindowAccumulator {
     power_sum: f64,
     power_sq_sum: f64,
     hr_sum: f64,
     power_count: u64,
     hr_count: u64,
+}
+
+/// Extract the usable power/HR pair for one sample: power must be finite,
+/// HR must be finite and positive (shared by add and remove — DRY).
+fn sample_values(streams: &MetricStreams, index: usize) -> (Option<f64>, Option<f64>) {
+    let power = streams
+        .power_w
+        .as_ref()
+        .and_then(|values| values.get(index))
+        .copied()
+        .filter(|value| value.is_finite());
+    let hr = streams
+        .heartrate_bpm
+        .as_ref()
+        .and_then(|values| values.get(index))
+        .copied()
+        .filter(|value| value.is_finite() && *value > 0.0);
+    (power, hr)
+}
+
+impl WindowAccumulator {
+    /// Include the sample at `index` into the rolling aggregates.
+    fn add_sample(&mut self, streams: &MetricStreams, index: usize) {
+        let (power, hr) = sample_values(streams, index);
+        if let Some(power) = power {
+            self.power_sum += power;
+            self.power_sq_sum += power * power;
+            self.power_count += 1;
+        }
+        if let Some(hr) = hr {
+            self.hr_sum += hr;
+            self.hr_count += 1;
+        }
+    }
+
+    /// Drop the sample at `index` from the rolling aggregates.
+    fn remove_sample(&mut self, streams: &MetricStreams, index: usize) {
+        let (power, hr) = sample_values(streams, index);
+        if let Some(power) = power {
+            self.power_sum -= power;
+            self.power_sq_sum -= power * power;
+            self.power_count = self.power_count.saturating_sub(1);
+        }
+        if let Some(hr) = hr {
+            self.hr_sum -= hr;
+            self.hr_count = self.hr_count.saturating_sub(1);
+        }
+    }
+}
+
+fn build_window(
+    session: &CyclingSessionInput,
+    left: usize,
+    t_window_end: f64,
+    acc: &WindowAccumulator,
     eftp_w: f64,
 ) -> Option<ControlWindow> {
-    if power_count == 0 || hr_count == 0 {
+    if acc.power_count == 0 || acc.hr_count == 0 {
         return None;
     }
 
@@ -546,19 +515,19 @@ fn build_window(
         return None;
     }
 
-    let power_coverage_ratio = (power_count as f64 / window_duration.max(1.0)).min(1.0);
-    let hr_coverage_ratio = (hr_count as f64 / window_duration.max(1.0)).min(1.0);
+    let power_coverage_ratio = (acc.power_count as f64 / window_duration.max(1.0)).min(1.0);
+    let hr_coverage_ratio = (acc.hr_count as f64 / window_duration.max(1.0)).min(1.0);
 
     if power_coverage_ratio < CONTROL_MIN_COVERAGE || hr_coverage_ratio < CONTROL_MIN_COVERAGE {
         return None;
     }
 
-    let avg_power = power_sum / power_count as f64;
+    let avg_power = acc.power_sum / acc.power_count as f64;
     if avg_power <= 0.0 {
         return None;
     }
 
-    let power_variance = (power_sq_sum / power_count as f64) - avg_power * avg_power;
+    let power_variance = (acc.power_sq_sum / acc.power_count as f64) - avg_power * avg_power;
     if power_variance < 0.0 {
         return None;
     }
@@ -573,7 +542,7 @@ fn build_window(
         return None;
     }
 
-    let avg_hr = hr_sum / hr_count as f64;
+    let avg_hr = acc.hr_sum / acc.hr_count as f64;
     if !(avg_hr > 0.0 && avg_hr.is_finite()) {
         return None;
     }
