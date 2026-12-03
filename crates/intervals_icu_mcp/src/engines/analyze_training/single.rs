@@ -94,12 +94,14 @@ pub async fn analyze_single(
     let fitness_context = FitnessContext::load(client).await;
 
     Ok(AnalyzeReport::Single(build_single_analysis(
-        date,
-        target_date,
-        &activity,
-        analysis_mode,
-        requested,
-        include_hist,
+        SingleAnalysisRequest {
+            date,
+            target_date,
+            activity: &activity,
+            analysis_mode,
+            requested,
+            include_hist,
+        },
         fetched,
         fitness_context.metrics().cloned(),
     )))
@@ -233,17 +235,34 @@ fn derive_analysis_metrics(
 /// Pure assembly of a [`SingleReport`] from already-fetched data: coach
 /// context, derived metrics, grade, eSPE/WDRM/ETVS, alerts and guidance.
 /// No I/O — fetching happens in [`analyze_single`].
-#[allow(clippy::too_many_arguments)]
-fn build_single_analysis(
-    date: &str,
+/// Request-side inputs for assembling a single-activity report: what the
+/// caller asked for (date, mode, requested metrics, histogram flag) and which
+/// activity was selected. Fetched data and fitness context are loaded data
+/// and travel as separate parameters.
+#[derive(Debug)]
+struct SingleAnalysisRequest<'a> {
+    date: &'a str,
     target_date: NaiveDate,
-    activity: &ActivitySummary,
+    activity: &'a ActivitySummary,
     analysis_mode: SingleAnalysisMode,
     requested: Vec<String>,
     include_hist: bool,
+}
+
+fn build_single_analysis(
+    request: SingleAnalysisRequest<'_>,
     mut fetched: FetchedAnalysisData,
     fitness: Option<FitnessMetrics>,
 ) -> SingleReport {
+    let SingleAnalysisRequest {
+        date,
+        target_date,
+        activity,
+        analysis_mode,
+        requested,
+        include_hist,
+    } = request;
+
     fetched.activities = vec![activity.clone()];
 
     let activity_id = activity.id.clone();
@@ -581,12 +600,14 @@ mod tests {
         };
 
         let report = build_single_analysis(
-            "2026-03-01",
-            march_first(),
-            &activity_with_time,
-            SingleAnalysisMode::Summary,
-            Vec::new(),
-            false,
+            SingleAnalysisRequest {
+                date: "2026-03-01",
+                target_date: march_first(),
+                activity: &activity_with_time,
+                analysis_mode: SingleAnalysisMode::Summary,
+                requested: Vec::new(),
+                include_hist: false,
+            },
             fetched,
             Some(fitness.clone()),
         );
@@ -636,12 +657,14 @@ mod tests {
         };
 
         let report = build_single_analysis(
-            "2026-03-01",
-            march_first(),
-            &activity,
-            SingleAnalysisMode::Streams,
-            Vec::new(),
-            false,
+            SingleAnalysisRequest {
+                date: "2026-03-01",
+                target_date: march_first(),
+                activity: &activity,
+                analysis_mode: SingleAnalysisMode::Streams,
+                requested: Vec::new(),
+                include_hist: false,
+            },
             fetched,
             None,
         );
@@ -672,12 +695,14 @@ mod tests {
         };
 
         let report = build_single_analysis(
-            "2026-03-01",
-            march_first(),
-            &activity,
-            SingleAnalysisMode::Streams,
-            Vec::new(),
-            false,
+            SingleAnalysisRequest {
+                date: "2026-03-01",
+                target_date: march_first(),
+                activity: &activity,
+                analysis_mode: SingleAnalysisMode::Streams,
+                requested: Vec::new(),
+                include_hist: false,
+            },
             fetched,
             None,
         );
@@ -712,12 +737,14 @@ mod tests {
         };
 
         let report = build_single_analysis(
-            "2026-03-01",
-            march_first(),
-            &activity,
-            SingleAnalysisMode::Summary,
-            Vec::new(),
-            false,
+            SingleAnalysisRequest {
+                date: "2026-03-01",
+                target_date: march_first(),
+                activity: &activity,
+                analysis_mode: SingleAnalysisMode::Summary,
+                requested: Vec::new(),
+                include_hist: false,
+            },
             fetched,
             None,
         );
@@ -732,5 +759,31 @@ mod tests {
         assert_eq!(anchors.eftp, Some(250.0));
         assert_eq!(anchors.w_prime, Some(18_000.0));
         assert!(report.context.metrics.espe_derived.is_some());
+    }
+
+    #[test]
+    fn build_propagates_requested_metrics_histogram_flag_and_window() {
+        let activity = activity("42", "2026-03-01", Some("Morning Run"));
+        let report = build_single_analysis(
+            SingleAnalysisRequest {
+                date: "2026-03-01",
+                target_date: march_first(),
+                activity: &activity,
+                analysis_mode: SingleAnalysisMode::Summary,
+                requested: vec!["duration".to_string(), "zones".to_string()],
+                include_hist: true,
+            },
+            FetchedAnalysisData::default(),
+            None,
+        );
+
+        assert_eq!(report.date, "2026-03-01");
+        assert_eq!(
+            report.requested,
+            vec!["duration".to_string(), "zones".to_string()]
+        );
+        assert!(report.include_hist);
+        assert_eq!(report.context.meta.window_start, march_first());
+        assert_eq!(report.context.meta.window_end, march_first());
     }
 }
