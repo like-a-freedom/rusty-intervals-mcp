@@ -137,11 +137,10 @@ pub(crate) fn render_single(report: SingleReport) -> crate::intents::IntentOutpu
             .and_then(Value::as_array)
             .filter(|items| !items.is_empty());
 
-        let streams_available =
-            fetched.streams_state == SourceFetchState::Available && fetched.streams.is_some();
-        let local_detection = if streams_available {
-            build_local_raw_stream(fetched.streams.as_ref().unwrap())
-                .map(|raw| interval_detection::detect_intervals(&raw))
+        let local_detection = if fetched.streams_state == SourceFetchState::Available
+            && let Some(streams) = fetched.streams.as_ref()
+        {
+            build_local_raw_stream(streams).map(|raw| interval_detection::detect_intervals(&raw))
         } else {
             None
         };
@@ -470,4 +469,121 @@ pub(crate) fn render_single(report: SingleReport) -> crate::intents::IntentOutpu
     crate::intents::IntentOutput::new(content)
         .with_suggestions(suggestions)
         .with_next_actions(next_actions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domains::coach::{AnalysisKind, AnalysisWindow, CoachContext};
+    use crate::engines::analysis::{WorkoutGrade, WorkoutMetrics};
+    use crate::engines::analysis_fetch::FetchedAnalysisData;
+    use crate::intents::ContentBlock;
+    use chrono::NaiveDate;
+
+    fn canonical_streams() -> Value {
+        serde_json::json!({
+            "time": [0.0, 1.0, 2.0],
+            "velocity_smooth": [3.0, 3.5, 4.0],
+            "heartrate": [140.0, 145.0, 150.0],
+            "watts": [200.0, 225.0, 250.0]
+        })
+    }
+
+    fn report_with(fetched: FetchedAnalysisData) -> SingleReport {
+        SingleReport {
+            date: "2026-03-01".to_string(),
+            activity_id: "12345".to_string(),
+            activity_name: "Test Workout".to_string(),
+            mode: SingleAnalysisMode::Intervals,
+            requested: Vec::new(),
+            include_hist: false,
+            fetched,
+            context: CoachContext::new(
+                AnalysisKind::TrainingSingle,
+                AnalysisWindow::new(
+                    NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(),
+                    NaiveDate::from_ymd_opt(2026, 3, 7).unwrap(),
+                ),
+            ),
+            metrics: WorkoutMetrics::default(),
+            grade: WorkoutGrade::B,
+        }
+    }
+
+    fn rendered_markdown(output: crate::intents::IntentOutput) -> String {
+        output
+            .content
+            .iter()
+            .map(|block| match block {
+                ContentBlock::Markdown { markdown } => markdown.clone(),
+                ContentBlock::Text { text } => text.clone(),
+                ContentBlock::Table { .. } => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn interval_section_runs_local_detection_when_streams_available() {
+        let fetched = FetchedAnalysisData {
+            streams: Some(canonical_streams()),
+            streams_state: SourceFetchState::Available,
+            ..Default::default()
+        };
+
+        let rendered = rendered_markdown(render_single(report_with(fetched)));
+
+        assert!(
+            rendered.contains("Interval Analysis"),
+            "local detection header missing: {rendered}"
+        );
+        assert!(
+            !rendered.contains("Interval detection unavailable"),
+            "available streams must not report unavailable: {rendered}"
+        );
+    }
+
+    #[test]
+    fn interval_section_reports_unavailable_when_payload_missing() {
+        // State says Available but the payload is absent: must not panic and
+        // must fall through to the unavailable branch instead of detection.
+        let fetched = FetchedAnalysisData {
+            streams_state: SourceFetchState::Available,
+            ..Default::default()
+        };
+
+        let rendered = rendered_markdown(render_single(report_with(fetched)));
+
+        assert!(
+            rendered.contains("Interval detection unavailable"),
+            "missing payload should report unavailable: {rendered}"
+        );
+        assert!(
+            !rendered.contains("Interval Analysis\n  Stream data insufficient"),
+            "detection must not run without a payload: {rendered}"
+        );
+    }
+
+    #[test]
+    fn interval_section_skips_local_detection_when_state_not_available() {
+        // Payload is present but the fetch state says it is unusable.
+        let fetched = FetchedAnalysisData {
+            streams: Some(canonical_streams()),
+            streams_state: SourceFetchState::Failed {
+                reason: "boom".to_string(),
+            },
+            ..Default::default()
+        };
+
+        let rendered = rendered_markdown(render_single(report_with(fetched)));
+
+        assert!(
+            rendered.contains("Interval detection unavailable"),
+            "unusable state must skip local detection: {rendered}"
+        );
+        assert!(
+            !rendered.contains("Local detection completed as fallback"),
+            "fallback warning requires a failed upstream interval fetch: {rendered}"
+        );
+    }
 }

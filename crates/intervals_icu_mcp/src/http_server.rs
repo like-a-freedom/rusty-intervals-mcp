@@ -39,6 +39,68 @@ async fn shutdown_signal(signal_at: Arc<std::sync::OnceLock<std::time::Instant>>
     );
 }
 
+/// Default JWT lifetime: 90 days in seconds.
+const DEFAULT_JWT_TTL_SECONDS: u64 = 7_776_000;
+/// Default request-handling timeout before answering 408.
+const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
+/// Default idle-connection timeout (also the TCP keepalive idle probe).
+const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 60;
+/// Fallback upstream base URL when `INTERVALS_ICU_BASE_URL` is unset.
+const DEFAULT_BASE_URL: &str = "https://intervals.icu";
+
+/// Tunables for the HTTP transport, parsed once at startup.
+///
+/// Reading goes through [`HttpServerConfig::from_lookup`] so unit tests can
+/// pin parsing behavior without mutating process-global environment variables.
+struct HttpServerConfig {
+    jwt_ttl_seconds: u64,
+    request_timeout: std::time::Duration,
+    idle_timeout: std::time::Duration,
+    mcp_rate_per_second: u64,
+    mcp_burst_size: u32,
+    base_url: String,
+    cookie_secure: bool,
+    base_path: String,
+    allowed_hosts: String,
+}
+
+impl HttpServerConfig {
+    /// Resolve every tunable through `get`, falling back to defaults when a
+    /// key is absent, unparsable, or (for rate limits) zero.
+    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+        let (mcp_rate_per_second, mcp_burst_size) = parse_rate_limit_values(
+            get("MCP_RATE_LIMIT_PER_SECOND").as_deref(),
+            get("MCP_RATE_LIMIT_BURST").as_deref(),
+        );
+        Self {
+            jwt_ttl_seconds: get("JWT_TTL_SECONDS")
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(DEFAULT_JWT_TTL_SECONDS),
+            request_timeout: std::time::Duration::from_secs(
+                get("REQUEST_TIMEOUT_SECONDS")
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(DEFAULT_REQUEST_TIMEOUT_SECS),
+            ),
+            idle_timeout: std::time::Duration::from_secs(
+                get("IDLE_TIMEOUT_SECONDS")
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(DEFAULT_IDLE_TIMEOUT_SECS),
+            ),
+            mcp_rate_per_second,
+            mcp_burst_size,
+            base_url: get("INTERVALS_ICU_BASE_URL").unwrap_or_else(|| DEFAULT_BASE_URL.to_string()),
+            cookie_secure: get("MCP_COOKIE_SECURE").is_none_or(|v| v != "false" && v != "0"),
+            base_path: normalize_base_path(&get("MCP_PUBLIC_BASE_PATH").unwrap_or_default()),
+            allowed_hosts: get("MCP_ALLOWED_HOSTS").unwrap_or_default(),
+        }
+    }
+
+    /// Load tunables from the process environment.
+    fn from_env() -> Self {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+}
+
 /// HTTP mode: multi-tenant with JWT authentication.
 pub async fn run_http_server(
     address: std::net::SocketAddr,
@@ -53,58 +115,73 @@ pub async fn run_http_server(
     let master_key_config = auth::MasterKeyConfig::from_hex(&jwt_master_key_hex)
         .map_err(|e| format!("Invalid JWT_MASTER_KEY: {e}"))?;
 
-    let jwt_manager = std::sync::Arc::new(auth::JwtManager::from_master_key(&master_key_config));
+    let jwt_manager = Arc::new(auth::JwtManager::from_master_key(&master_key_config));
 
-    let jwt_ttl_seconds = std::env::var("JWT_TTL_SECONDS")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(7_776_000);
-
-    let request_timeout_secs = std::env::var("REQUEST_TIMEOUT_SECONDS")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(30);
-    let request_timeout = std::time::Duration::from_secs(request_timeout_secs);
-
-    let idle_timeout_secs = std::env::var("IDLE_TIMEOUT_SECONDS")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(60);
-    let idle_timeout = std::time::Duration::from_secs(idle_timeout_secs);
-
-    let (mcp_rate_per_second, mcp_burst_size) = parse_rate_limit_values(
-        std::env::var("MCP_RATE_LIMIT_PER_SECOND").ok().as_deref(),
-        std::env::var("MCP_RATE_LIMIT_BURST").ok().as_deref(),
-    );
-
-    let base_url = std::env::var("INTERVALS_ICU_BASE_URL")
-        .unwrap_or_else(|_| "https://intervals.icu".to_string());
+    let config = HttpServerConfig::from_env();
 
     let state_store = state_store::StateStore::from_env()?;
     let operation_journal = OperationJournal::new(state_store.clone());
     operation_journal.refresh_unknown_metrics().await;
     let token_registry = token_registry::TokenRegistry::from_store(state_store.clone());
 
-    let app_state = std::sync::Arc::new(auth::AppState {
-        jwt_manager: jwt_manager.clone(),
-        jwt_ttl_seconds,
-        base_url: base_url.clone(),
-        tokens: token_registry.clone(),
+    let app_state = Arc::new(auth::AppState {
+        jwt_manager,
+        jwt_ttl_seconds: config.jwt_ttl_seconds,
+        base_url: config.base_url.clone(),
+        tokens: token_registry,
     });
 
     let handler = IntervalsMcpHandler::new_multi_tenant_with_journal(operation_journal)?;
 
-    // cargo-modernize: keep option-is-none-or — std::env::var returns Result, which has no is_none_or
-    let cookie_secure =
-        std::env::var("MCP_COOKIE_SECURE").map_or(true, |v| v != "false" && v != "0");
-    let base_path = normalize_base_path(&std::env::var("MCP_PUBLIC_BASE_PATH").unwrap_or_default());
-    if !base_path.is_empty() {
+    let app = build_app(handler, app_state, &config, max_body_size);
+
+    // Configuration summary as one auditable event (values only, never secrets).
+    tracing::info!(
+        %address,
+        base_url = %config.base_url,
+        request_timeout_secs = config.request_timeout.as_secs(),
+        idle_timeout_secs = config.idle_timeout.as_secs(),
+        jwt_ttl_seconds = config.jwt_ttl_seconds,
+        mcp_rate_per_second = config.mcp_rate_per_second,
+        mcp_burst_size = config.mcp_burst_size,
+        max_body_size,
+        cookie_secure = config.cookie_secure,
+        "starting HTTP server with JWT authentication"
+    );
+
+    let listener = bind_listener(address, config.idle_timeout)?;
+    let signal_at: Arc<std::sync::OnceLock<std::time::Instant>> =
+        Arc::new(std::sync::OnceLock::new());
+    serve_with_shutdown(listener, app, shutdown_signal(Arc::clone(&signal_at))).await?;
+
+    let drain_ms = signal_at
+        .get()
+        .map_or_default(|signal_time| signal_time.elapsed().as_millis());
+    tracing::info!(drain_ms, "HTTP server stopped");
+
+    Ok(())
+}
+
+/// Assemble the complete application router: root redirect, auth, operator UI,
+/// MCP endpoint, health, and metrics, mounted under the public base path.
+fn build_app(
+    handler: IntervalsMcpHandler,
+    app_state: Arc<auth::AppState>,
+    config: &HttpServerConfig,
+    max_body_size: usize,
+) -> axum::Router {
+    let request_timeout = config.request_timeout;
+    if !config.base_path.is_empty() {
         tracing::info!(
-            %base_path,
+            base_path = %config.base_path,
             "serving under public base path (reverse proxy must pass the prefix through, no rewrite)"
         );
     }
-    let ui_state = auth_ui::UiState::new(app_state.clone(), cookie_secure, base_path.clone());
+    let ui_state = auth_ui::UiState::new(
+        app_state.clone(),
+        config.cookie_secure,
+        config.base_path.clone(),
+    );
 
     let ui_config = tower_governor::governor::GovernorConfigBuilder::default()
         .per_second(2)
@@ -138,13 +215,11 @@ pub async fn run_http_server(
         ))
         .with_state(app_state.clone());
 
-    let session = std::sync::Arc::new(crate::session::LoggingSessionManager::new(
+    let session = Arc::new(crate::session::LoggingSessionManager::new(
         rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default(),
     ));
 
-    // Build rmcp server config — read allowed hosts from env for reverse-proxy deployments.
-    let allowed_hosts_env = std::env::var("MCP_ALLOWED_HOSTS").unwrap_or_default();
-    let mcp_rmcp_config = build_mcp_rmcp_config(&allowed_hosts_env);
+    let mcp_rmcp_config = build_mcp_rmcp_config(&config.allowed_hosts);
     let mcp_service = rmcp::transport::streamable_http_server::tower::StreamableHttpService::new(
         move || Ok(handler.clone()),
         session,
@@ -152,8 +227,8 @@ pub async fn run_http_server(
     );
 
     let mcp_config = tower_governor::governor::GovernorConfigBuilder::default()
-        .per_second(mcp_rate_per_second)
-        .burst_size(mcp_burst_size)
+        .per_second(config.mcp_rate_per_second)
+        .burst_size(config.mcp_burst_size)
         .key_extractor(AthleteKeyExtractor)
         .finish()
         .unwrap();
@@ -166,7 +241,7 @@ pub async fn run_http_server(
     });
     let mcp_route = axum::Router::new()
         .nest_service("/mcp", mcp_service)
-        .layer(axum::Extension(auth::HttpBaseUrl(base_url.clone())))
+        .layer(axum::Extension(auth::HttpBaseUrl(config.base_url.clone())))
         .layer(mcp_governor)
         .layer(axum::middleware::from_fn_with_state(
             app_state.clone(),
@@ -182,7 +257,7 @@ pub async fn run_http_server(
 
     let metrics_route = metrics::create_metrics_router();
 
-    let root_redirect_target = format!("{base_path}/ui");
+    let root_redirect_target = format!("{}/ui", config.base_path);
     let app = axum::Router::new()
         .route(
             "/",
@@ -199,23 +274,15 @@ pub async fn run_http_server(
         .layer(axum::middleware::from_fn(metrics::metrics_middleware))
         .layer(axum::middleware::from_fn(request_id_middleware));
 
-    let app = apply_public_base_path(app, &base_path);
+    apply_public_base_path(app, &config.base_path)
+}
 
-    // Configuration summary as one auditable event (values only, never secrets).
-    tracing::info!(
-        %address,
-        %base_url,
-        request_timeout_secs = request_timeout.as_secs(),
-        idle_timeout_secs,
-        jwt_ttl_seconds,
-        mcp_rate_per_second,
-        mcp_burst_size,
-        max_body_size,
-        cookie_secure,
-        "starting HTTP server with JWT authentication"
-    );
-
-    // Create TCP socket with keepalive to prevent idle connection drops
+/// Create a TCP listener on `address` with keepalive to prevent idle
+/// connection drops, ready for [`serve_with_shutdown`].
+fn bind_listener(
+    address: std::net::SocketAddr,
+    idle_timeout: std::time::Duration,
+) -> Result<tokio::net::TcpListener, std::io::Error> {
     let socket = socket2::Socket::new(
         socket2::Domain::for_address(address),
         socket2::Type::STREAM,
@@ -228,23 +295,21 @@ pub async fn run_http_server(
     socket.listen(128)?;
     // Convert socket2::Socket → std::net::TcpListener → tokio::net::TcpListener
     let std_listener: std::net::TcpListener = socket.into();
-    let listener = tokio::net::TcpListener::from_std(std_listener)?;
+    tokio::net::TcpListener::from_std(std_listener)
+}
 
-    let signal_at: Arc<std::sync::OnceLock<std::time::Instant>> =
-        Arc::new(std::sync::OnceLock::new());
+/// Serve `app` until `shutdown` resolves, draining in-flight requests.
+async fn serve_with_shutdown(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), std::io::Error> {
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal(Arc::clone(&signal_at)))
-    .await?;
-
-    let drain_ms = signal_at
-        .get()
-        .map_or_default(|signal_time| signal_time.elapsed().as_millis());
-    tracing::info!(drain_ms, "HTTP server stopped");
-
-    Ok(())
+    .with_graceful_shutdown(shutdown)
+    .await
 }
 
 /// Build the rmcp `StreamableHttpServerConfig`, applying allowed hosts from env.
@@ -610,5 +675,222 @@ mod tests {
     fn build_mcp_rmcp_config_with_hosts() {
         let config = super::build_mcp_rmcp_config("example.com, api.example.com");
         let _ = config;
+    }
+
+    // ── HttpServerConfig tests ────────────────────────────────────────
+
+    /// Build a config from explicit key/value pairs so tests never depend
+    /// on process-global environment variables.
+    fn config_from(pairs: &[(&str, &str)]) -> HttpServerConfig {
+        HttpServerConfig::from_lookup(|key| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| (*v).to_string())
+        })
+    }
+
+    #[test]
+    fn http_config_defaults_when_no_values_present() {
+        let config = config_from(&[]);
+        assert_eq!(config.jwt_ttl_seconds, 7_776_000);
+        assert_eq!(config.request_timeout, std::time::Duration::from_secs(30));
+        assert_eq!(config.idle_timeout, std::time::Duration::from_secs(60));
+        assert_eq!(config.mcp_rate_per_second, 5);
+        assert_eq!(config.mcp_burst_size, 15);
+        assert_eq!(config.base_url, "https://intervals.icu");
+        assert!(config.cookie_secure);
+        assert_eq!(config.base_path, "");
+        assert_eq!(config.allowed_hosts, "");
+    }
+
+    #[test]
+    fn http_config_parses_values_from_lookup() {
+        let config = config_from(&[
+            ("JWT_TTL_SECONDS", "120"),
+            ("REQUEST_TIMEOUT_SECONDS", "5"),
+            ("IDLE_TIMEOUT_SECONDS", "7"),
+            ("MCP_RATE_LIMIT_PER_SECOND", "9"),
+            ("MCP_RATE_LIMIT_BURST", "20"),
+            ("INTERVALS_ICU_BASE_URL", "https://example.com"),
+            ("MCP_COOKIE_SECURE", "false"),
+            ("MCP_PUBLIC_BASE_PATH", "/intervals/"),
+            ("MCP_ALLOWED_HOSTS", "a.example, b.example"),
+        ]);
+        assert_eq!(config.jwt_ttl_seconds, 120);
+        assert_eq!(config.request_timeout, std::time::Duration::from_secs(5));
+        assert_eq!(config.idle_timeout, std::time::Duration::from_secs(7));
+        assert_eq!(config.mcp_rate_per_second, 9);
+        assert_eq!(config.mcp_burst_size, 20);
+        assert_eq!(config.base_url, "https://example.com");
+        assert!(!config.cookie_secure);
+        assert_eq!(config.base_path, "/intervals");
+        assert_eq!(config.allowed_hosts, "a.example, b.example");
+    }
+
+    #[test]
+    fn http_config_invalid_values_fall_back_to_defaults() {
+        let config = config_from(&[
+            ("JWT_TTL_SECONDS", "not-a-number"),
+            ("REQUEST_TIMEOUT_SECONDS", "-1"),
+            ("MCP_RATE_LIMIT_PER_SECOND", "0"),
+            ("MCP_RATE_LIMIT_BURST", "lots"),
+            ("MCP_COOKIE_SECURE", "0"),
+        ]);
+        assert_eq!(config.jwt_ttl_seconds, 7_776_000);
+        assert_eq!(config.request_timeout, std::time::Duration::from_secs(30));
+        assert_eq!(config.mcp_rate_per_second, 5);
+        assert_eq!(config.mcp_burst_size, 15);
+        assert!(!config.cookie_secure);
+    }
+
+    // ── build_app tests ───────────────────────────────────────────────
+
+    fn build_test_app(base_path: &str) -> axum::Router {
+        let secret = b"test_secret_key_for_jwt_signing_12345678901234567890123456789012";
+        let app_state = std::sync::Arc::new(auth::AppState {
+            jwt_manager: std::sync::Arc::new(auth::JwtManager::new(secret, [0u8; 32])),
+            jwt_ttl_seconds: 3600,
+            base_url: "https://intervals.icu".to_string(),
+            tokens: token_registry::TokenRegistry::in_memory(),
+        });
+        let handler = IntervalsMcpHandler::new_multi_tenant().expect("test handler");
+        let config = config_from(&[("MCP_PUBLIC_BASE_PATH", base_path)]);
+        build_app(handler, app_state, &config, 1024 * 1024)
+    }
+
+    async fn spawn_app(app: axum::Router) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        addr
+    }
+
+    fn no_redirect_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn build_app_serves_health_and_redirects_root_to_ui() {
+        let addr = spawn_app(build_test_app("")).await;
+        let client = no_redirect_client();
+
+        let resp = client
+            .get(format!("http://{addr}/health"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+
+        let resp = client.get(format!("http://{addr}/")).send().await.unwrap();
+        assert_eq!(resp.status(), 303);
+        assert_eq!(resp.headers().get("location").unwrap(), "/ui");
+
+        let resp = client
+            .get(format!("http://{addr}/does-not-exist"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 404);
+    }
+
+    #[tokio::test]
+    async fn build_app_serves_operator_ui_pages() {
+        let addr = spawn_app(build_test_app("")).await;
+
+        let resp = reqwest::get(format!("http://{addr}/ui")).await.unwrap();
+        assert_eq!(resp.status(), 200);
+        let body = resp.text().await.unwrap();
+        assert!(body.contains("MCP Server Token"), "home page should render");
+
+        let resp = reqwest::get(format!("http://{addr}/ui/static/css"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+    }
+
+    #[tokio::test]
+    async fn build_app_mounts_routes_under_public_base_path() {
+        let addr = spawn_app(build_test_app("/intervals")).await;
+        let client = no_redirect_client();
+
+        let resp = client
+            .get(format!("http://{addr}/intervals/health"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+
+        // Root-level paths outside the prefix stay free for other services.
+        let resp = client
+            .get(format!("http://{addr}/health"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 404);
+
+        let resp = client
+            .get(format!("http://{addr}/intervals"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 303);
+        assert_eq!(resp.headers().get("location").unwrap(), "/intervals/ui");
+    }
+
+    // ── bind/serve tests ──────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn bind_listener_binds_requested_address() {
+        let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let listener = bind_listener(addr, std::time::Duration::from_secs(60)).unwrap();
+        let bound = listener.local_addr().unwrap();
+        assert_eq!(
+            bound.ip(),
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+        );
+        assert_ne!(bound.port(), 0);
+    }
+
+    #[tokio::test]
+    async fn serve_with_shutdown_serves_until_shutdown_fires() {
+        let app = axum::Router::new().route("/health", axum::routing::get(|| async { "ok" }));
+        let listener = bind_listener(
+            "127.0.0.1:0".parse().unwrap(),
+            std::time::Duration::from_secs(60),
+        )
+        .unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve_with_shutdown(listener, app, async move {
+            let _ = shutdown_rx.await;
+        }));
+
+        // No connection pooling: an idle keep-alive connection must not be
+        // able to keep the server alive past the shutdown signal.
+        let client = reqwest::Client::builder()
+            .pool_max_idle_per_host(0)
+            .build()
+            .unwrap();
+        let resp = client
+            .get(format!("http://{addr}/health"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+
+        shutdown_tx.send(()).unwrap();
+        server.await.unwrap().expect("server shuts down cleanly");
     }
 }
