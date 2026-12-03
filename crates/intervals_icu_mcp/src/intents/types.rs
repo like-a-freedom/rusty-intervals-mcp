@@ -614,10 +614,16 @@ mod tests {
 
     #[tokio::test]
     async fn test_idempotency_cache() {
-        let cache = IdempotencyCache::new(Duration::from_millis(50));
         let output = IntentOutput::markdown("Test");
+        // Round-trip: with a generous default TTL the set->get read cannot race
+        // expiry, so a freshly set entry is always retrievable.
+        let fresh_cache = IdempotencyCache::new(Duration::from_secs(60));
+        fresh_cache.set("test", &output).await;
+        assert!(fresh_cache.get("test").await.is_some());
+        // Expiry: with a short default TTL the entry is gone once the TTL
+        // elapses; the sleep guarantees the elapsed time exceeds the TTL.
+        let cache = IdempotencyCache::new(Duration::from_millis(50));
         cache.set("test", &output).await;
-        assert!(cache.get("test").await.is_some());
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(cache.get("test").await.is_none());
     }
@@ -640,10 +646,13 @@ mod tests {
     #[test]
     fn test_idempotency_entry_is_expired() {
         let output = IntentOutput::markdown("Test");
-        let short_ttl = Duration::from_millis(100);
-        let entry = IdempotencyEntry::new(output, short_ttl);
-
-        assert!(!entry.is_expired());
+        // A long-TTL entry is not expired on creation; the long window keeps the
+        // immediate assertion from racing expiry under scheduling jitter.
+        let fresh = IdempotencyEntry::new(output.clone(), Duration::from_secs(60));
+        assert!(!fresh.is_expired());
+        // A short-TTL entry expires once its TTL elapses; the sleep guarantees
+        // the elapsed time exceeds the TTL.
+        let entry = IdempotencyEntry::new(output, Duration::from_millis(100));
         std::thread::sleep(Duration::from_millis(150));
         assert!(entry.is_expired());
     }

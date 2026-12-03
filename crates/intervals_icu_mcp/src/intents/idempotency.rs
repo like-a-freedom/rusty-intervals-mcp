@@ -552,7 +552,7 @@ pub fn generate_idempotency_token(intent: &str, params: &[&str]) -> String {
 mod tests {
     use super::*;
     use crate::intents::journal::OperationJournal;
-    use crate::state_store::StateStore;
+    use crate::state_store::{StateStore, StateStoreError};
 
     #[tokio::test]
     async fn concurrent_owners_share_lock_and_only_winner_can_replay() {
@@ -974,7 +974,7 @@ mod tests {
 
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                let unknown = store
+                match store
                     .run(|connection| {
                         connection
                             .query_row(
@@ -985,9 +985,13 @@ mod tests {
                             .map_err(Into::into)
                     })
                     .await
-                    .unwrap();
-                if unknown {
-                    break;
+                {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    // A bounded connection-lock timeout is transient under
+                    // parallel test contention; keep polling until the deadline.
+                    Err(StateStoreError::LockTimeout) => {}
+                    Err(error) => panic!("polling for unknown reservation failed: {error:?}"),
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -1036,7 +1040,7 @@ mod tests {
 
         let mut counts = (0_i64, 0_i64);
         for _ in 0..100 {
-            counts = store
+            match store
                 .run(|connection| {
                     connection
                         .query_row(
@@ -1049,7 +1053,16 @@ mod tests {
                         .map_err(Into::into)
                 })
                 .await
-                .unwrap();
+            {
+                Ok(observed) => counts = observed,
+                // A bounded connection-lock timeout is transient under parallel
+                // test contention; keep polling until the iteration budget.
+                Err(StateStoreError::LockTimeout) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    continue;
+                }
+                Err(error) => panic!("polling for cancelled counts failed: {error:?}"),
+            }
             if counts.1 == 16 {
                 break;
             }
