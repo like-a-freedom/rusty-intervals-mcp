@@ -125,7 +125,6 @@ where
 }
 
 #[async_trait::async_trait]
-#[allow(clippy::too_many_arguments)]
 pub trait IntervalsClient: Send + Sync + 'static {
     async fn get_athlete_profile(&self) -> Result<AthleteProfile>;
     async fn get_recent_activities(
@@ -208,6 +207,8 @@ pub trait IntervalsClient: Send + Sync + 'static {
         limit: Option<u32>,
         route_id: Option<i64>,
     ) -> Result<serde_json::Value>;
+    // Public API: flat filter arguments kept for backward compatibility.
+    #[allow(clippy::too_many_arguments)]
     async fn search_intervals(
         &self,
         min_secs: u32,

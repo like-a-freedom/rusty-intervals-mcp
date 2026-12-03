@@ -13,6 +13,23 @@ use crate::http_client::ReqwestIntervalsClient;
 use crate::{ActivityMessage, BestEffortsOptions, IntervalsError, Result, ValidationError};
 use chrono::{Duration, Utc};
 
+/// Duration/intensity filters for the interval-search endpoint.
+///
+/// Bundles the flat query parameters so the internal fetch stays within
+/// argument limits; the public `IntervalsClient::search_intervals` keeps
+/// its flat signature and builds this struct at the call site.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct IntervalSearchFilters {
+    pub(crate) min_secs: u32,
+    pub(crate) max_secs: u32,
+    pub(crate) min_intensity: u32,
+    pub(crate) max_intensity: u32,
+    pub(crate) interval_type: Option<String>,
+    pub(crate) min_reps: Option<u32>,
+    pub(crate) max_reps: Option<u32>,
+    pub(crate) limit: Option<u32>,
+}
+
 impl ReqwestIntervalsClient {
     /// Fetch the recent activities list, optionally bounded by `days_back` and `limit`.
     pub(crate) async fn fetch_recent_activities(
@@ -372,28 +389,20 @@ impl ReqwestIntervalsClient {
     }
 
     /// Search intervals matching duration/intensity filters across the activity history.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn fetch_search_intervals(
         &self,
-        min_secs: u32,
-        max_secs: u32,
-        min_intensity: u32,
-        max_intensity: u32,
-        interval_type: Option<String>,
-        min_reps: Option<u32>,
-        max_reps: Option<u32>,
-        limit: Option<u32>,
+        filters: IntervalSearchFilters,
     ) -> Result<serde_json::Value> {
         let url = self.api_url(&["athlete", &self.athlete_id, "activities", "interval-search"]);
         let pairs = crate::utils::QueryBuilder::new()
-            .add("minSecs", min_secs)
-            .add("maxSecs", max_secs)
-            .add("minIntensity", min_intensity)
-            .add("maxIntensity", max_intensity)
-            .add_opt("type", interval_type.as_ref())
-            .add_opt("minReps", min_reps)
-            .add_opt("maxReps", max_reps)
-            .add_opt("limit", limit)
+            .add("minSecs", filters.min_secs)
+            .add("maxSecs", filters.max_secs)
+            .add("minIntensity", filters.min_intensity)
+            .add("maxIntensity", filters.max_intensity)
+            .add_opt("type", filters.interval_type.as_ref())
+            .add_opt("minReps", filters.min_reps)
+            .add_opt("maxReps", filters.max_reps)
+            .add_opt("limit", filters.limit)
             .build_owned();
         let qp: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
         self.execute_json(self.request(reqwest::Method::GET, &url).query(&qp))

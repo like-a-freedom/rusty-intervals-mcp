@@ -770,7 +770,7 @@ impl crate::IntervalsClient for ReqwestIntervalsClient {
         max_reps: Option<u32>,
         limit: Option<u32>,
     ) -> Result<serde_json::Value> {
-        self.fetch_search_intervals(
+        self.fetch_search_intervals(activities::IntervalSearchFilters {
             min_secs,
             max_secs,
             min_intensity,
@@ -779,7 +779,7 @@ impl crate::IntervalsClient for ReqwestIntervalsClient {
             min_reps,
             max_reps,
             limit,
-        )
+        })
         .await
     }
 
