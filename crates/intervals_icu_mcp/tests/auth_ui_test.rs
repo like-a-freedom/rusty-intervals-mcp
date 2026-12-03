@@ -9,16 +9,7 @@ use intervals_icu_mcp::token_registry::TokenRegistry;
 use std::sync::Arc;
 
 fn test_ui_state() -> UiState {
-    let secret = b"test_secret_key_for_jwt_signing_12345678901234567890123456789012";
-    let jwt_manager = Arc::new(auth::JwtManager::new(secret, [0u8; 32]));
-    let app_state = Arc::new(AppState {
-        jwt_manager,
-        jwt_ttl_seconds: 3600,
-        base_url: "https://intervals.icu".to_string(),
-        tokens: TokenRegistry::in_memory(),
-    });
-
-    UiState::new(app_state, false, String::new())
+    test_ui_state_with_base("")
 }
 
 fn headers_with_cookie(value: &str) -> HeaderMap {
