@@ -4,7 +4,7 @@
 //! - `polarized_confirmation` (Info): polarisation state == "polarised".
 //! - `low_consistency` (Caution): plan adherence below target.
 
-use crate::domains::coach::{CoachAlert, CoachAlertSeverity, CoachMetrics};
+use crate::domains::coach::{CoachAlert, CoachAlertSeverity, CoachGuidance, CoachMetrics};
 
 /// Append polarisation + consistency alerts into `alerts`.
 pub(super) fn push_distribution_alerts(metrics: &CoachMetrics, alerts: &mut Vec<CoachAlert>) {
@@ -58,5 +58,29 @@ pub(super) fn push_distribution_alerts(metrics: &CoachMetrics, alerts: &mut Vec<
             )],
             section: "adherence".to_string(),
         });
+    }
+}
+
+/// Append polarisation + consistency guidance (runs after load rules).
+pub(super) fn push_distribution_guidance(alerts: &[CoachAlert], guidance: &mut CoachGuidance) {
+    // Distribution guidance (polarisation)
+    if super::has_alert_code(alerts, "threshold_biased_polarisation") {
+        guidance
+            .findings
+            .push("Training distribution is skewed toward threshold-zone work.".to_string());
+        guidance.suggestions.push(
+            "Shift more volume to easy (Z1) or high-intensity (Z3) to reach 80/20 polarisation."
+                .to_string(),
+        );
+    }
+
+    // Adherence guidance (consistency)
+    if super::has_alert_code(alerts, "low_consistency") {
+        guidance
+            .findings
+            .push("Plan adherence is significantly below target.".to_string());
+        guidance
+            .suggestions
+            .push("Review schedule constraints or adjust the training plan.".to_string());
     }
 }

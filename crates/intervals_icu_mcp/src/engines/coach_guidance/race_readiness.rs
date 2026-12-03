@@ -1,6 +1,6 @@
 //! Race-readiness alert builder.
 
-use crate::domains::coach::{CoachAlert, CoachAlertSeverity, CoachMetrics};
+use crate::domains::coach::{CoachAlert, CoachAlertSeverity, CoachGuidance, CoachMetrics};
 
 /// Append the race-readiness alert if the readiness score is below the alert threshold.
 ///
@@ -26,5 +26,20 @@ pub(super) fn push_race_readiness_alerts(metrics: &CoachMetrics, alerts: &mut Ve
             )],
             section: "readiness".to_string(),
         });
+    }
+}
+
+/// Append race-readiness guidance (runs after distribution rules).
+pub(super) fn push_race_readiness_guidance(alerts: &[CoachAlert], guidance: &mut CoachGuidance) {
+    // Race readiness guidance
+    if super::has_alert_code(alerts, "low_race_readiness") {
+        guidance.findings.push(
+            "Race readiness score is suboptimal — review TSB, durability, and neural load."
+                .to_string(),
+        );
+        guidance.suggestions.push(
+            "Focus on taper quality: ensure TSB is positive, durability is stable, and neural load is balanced."
+                .to_string(),
+        );
     }
 }

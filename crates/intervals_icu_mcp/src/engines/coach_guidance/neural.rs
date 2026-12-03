@@ -4,7 +4,7 @@
 //! the same `alerts.push(...)` side effect, so they live in one helper to keep
 //! the orchestrator short.
 
-use crate::domains::coach::{CoachAlert, CoachAlertSeverity, CoachMetrics};
+use crate::domains::coach::{CoachAlert, CoachAlertSeverity, CoachGuidance, CoachMetrics};
 use crate::engines::coach_metrics_constants::WDRM_HIGH_DEPLETION_PCT;
 
 /// Append neural / heat / WDRM / decoupling alerts into `alerts`.
@@ -127,5 +127,63 @@ pub(super) fn push_neural_alerts(metrics: &CoachMetrics, alerts: &mut Vec<CoachA
             )],
             section: "decoupling".to_string(),
         });
+    }
+}
+
+/// Append NDLI / ISDM decoupling / W′ depletion guidance.
+pub(super) fn push_neural_guidance(alerts: &[CoachAlert], guidance: &mut CoachGuidance) {
+    // NDLI guidance
+    if super::has_alert_code(alerts, "ndli_overload") {
+        guidance
+            .findings
+            .push("High neural density detected — ≥4 high-intensity sessions in 7 days increases CNS fatigue risk.".to_string());
+        guidance
+            .suggestions
+            .push("Schedule a low-intensity or rest day to allow neural recovery.".to_string());
+    }
+
+    if super::has_alert_code(alerts, "ndli_elevated") {
+        guidance.findings.push(
+            "3 high-intensity days in the last 7 — neural load is elevated but not yet critical."
+                .to_string(),
+        );
+        guidance.suggestions.push(
+            "Monitor next session intensity; avoid a 4th high-intensity day this week.".to_string(),
+        );
+    }
+
+    // ISDM guidance
+    if super::has_alert_code(alerts, "durability_drifting") {
+        guidance.findings.push(
+            "Positive decoupling indicates the athlete is drifting — power output drops faster than \
+             heart rate rises across the session."
+                .to_string(),
+        );
+        guidance.suggestions.push(
+            "Consider reducing session intensity or adding aerobic volume to stabilize durability."
+                .to_string(),
+        );
+    }
+
+    if super::has_alert_code(alerts, "durability_improving") {
+        guidance.findings.push(
+            "Negative decoupling trend — athlete is improving aerobic durability.".to_string(),
+        );
+        guidance.suggestions.push(
+            "Continue current training approach; durability development is on track.".to_string(),
+        );
+    }
+
+    // WDRM guidance
+    if super::has_alert_code(alerts, "high_wbal_depletion") {
+        guidance.findings.push(
+            "W′ reserves were significantly depleted during the session — anaerobic contribution \
+             exceeded sustainable capacity."
+                .to_string(),
+        );
+        guidance.suggestions.push(
+            "Allow sufficient recovery before the next high-intensity session to restore W′ capacity."
+                .to_string(),
+        );
     }
 }

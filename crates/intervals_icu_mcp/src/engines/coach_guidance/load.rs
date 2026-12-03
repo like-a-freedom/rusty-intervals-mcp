@@ -9,7 +9,7 @@
 //! Volume-side alert:
 //! - `high_training_load` when weekly average hours exceeds [`super::WEEKLY_AVG_HIGH_HOURS`].
 
-use crate::domains::coach::{CoachAlert, CoachAlertSeverity, CoachMetrics};
+use crate::domains::coach::{CoachAlert, CoachAlertSeverity, CoachGuidance, CoachMetrics};
 
 /// Append ACWR / monotony / fatigue-index / durability-index / volume alerts.
 pub(super) fn push_load_alerts(metrics: &CoachMetrics, alerts: &mut Vec<CoachAlert>) {
@@ -109,5 +109,72 @@ pub(super) fn push_load_alerts(metrics: &CoachMetrics, alerts: &mut Vec<CoachAle
             )],
             section: "volume".to_string(),
         });
+    }
+}
+
+/// Append volume + ACWR / monotony / fatigue-index / durability-index guidance.
+///
+/// Tier 2 rules: runs after tier-1 recovery gating in `build_guidance`.
+pub(super) fn push_load_guidance(
+    metrics: &CoachMetrics,
+    alerts: &[CoachAlert],
+    guidance: &mut CoachGuidance,
+) {
+    // Volume-based guidance
+    if let Some(volume) = &metrics.volume {
+        if volume.weekly_avg_hours < super::WEEKLY_AVG_LOW_HOURS {
+            guidance
+                .suggestions
+                .push("Current period is low-volume.".to_string());
+        } else if volume.weekly_avg_hours > super::WEEKLY_AVG_HIGH_HOURS {
+            guidance
+                .suggestions
+                .push("Monitor recovery load carefully during this high-volume block.".to_string());
+        }
+    }
+
+    // Tier 2 load-management guidance only after Tier 1 gating is applied.
+    if super::has_alert_code(alerts, "acwr_overreaching") {
+        guidance
+            .findings
+            .push("Acute load is rising faster than the recent chronic baseline.".to_string());
+        guidance
+            .suggestions
+            .push("Reduce overload risk and absorb the block before adding more load.".to_string());
+    } else if super::has_alert_code(alerts, "acwr_watch") {
+        guidance.suggestions.push(
+            "Load ramp is elevated; monitor recovery closely over the next few sessions."
+                .to_string(),
+        );
+    }
+
+    if super::has_alert_code(alerts, "high_monotony") {
+        guidance.findings.push(
+            "Recent training pattern looks repetitive, which can raise stress without added signal."
+                .to_string(),
+        );
+        guidance.suggestions.push(
+            "Add more day-to-day variety to reduce repetitive stress and monotony.".to_string(),
+        );
+    }
+
+    if super::has_alert_code(alerts, "high_fatigue_index") {
+        guidance.findings.push(
+            "Fatigue index is elevated — accumulated load is outpacing recovery.".to_string(),
+        );
+        guidance.suggestions.push(
+            "Prioritize recovery and consider reducing load until fatigue index improves."
+                .to_string(),
+        );
+    }
+
+    if super::has_alert_code(alerts, "low_durability_index") {
+        guidance
+            .findings
+            .push("Power curve degraded after accumulated work — reduced durability.".to_string());
+        guidance.suggestions.push(
+            "Consider reducing training volume or adding recovery to restore power curve."
+                .to_string(),
+        );
     }
 }

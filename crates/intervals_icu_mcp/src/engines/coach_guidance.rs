@@ -85,6 +85,27 @@ fn has_any_alert_code(alerts: &[CoachAlert], codes: &[&str]) -> bool {
 pub fn build_guidance(metrics: &CoachMetrics, alerts: &[CoachAlert]) -> CoachGuidance {
     let mut guidance = CoachGuidance::default();
 
+    // Fixed domain sequence keeps rendered findings/suggestions order stable:
+    // tier-1 recovery gating first, then load, distribution, race, neural,
+    // workout-derived suggestions, and finally next actions.
+    push_recovery_guidance(metrics, alerts, &mut guidance);
+    load::push_load_guidance(metrics, alerts, &mut guidance);
+    distribution::push_distribution_guidance(alerts, &mut guidance);
+    race_readiness::push_race_readiness_guidance(alerts, &mut guidance);
+    neural::push_neural_guidance(alerts, &mut guidance);
+    push_workout_guidance(metrics, &mut guidance);
+    push_next_actions(alerts, &mut guidance);
+
+    guidance
+}
+
+/// Tier 1 recovery/readiness gating: fitness/TSB cascade, tier-1 fallback
+/// suggestion, and the recovery-index finding. Runs before all tier 2 rules.
+fn push_recovery_guidance(
+    metrics: &CoachMetrics,
+    alerts: &[CoachAlert],
+    guidance: &mut CoachGuidance,
+) {
     let tier_one_recovery_alert = has_any_alert_code(
         alerts,
         &[
@@ -145,153 +166,10 @@ pub fn build_guidance(metrics: &CoachMetrics, alerts: &[CoachAlert]) -> CoachGui
             "Recovery index is materially suppressed relative to resting strain.".to_string(),
         );
     }
+}
 
-    // Volume-based guidance
-    if let Some(volume) = &metrics.volume {
-        if volume.weekly_avg_hours < WEEKLY_AVG_LOW_HOURS {
-            guidance
-                .suggestions
-                .push("Current period is low-volume.".to_string());
-        } else if volume.weekly_avg_hours > WEEKLY_AVG_HIGH_HOURS {
-            guidance
-                .suggestions
-                .push("Monitor recovery load carefully during this high-volume block.".to_string());
-        }
-    }
-
-    // Tier 2 load-management guidance only after Tier 1 gating is applied.
-    if has_alert_code(alerts, "acwr_overreaching") {
-        guidance
-            .findings
-            .push("Acute load is rising faster than the recent chronic baseline.".to_string());
-        guidance
-            .suggestions
-            .push("Reduce overload risk and absorb the block before adding more load.".to_string());
-    } else if has_alert_code(alerts, "acwr_watch") {
-        guidance.suggestions.push(
-            "Load ramp is elevated; monitor recovery closely over the next few sessions."
-                .to_string(),
-        );
-    }
-
-    if has_alert_code(alerts, "high_monotony") {
-        guidance.findings.push(
-            "Recent training pattern looks repetitive, which can raise stress without added signal."
-                .to_string(),
-        );
-        guidance.suggestions.push(
-            "Add more day-to-day variety to reduce repetitive stress and monotony.".to_string(),
-        );
-    }
-
-    if has_alert_code(alerts, "high_fatigue_index") {
-        guidance.findings.push(
-            "Fatigue index is elevated — accumulated load is outpacing recovery.".to_string(),
-        );
-        guidance.suggestions.push(
-            "Prioritize recovery and consider reducing load until fatigue index improves."
-                .to_string(),
-        );
-    }
-
-    if has_alert_code(alerts, "low_durability_index") {
-        guidance
-            .findings
-            .push("Power curve degraded after accumulated work — reduced durability.".to_string());
-        guidance.suggestions.push(
-            "Consider reducing training volume or adding recovery to restore power curve."
-                .to_string(),
-        );
-    }
-
-    // Distribution guidance (polarisation)
-    if has_alert_code(alerts, "threshold_biased_polarisation") {
-        guidance
-            .findings
-            .push("Training distribution is skewed toward threshold-zone work.".to_string());
-        guidance.suggestions.push(
-            "Shift more volume to easy (Z1) or high-intensity (Z3) to reach 80/20 polarisation."
-                .to_string(),
-        );
-    }
-
-    // Adherence guidance (consistency)
-    if has_alert_code(alerts, "low_consistency") {
-        guidance
-            .findings
-            .push("Plan adherence is significantly below target.".to_string());
-        guidance
-            .suggestions
-            .push("Review schedule constraints or adjust the training plan.".to_string());
-    }
-
-    // Race readiness guidance
-    if has_alert_code(alerts, "low_race_readiness") {
-        guidance.findings.push(
-            "Race readiness score is suboptimal — review TSB, durability, and neural load."
-                .to_string(),
-        );
-        guidance.suggestions.push(
-            "Focus on taper quality: ensure TSB is positive, durability is stable, and neural load is balanced."
-                .to_string(),
-        );
-    }
-
-    // NDLI guidance
-    if has_alert_code(alerts, "ndli_overload") {
-        guidance
-            .findings
-            .push("High neural density detected — ≥4 high-intensity sessions in 7 days increases CNS fatigue risk.".to_string());
-        guidance
-            .suggestions
-            .push("Schedule a low-intensity or rest day to allow neural recovery.".to_string());
-    }
-
-    if has_alert_code(alerts, "ndli_elevated") {
-        guidance.findings.push(
-            "3 high-intensity days in the last 7 — neural load is elevated but not yet critical."
-                .to_string(),
-        );
-        guidance.suggestions.push(
-            "Monitor next session intensity; avoid a 4th high-intensity day this week.".to_string(),
-        );
-    }
-
-    // ISDM guidance
-    if has_alert_code(alerts, "durability_drifting") {
-        guidance.findings.push(
-            "Positive decoupling indicates the athlete is drifting — power output drops faster than \
-             heart rate rises across the session."
-                .to_string(),
-        );
-        guidance.suggestions.push(
-            "Consider reducing session intensity or adding aerobic volume to stabilize durability."
-                .to_string(),
-        );
-    }
-
-    if has_alert_code(alerts, "durability_improving") {
-        guidance.findings.push(
-            "Negative decoupling trend — athlete is improving aerobic durability.".to_string(),
-        );
-        guidance.suggestions.push(
-            "Continue current training approach; durability development is on track.".to_string(),
-        );
-    }
-
-    // WDRM guidance
-    if has_alert_code(alerts, "high_wbal_depletion") {
-        guidance.findings.push(
-            "W′ reserves were significantly depleted during the session — anaerobic contribution \
-             exceeded sustainable capacity."
-                .to_string(),
-        );
-        guidance.suggestions.push(
-            "Allow sufficient recovery before the next high-intensity session to restore W′ capacity."
-                .to_string(),
-        );
-    }
-
+/// Workout-derived suggestion (completed work-interval count).
+fn push_workout_guidance(metrics: &CoachMetrics, guidance: &mut CoachGuidance) {
     // Workout-specific guidance
     if let Some(workout) = &metrics.workout
         && let Some(count) = workout.interval_count
@@ -302,7 +180,10 @@ pub fn build_guidance(metrics: &CoachMetrics, alerts: &[CoachAlert]) -> CoachGui
             count
         ));
     }
+}
 
+/// Alert-driven next actions plus the default follow-up action.
+fn push_next_actions(alerts: &[CoachAlert], guidance: &mut CoachGuidance) {
     // Alert-based next actions
     if has_alert_code(alerts, "deep_fatigue") {
         guidance
@@ -316,8 +197,6 @@ pub fn build_guidance(metrics: &CoachMetrics, alerts: &[CoachAlert]) -> CoachGui
             .next_actions
             .push("Use assess_recovery or analyze_training for deeper follow-up.".to_string());
     }
-
-    guidance
 }
 
 #[cfg(test)]
@@ -1557,5 +1436,131 @@ mod tests {
         let guidance = build_guidance(&metrics, &alerts);
         assert!(alerts.iter().any(|a| a.code == "low_sleep"));
         assert!(guidance.suggestions.iter().any(|s| s.contains("recovery")));
+    }
+
+    // -------------------------------------------------------------------------
+    // Output-order characterization (pinned before the domain-segment split of
+    // `build_guidance`): rendered findings/suggestions/next-actions must keep
+    // their rule sequence across refactors.
+    // -------------------------------------------------------------------------
+
+    fn alert_with_code(code: &str) -> CoachAlert {
+        CoachAlert {
+            severity: CoachAlertSeverity::Info,
+            code: code.to_string(),
+            title: String::new(),
+            evidence: Vec::new(),
+            section: String::new(),
+        }
+    }
+
+    #[test]
+    fn guidance_keeps_rule_order_acwr_before_monotony() {
+        let alerts = vec![
+            alert_with_code("acwr_overreaching"),
+            alert_with_code("high_monotony"),
+        ];
+
+        let guidance = build_guidance(&CoachMetrics::default(), &alerts);
+
+        let position = |haystack: &[String], needle: &str| {
+            haystack
+                .iter()
+                .position(|entry| entry.contains(needle))
+                .unwrap_or_else(|| panic!("expected entry containing {needle:?}"))
+        };
+        let acwr_finding = position(&guidance.findings, "Acute load");
+        let monotony_finding = position(&guidance.findings, "repetitive");
+        assert!(
+            acwr_finding < monotony_finding,
+            "acwr finding must precede monotony finding"
+        );
+        let overload_suggestion = position(&guidance.suggestions, "overload risk");
+        let variety_suggestion = position(&guidance.suggestions, "variety");
+        assert!(
+            overload_suggestion < variety_suggestion,
+            "acwr suggestion must precede variety suggestion"
+        );
+    }
+
+    #[test]
+    fn guidance_orders_findings_acwr_before_polarisation_before_ndli() {
+        // Input alert order must not influence output rule order: load-domain
+        // rules run before distribution-domain, which runs before neural.
+        let alerts = vec![
+            alert_with_code("ndli_overload"),
+            alert_with_code("threshold_biased_polarisation"),
+            alert_with_code("acwr_overreaching"),
+        ];
+
+        let guidance = build_guidance(&CoachMetrics::default(), &alerts);
+
+        let position = |needle: &str| {
+            guidance
+                .findings
+                .iter()
+                .position(|entry| entry.contains(needle))
+                .unwrap_or_else(|| panic!("expected finding containing {needle:?}"))
+        };
+        let acwr = position("Acute load");
+        let polarisation = position("threshold-zone");
+        let ndli = position("neural density");
+        assert!(
+            acwr < polarisation && polarisation < ndli,
+            "expected acwr({acwr}) < polarisation({polarisation}) < ndli({ndli})"
+        );
+    }
+
+    #[test]
+    fn guidance_orders_recovery_suggestion_before_volume_suggestion() {
+        let metrics = CoachMetrics {
+            fitness: Some(FitnessMetrics {
+                tsb: Some(-25.0),
+                ..Default::default()
+            }),
+            volume: Some(VolumeMetrics {
+                weekly_avg_hours: 16.0,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let guidance = build_guidance(&metrics, &[]);
+
+        assert_eq!(
+            guidance.suggestions.len(),
+            2,
+            "expected exactly recovery + high-volume suggestions: {:?}",
+            guidance.suggestions
+        );
+        assert!(guidance.suggestions[0].contains("Prioritize recovery"));
+        assert!(guidance.suggestions[1].contains("high-volume"));
+    }
+
+    #[test]
+    fn guidance_appends_default_next_action_when_none_triggered() {
+        let guidance = build_guidance(&CoachMetrics::default(), &[]);
+
+        assert!(guidance.findings.is_empty());
+        assert!(guidance.suggestions.is_empty());
+        assert_eq!(
+            guidance.next_actions,
+            vec!["Use assess_recovery or analyze_training for deeper follow-up.".to_string()]
+        );
+    }
+
+    #[test]
+    fn guidance_uses_specific_next_action_when_deep_fatigue_alert_present() {
+        let alerts = vec![alert_with_code("deep_fatigue")];
+
+        let guidance = build_guidance(&CoachMetrics::default(), &alerts);
+
+        assert_eq!(
+            guidance.next_actions.len(),
+            1,
+            "specific action must replace the default: {:?}",
+            guidance.next_actions
+        );
+        assert!(guidance.next_actions[0].contains("recovery-focused review"));
     }
 }
