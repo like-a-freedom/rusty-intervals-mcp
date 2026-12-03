@@ -1,0 +1,343 @@
+                    .mui-card { margin-block: var(--mui-space-section); margin-inline: auto; }
+                    .mui-card__body { padding: var(--mui-space-card); }
+                    .mui-card__title { margin-bottom: 0.5rem; }
+                    .mui-card__description { margin-top: 0.5rem; }
+                    /* Vertical rhythm lives here, not in markup <br> tags.
+                       The header collapses its own bottom padding, so the first
+                       group needs its own leading space or it touches the
+                       description. */
+                    .card-fields {
+                      display: flex;
+                      flex-direction: column;
+                      gap: 1.25rem;
+                      margin-block-start: 1.5rem;
+                    }
+                    .card-fields > * { margin-block-start: 0; }
+                    .mui-container { padding-inline: var(--mui-space-gutter); }
+                    .ui-narrow { max-inline-size: 28rem; margin-inline: auto; }
+                    .ui-measure { max-inline-size: 56rem; margin-inline: auto; }
+                    .form-actions { margin-block-start: 0.5rem; }
+                    .form-actions .mui-btn { inline-size: 100%; }
+                    /* Same rhythm reason as `.card-fields`: the card header
+                       collapses its own bottom padding, so the first element in
+                       the body needs its own leading space or it touches the
+                       description. */
+                    .token-display {
+                      margin-block-start: 1.5rem;
+                      position: relative;
+                      background: var(--mui-bg-input);
+                      border: 1px solid var(--mui-border);
+                      border-radius: var(--mui-radius-md);
+                    }
+                    .token-display__value {
+                      display: block;
+                      inline-size: 100%;
+                      /* Room for the copy button; the field stays fully readable. */
+                      padding-block: 2.75rem 1rem;
+                      padding-inline: 1rem;
+                      border: none;
+                      background: transparent;
+                      color: var(--mui-text);
+                      font-family: var(--mui-font-mono);
+                      font-size: 0.75rem;
+                      line-height: 1.6;
+                      overflow-wrap: anywhere;
+                      overflow-y: auto;
+                      resize: none;
+                      /* Field-sizing lets it fit the whole credential instead of
+                         clipping it behind a fixed rows="3". */
+                      field-sizing: content;
+                      min-block-size: 6lh;
+                      max-block-size: 14lh;
+                    }
+                    .token-display__value:focus-visible {
+                      outline: 2px solid var(--mui-border-focus);
+                      outline-offset: -2px;
+                      border-radius: var(--mui-radius-md);
+                    }
+                    .copy-btn {
+                      position: absolute;
+                      inset-block-start: 0.375rem;
+                      inset-inline-end: 0.375rem;
+                      display: inline-flex;
+                      align-items: center;
+                      justify-content: center;
+                      padding: 0;
+                      background: transparent;
+                      border: none;
+                      border-radius: var(--mui-radius-sm);
+                      color: var(--mui-text-muted);
+                      cursor: pointer;
+                      inline-size: 1.75rem;
+                      block-size: 1.75rem;
+                    }
+                    /* Hit area larger than the visual (WCAG 2.5.8). */
+                    .copy-btn::after {
+                      content: "";
+                      position: absolute;
+                      inset: min(0px, (100% - 44px) / 2);
+                    }
+                    .copy-btn svg { display: block; inline-size: 1rem; block-size: 1rem; }
+                    @media (hover: hover) and (pointer: fine) {
+                      .copy-btn:hover { color: var(--mui-text); background: var(--mui-bg-card); }
+                    }
+                    /* Same top strip as the button; right-aligned so the
+                       confirmation reads immediately left of the copy icon. */
+                    .copy-status {
+                      position: absolute;
+                      inset-block-start: 0.375rem;
+                      /* Right edge stops one gap short of the button's left
+                         edge: 0.375rem inset + 1.75rem button + 0.5rem gap. */
+                      inset-inline: 0.75rem calc(0.375rem + 1.75rem + 0.5rem);
+                      block-size: 1.75rem;
+                      /* Not `display: flex`: `text-overflow: ellipsis` only
+                         applies to a block container's inline content, so a flex
+                         item silently clips the *start* of a long message with no
+                         ellipsis. Centring via line-height keeps the block box,
+                         so the message truncates visibly at the narrow end. */
+                      line-height: 1.75rem;
+                      overflow: hidden;
+                      font-size: var(--mui-text-xs);
+                      text-align: end;
+                      text-overflow: ellipsis;
+                      white-space: nowrap;
+                      color: var(--mui-success-text, #4ade80);
+                      /* Never intercepts the click meant for the button. */
+                      pointer-events: none;
+                    }
+                    .copy-btn.copied { color: var(--mui-success-text, #4ade80); }
+                    .error-alert,
+                    .success-alert {
+                      padding: 0.75rem 1rem;
+                      border-radius: var(--mui-radius-md);
+                      border: 1px solid;
+                      font-size: 0.875rem;
+                    }
+                    .error-alert {
+                      background: color-mix(in oklch, var(--mui-danger) 12%, transparent);
+                      border-color: color-mix(in oklch, var(--mui-danger) 30%, transparent);
+                      color: var(--mui-danger-text);
+                    }
+                    .success-alert {
+                      background: color-mix(in oklch, var(--mui-success) 12%, transparent);
+                      border-color: color-mix(in oklch, var(--mui-success) 30%, transparent);
+                      color: var(--mui-success-text);
+                    }
+                    .flash-banner {
+                      margin: 0 auto var(--mui-space-card);
+                      /* Share the content measure so the banner and the card
+                         share one left edge instead of floating wider. */
+                      max-inline-size: min(28rem, 100%);
+                      display: flex;
+                      align-items: flex-start;
+                      gap: 0.5rem;
+                    }
+                    @keyframes flashIn { from { opacity: 0; translate: 0 -0.5rem; } to { opacity: 1; translate: 0; } }
+                    @media (prefers-reduced-motion: no-preference) {
+                      .flash-banner { animation: flashIn 350ms var(--mui-ease-out); }
+                      .flash-banner.dismissing { opacity: 0; transition: opacity 400ms var(--mui-ease-out); }
+                      .copy-btn:active svg { scale: 0.85; }
+                      .copy-btn svg { transition: scale 150ms var(--mui-ease-out); }
+                    }
+                    /* Top-bar nav: 2 items, brand left, links right.
+                       Active state = 2px underline + weight + colour, all driven
+                       off [aria-current="page"] so there is one source of truth.
+                       44px min target satisfies WCAG 2.2 SC 2.5.5 outright. */
+                    .nav-bar {
+                      display: flex;
+                      flex-wrap: wrap;
+                      align-items: center;
+                      gap: 0.25rem 1.5rem;
+                      min-block-size: 3.5rem;
+                      padding-inline: var(--mui-space-gutter);
+                      border-block-end: 1px solid var(--mui-border);
+                      background: var(--mui-bg);
+                    }
+                    .nav-bar .brand {
+                      font-size: 1.0625rem;
+                      font-weight: 600;
+                      line-height: 1;
+                      color: var(--mui-text);
+                      text-decoration: none;
+                    }
+                    .nav-bar nav { margin-inline-start: auto; }
+                    .nav-list {
+                      display: flex;
+                      flex-wrap: wrap;
+                      align-items: center;
+                      gap: 0.125rem;
+                      margin: 0;
+                      padding: 0;
+                      list-style: none;
+                    }
+                    .nav-link {
+                      position: relative;
+                      display: inline-flex;
+                      align-items: center;
+                      min-block-size: 2.75rem;
+                      padding-inline: 0.75rem;
+                      border-radius: var(--mui-radius-sm);
+                      font-size: 0.875rem;
+                      line-height: 1;
+                      color: var(--mui-text-muted);
+                      text-decoration: none;
+                      transition: color 120ms var(--mui-ease-out);
+                    }
+                    /* Indicator: absolutely positioned so it takes no layout
+                       space, transparent by default, only opacity animates. */
+                    .nav-link::after {
+                      content: "";
+                      position: absolute;
+                      inset-inline: 0.5rem;
+                      inset-block-end: 0.375rem;
+                      block-size: 2px;
+                      border-radius: 2px;
+                      background: var(--mui-accent);
+                      opacity: 0;
+                      transition: opacity 120ms var(--mui-ease-out);
+                    }
+                    .nav-link[aria-current="page"] {
+                      font-weight: 600;
+                      color: var(--mui-text);
+                    }
+                    .nav-link[aria-current="page"]::after { opacity: 1; }
+                    /* Pull the ring inward so it never fights the underline. */
+                    .nav-link:focus-visible {
+                      outline: 2px solid var(--mui-accent);
+                      outline-offset: -2px;
+                    }
+                    @media (hover: hover) and (pointer: fine) {
+                      .nav-link:hover { color: var(--mui-text); }
+                    }
+                    @media (prefers-reduced-motion: reduce) {
+                      .nav-link,
+                      .nav-link::after { transition: none; }
+                    }
+                    /* Two links never need a hamburger; just tighten up. */
+                    @media (max-width: 30rem) {
+                      .nav-bar { gap: 0.125rem 0.75rem; padding-inline: 0.75rem; }
+                      .nav-link { padding-inline: 0.5rem; }
+                    }
+                    .mui-table-wrapper { width: 100%; overflow-x: auto; }
+                    .mui-table { width: 100%; }
+                    .mui-table .sort-link {
+                      color: inherit;
+                      text-decoration: none;
+                      display: inline-flex;
+                      align-items: center;
+                      gap: 0.25rem;
+                      padding-block: 0.25rem;
+                    }
+                    @media (hover: hover) and (pointer: fine) {
+                      .mui-table .sort-link:hover { color: var(--mui-text); }
+                    }
+                    .sort-arrow { font-size: var(--mui-text-xs); line-height: 1; color: var(--mui-text-subtle); }
+                    /* Status reads as a quiet tinted chip, not a saturated block.
+                       Uses the *-text tokens, which exist for text on tint. */
+                    .mui-badge--success {
+                      background: color-mix(in oklch, var(--mui-success) 14%, transparent);
+                      border-color: color-mix(in oklch, var(--mui-success) 32%, transparent);
+                      color: var(--mui-success-text);
+                    }
+                    .mui-badge--danger {
+                      background: color-mix(in oklch, var(--mui-danger) 14%, transparent);
+                      border-color: color-mix(in oklch, var(--mui-danger) 32%, transparent);
+                      color: var(--mui-danger-text);
+                    }
+                    /* Destructive button: a solid saturated block shouted at
+                       every row. Keep the fill for affordance but calm it and let
+                       the text carry more of the contrast load. */
+                    .mui-btn--danger {
+                      background: color-mix(in oklch, var(--mui-danger) 82%, var(--mui-bg-card));
+                      border-color: color-mix(in oklch, var(--mui-danger) 90%, black);
+                      color: var(--mui-accent-fg);
+                    }
+                    /* 8. A real empty state, reused for both zero-token cases. */
+                    .empty-state {
+                      display: grid;
+                      justify-items: center;
+                      gap: 0.5rem;
+                      padding-block: 2.5rem 1.5rem;
+                      text-align: center;
+                    }
+                    .empty-state__icon {
+                      display: grid;
+                      place-items: center;
+                      inline-size: 2.5rem;
+                      block-size: 2.5rem;
+                      border-radius: var(--mui-radius-full);
+                      background: var(--mui-bg-input);
+                      color: var(--mui-text-muted);
+                      margin-block-end: 0.25rem;
+                    }
+                    .empty-state__title { color: var(--mui-text); font-weight: 600; }
+                    .empty-state__body {
+                      color: var(--mui-text-muted);
+                      font-size: 0.875rem;
+                      line-height: 1.5;
+                      max-inline-size: 28rem;
+                      margin: 0;
+                    }
+                    .empty-state__action { margin-block-start: 0.75rem; }
+                    .token-empty { text-align: center; padding-block: 2rem 0.5rem; }
+                    .token-empty__title { color: var(--mui-text); font-weight: 600; margin: 0 0 0.375rem; }
+                    .token-empty__body { color: var(--mui-text-muted); font-size: 0.875rem; margin: 0 0 1.25rem; }
+                    .token-empty__link { color: var(--mui-accent-text); font-size: 0.875rem; }
+                    /* Action links styled as buttons: <a> must not wrap <button>. */
+                    .btn-reset,
+                    .btn-primary {
+                      display: inline-flex;
+                      align-items: center;
+                      justify-content: center;
+                      block-size: 2.25rem;
+                      padding-inline: 1rem;
+                      border-radius: var(--mui-radius-md);
+                      font-family: var(--mui-font-sans);
+                      font-size: 0.875rem;
+                      font-weight: 500;
+                      text-decoration: none;
+                    }
+                    .btn-reset { background: var(--mui-bg-input); border: 1px solid var(--mui-border); color: var(--mui-text); }
+                    .btn-primary { background: var(--mui-accent); border: 1px solid var(--mui-accent); color: var(--mui-accent-fg); }
+                    @media (hover: hover) and (pointer: fine) {
+                      .btn-reset:hover { background: var(--mui-bg-card); border-color: var(--mui-border-hover); }
+                      .btn-primary:hover { background: var(--mui-accent-hover); border-color: var(--mui-accent-hover); }
+                    }
+                    .ttl-select {
+                      inline-size: 100%;
+                      padding-block: 0.5rem;
+                      padding-inline: 0.75rem;
+                      border: 1px solid var(--mui-border);
+                      border-radius: var(--mui-radius-md);
+                      background: var(--mui-bg);
+                      color: var(--mui-text);
+                      font-size: 0.875rem;
+                    }
+                    /* Safari zooms the viewport when a focused field is under
+                       16px. Only touch devices need the bump. */
+                    @media (pointer: coarse) {
+                      .mui-input, .ttl-select { font-size: max(16px, 0.875rem); }
+                    }
+                    .field-hint { font-weight: 400; color: var(--mui-text-muted); font-size: var(--mui-text-xs); margin-inline-start: 0.5rem; }
+                    .visually-hidden {
+                      position: absolute;
+                      inline-size: 1px;
+                      block-size: 1px;
+                      padding: 0;
+                      margin: -1px;
+                      overflow: clip;
+                      clip-path: inset(50%);
+                      white-space: nowrap;
+                      border: 0;
+                    }
+                    .token-actions {
+                      display: flex;
+                      flex-wrap: wrap;
+                      gap: 0.5rem;
+                      margin-block-start: 1.25rem;
+                    }
+                    .token-actions > * { flex: 1 1 auto; }
+                    .token-actions .mui-btn { inline-size: 100%; }
+                    .token-info-grid { display: grid; grid-template-columns: auto 1fr; gap: 0.5rem 1rem; margin-top: 1rem; font-size: 0.875rem; }
+                    .token-info-grid dt { color: var(--mui-text-muted); text-transform: uppercase; letter-spacing: 0.05em; font-size: 0.75rem; }
+                    .token-info-grid dd { margin: 0; }
