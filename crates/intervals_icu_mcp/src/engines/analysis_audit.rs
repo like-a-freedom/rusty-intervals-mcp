@@ -1,6 +1,8 @@
 use crate::domains::coach::DataAudit;
 
-use super::analysis_fetch::{FetchedAnalysisData, SourceFetchState};
+use super::analysis_fetch::{
+    ACTIVITY_MESSAGES_UNAVAILABLE_WARNING, FetchedAnalysisData, SourceFetchState,
+};
 
 pub fn build_data_audit(fetched: &FetchedAnalysisData) -> DataAudit {
     let wellness_available = fetched
@@ -43,7 +45,13 @@ pub fn build_data_audit(fetched: &FetchedAnalysisData) -> DataAudit {
         degraded_mode_reasons
             .push("stream endpoint unavailable; interval detection unavailable".to_string());
     }
-    degraded_mode_reasons.extend(fetched.fetch_warnings.iter().cloned());
+    degraded_mode_reasons.extend(
+        fetched
+            .fetch_warnings
+            .iter()
+            .filter(|warning| warning.as_str() != ACTIVITY_MESSAGES_UNAVAILABLE_WARNING)
+            .cloned(),
+    );
 
     DataAudit {
         activities_available: !fetched.activities.is_empty() || fetched.workout_detail.is_some(),

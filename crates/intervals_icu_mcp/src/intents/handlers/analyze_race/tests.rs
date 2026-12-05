@@ -394,6 +394,29 @@ async fn test_execute_no_race_found_by_date_no_match() {
 }
 
 #[tokio::test]
+async fn test_execute_does_not_report_unrendered_activity_comments_warning() {
+    let handler = AnalyzeRaceHandler::new();
+    let client = Arc::new(
+        MockIntervalsClient::with_activity("race-1", "2026-05-24", "Harbor Race")
+            .with_activity_messages_error(intervals_icu_client::IntervalsError::from_status(
+                503,
+                "upstream unavailable",
+            )),
+    );
+
+    let output = handler
+        .execute(json!({"date": "2026-05-24"}), client, None)
+        .await
+        .expect("comments failure must not fail race analysis");
+    let content = format!("{:?}", output.content);
+
+    assert!(
+        !content.contains("activity messages unavailable"),
+        "race reports do not render comments and must not imply missing comments: {content}"
+    );
+}
+
+#[tokio::test]
 async fn test_execute_invalid_date_returns_error() {
     let handler = AnalyzeRaceHandler::new();
     let client = Arc::new(MockIntervalsClient::with_activity(

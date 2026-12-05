@@ -33,7 +33,7 @@ pub use load::{
 pub(crate) use decode::{normalize_streams_payload, value_is_empty};
 
 /// Warning shown when activity comments could not be loaded for a non-404 failure.
-pub const ACTIVITY_MESSAGES_UNAVAILABLE_WARNING: &str =
+pub(crate) const ACTIVITY_MESSAGES_UNAVAILABLE_WARNING: &str =
     "activity messages unavailable; comments may be missing from this analysis";
 
 #[cfg(test)]

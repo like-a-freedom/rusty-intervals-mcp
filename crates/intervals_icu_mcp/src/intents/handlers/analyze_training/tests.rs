@@ -1545,11 +1545,15 @@ async fn test_analyze_single_surfaces_activity_messages_warning_in_every_mode() 
             content.contains("Workout Comments Warning"),
             "{analysis_type} mode must identify the comments warning: {content}"
         );
+        let warning = "activity messages unavailable; comments may be missing from this analysis";
         assert!(
-            content.contains(
-                "activity messages unavailable; comments may be missing from this analysis"
-            ),
+            content.contains(warning),
             "{analysis_type} mode must preserve the fetch warning detail: {content}"
+        );
+        assert_eq!(
+            content.matches(warning).count(),
+            1,
+            "{analysis_type} mode must render the comments warning exactly once: {content}"
         );
     }
 }

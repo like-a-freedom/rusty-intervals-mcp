@@ -407,18 +407,17 @@ pub async fn fetch_single_workout_data(
     let mut fetch_warnings = Vec::new();
     let activity_messages = match messages_result {
         Ok(messages) => messages,
+        // A NotFound means the comments resource is absent/empty — benign.
+        Err(error) if error.is_not_found() => Vec::new(),
+        // Any other failure (transport, 5xx, rate limit) hides user-visible
+        // comments, so surface it and warn operators.
         Err(error) => {
             tracing::warn!(
                 activity_id = %request.activity_id,
                 error = %error,
                 "Activity messages unavailable"
             );
-            // A NotFound means the comments resource is absent/empty — benign.
-            // Any other failure (transport, 5xx, rate limit) hides user-visible
-            // comments, so surface it.
-            if !error.is_not_found() {
-                fetch_warnings.push(ACTIVITY_MESSAGES_UNAVAILABLE_WARNING.to_string());
-            }
+            fetch_warnings.push(ACTIVITY_MESSAGES_UNAVAILABLE_WARNING.to_string());
             Vec::new()
         }
     };
