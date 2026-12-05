@@ -10,8 +10,8 @@ use super::decode::{
 };
 use super::load::{activity_lookback_days, required_activity_window};
 use super::{
-    FetchedAnalysisData, PeriodFetchRequest, RaceFetchRequest, RecoveryFetchRequest,
-    SingleWorkoutFetchRequest, SourceFetchState,
+    ACTIVITY_MESSAGES_UNAVAILABLE_WARNING, FetchedAnalysisData, PeriodFetchRequest,
+    RaceFetchRequest, RecoveryFetchRequest, SingleWorkoutFetchRequest, SourceFetchState,
 };
 use crate::engines::dedupe::dedupe_and_sort_events;
 use crate::engines::fetch_error::FetchError;
@@ -417,10 +417,7 @@ pub async fn fetch_single_workout_data(
             // Any other failure (transport, 5xx, rate limit) hides user-visible
             // comments, so surface it.
             if !error.is_not_found() {
-                fetch_warnings.push(
-                    "activity messages unavailable; comments may be missing from this analysis"
-                        .to_string(),
-                );
+                fetch_warnings.push(ACTIVITY_MESSAGES_UNAVAILABLE_WARNING.to_string());
             }
             Vec::new()
         }

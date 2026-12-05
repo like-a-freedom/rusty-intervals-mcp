@@ -74,129 +74,143 @@ pub(super) fn render_conflict_output(conflicts: &ScheduleConflicts) -> IntentOut
 
 /// Render the plan header, periodization, forecast, and sample week.
 pub(super) fn render_plan_report(report: &PlanReport<'_>) -> Vec<ContentBlock> {
-    let PlanReport {
-        inputs,
-        context,
-        race_anchors,
-        phases,
-        structure,
-        target_race,
-    } = report;
-    let mut content = Vec::new();
+    let mut content = vec![render_plan_header(report)];
+    content.extend(render_race_anchor_section(report.race_anchors));
+    content.extend(render_periodization_section(
+        report.phases,
+        report.structure,
+    ));
+    content.extend(render_tsb_forecast_section(report.inputs, report.context));
+    content.push(ContentBlock::markdown(build_sample_week(
+        report.inputs.focus,
+        report.inputs.max_hours,
+        report.context.sport_info.lthr,
+    )));
+    content
+}
 
-    let athlete_name = context.profile.name.as_deref().unwrap_or("Athlete");
-    let race_info = target_race.map_or_default(|race| format!(" - {race}"));
+fn render_plan_header(report: &PlanReport<'_>) -> ContentBlock {
+    let athlete_name = report.context.profile.name.as_deref().unwrap_or("Athlete");
+    let race_info = report
+        .target_race
+        .map_or_default(|race| format!(" - {race}"));
+    let athlete_context = format_athlete_context(report.context);
 
-    let sport_line = context
-        .sport_info
-        .sport_name
-        .as_ref()
-        .map_or_default(|name| format!("\nSport: {name}"));
-    let ftp_line = context
-        .sport_info
-        .ftp
-        .map_or_default(|ftp| format!("\nFTP: {ftp:.0}W"));
-    let lthr_line = context
-        .sport_info
-        .lthr
-        .map_or_default(|lthr| format!(" | LTHR: {lthr:.0} bpm"));
-    let historical_line = context.historical_volume.map_or_default(|historical| {
-        format!(
-            "\nHistorical Avg ({:.0}wk): {:.1} hrs/wk (moving), {:.1} hrs/wk (elapsed)",
-            historical.weeks, historical.moving_avg_hours, historical.elapsed_avg_hours
-        )
-    });
-    let tsb_line = context
-        .fitness_metrics
-        .as_ref()
-        .and_then(|fitness| fitness.tsb)
-        .map_or_default(|tsb| {
-            let state = if tsb > 10.0 {
-                "Fresh"
-            } else if tsb < -10.0 {
-                "Fatigued"
-            } else {
-                "Balanced"
-            };
-            format!("\nCurrent TSB: {tsb:.0} ({state})")
-        });
-    let ctl_line = context
-        .fitness_metrics
-        .as_ref()
-        .and_then(|fitness| fitness.ctl)
-        .map_or_default(|ctl| format!("\nCurrent CTL: {ctl:.0}"));
-    let atl_line = context
-        .fitness_metrics
-        .as_ref()
-        .and_then(|fitness| fitness.atl)
-        .map_or_default(|atl| format!("\nCurrent ATL: {atl:.0}"));
-    let ramp_rate_line = context
-        .fitness_metrics
-        .as_ref()
-        .and_then(|fitness| fitness.ramp_rate)
-        .map_or_default(|rate| format!("\nRamp Rate: {rate:+.1}/wk"));
-    let readiness_line = context
-        .wellness_snapshot
-        .readiness
-        .map_or_default(|readiness| {
-            let state = if readiness >= 7.0 {
-                "Good"
-            } else if readiness >= 5.0 {
-                "Fair"
-            } else {
-                "Low"
-            };
-            format!("\nReadiness: {readiness:.1} ({state})")
-        });
-
-    content.push(ContentBlock::markdown(format!(
+    ContentBlock::markdown(format!(
         "# Training Plan: {}{}\n\
-         Athlete: {}{}{}{}{}{}{}{}{}{}\n\
+         Athlete: {}{}\n\
          Period: {} to {} ({} weeks)\n\
          Focus: {}\n\
          Max Hours/Week: {:.1}",
-        inputs.focus.as_str().replace('_', " ").to_uppercase(),
+        report
+            .inputs
+            .focus
+            .as_str()
+            .replace('_', " ")
+            .to_uppercase(),
         race_info,
         athlete_name,
-        sport_line,
-        ftp_line,
-        lthr_line,
-        historical_line,
-        tsb_line,
-        ctl_line,
-        atl_line,
-        ramp_rate_line,
-        readiness_line,
-        inputs.period_start,
-        inputs.period_end,
-        inputs.weeks,
-        inputs.focus.as_str(),
-        inputs.max_hours
-    )));
+        athlete_context,
+        report.inputs.period_start,
+        report.inputs.period_end,
+        report.inputs.weeks,
+        report.inputs.focus.as_str(),
+        report.inputs.max_hours
+    ))
+}
 
-    if !race_anchors.is_empty() {
-        let mut anchor_rows = vec![vec!["Date".into(), "Event".into(), "Category".into()]];
-        for anchor in race_anchors.iter() {
-            anchor_rows.push(vec![
-                anchor.date.clone(),
-                anchor.name.clone(),
-                anchor.category.clone(),
-            ]);
-        }
-        content.push(ContentBlock::markdown("Race Anchors".to_string()));
-        content.push(ContentBlock::table(
-            anchor_rows[0].clone(),
-            anchor_rows[1..].to_vec(),
+fn format_athlete_context(context: &PlanningContext) -> String {
+    let mut lines = String::new();
+    if let Some(name) = &context.sport_info.sport_name {
+        lines.push_str(&format!("\nSport: {name}"));
+    }
+    if let Some(ftp) = context.sport_info.ftp {
+        lines.push_str(&format!("\nFTP: {ftp:.0}W"));
+    }
+    if let Some(lthr) = context.sport_info.lthr {
+        lines.push_str(&format!(" | LTHR: {lthr:.0} bpm"));
+    }
+    if let Some(historical) = context.historical_volume {
+        lines.push_str(&format!(
+            "\nHistorical Avg ({:.0}wk): {:.1} hrs/wk (moving), {:.1} hrs/wk (elapsed)",
+            historical.weeks, historical.moving_avg_hours, historical.elapsed_avg_hours
         ));
     }
+    if let Some(tsb) = context
+        .fitness_metrics
+        .as_ref()
+        .and_then(|fitness| fitness.tsb)
+    {
+        let state = if tsb > 10.0 {
+            "Fresh"
+        } else if tsb < -10.0 {
+            "Fatigued"
+        } else {
+            "Balanced"
+        };
+        lines.push_str(&format!("\nCurrent TSB: {tsb:.0} ({state})"));
+    }
+    if let Some(ctl) = context
+        .fitness_metrics
+        .as_ref()
+        .and_then(|fitness| fitness.ctl)
+    {
+        lines.push_str(&format!("\nCurrent CTL: {ctl:.0}"));
+    }
+    if let Some(atl) = context
+        .fitness_metrics
+        .as_ref()
+        .and_then(|fitness| fitness.atl)
+    {
+        lines.push_str(&format!("\nCurrent ATL: {atl:.0}"));
+    }
+    if let Some(rate) = context
+        .fitness_metrics
+        .as_ref()
+        .and_then(|fitness| fitness.ramp_rate)
+    {
+        lines.push_str(&format!("\nRamp Rate: {rate:+.1}/wk"));
+    }
+    if let Some(readiness) = context.wellness_snapshot.readiness {
+        let state = if readiness >= 7.0 {
+            "Good"
+        } else if readiness >= 5.0 {
+            "Fair"
+        } else {
+            "Low"
+        };
+        lines.push_str(&format!("\nReadiness: {readiness:.1} ({state})"));
+    }
+    lines
+}
 
+fn render_race_anchor_section(race_anchors: &[super::schedule::RaceAnchor]) -> Vec<ContentBlock> {
+    if race_anchors.is_empty() {
+        return Vec::new();
+    }
+
+    let mut anchor_rows = vec![vec!["Date".into(), "Event".into(), "Category".into()]];
+    for anchor in race_anchors {
+        anchor_rows.push(vec![
+            anchor.date.clone(),
+            anchor.name.clone(),
+            anchor.category.clone(),
+        ]);
+    }
+    vec![
+        ContentBlock::markdown("Race Anchors".to_string()),
+        ContentBlock::table(anchor_rows[0].clone(), anchor_rows[1..].to_vec()),
+    ]
+}
+
+fn render_periodization_section(phases: &[Phase], structure: &str) -> Vec<ContentBlock> {
     let mut phase_rows = vec![vec![
         "Phase".into(),
         "Weeks".into(),
         "Volume".into(),
         "Focus".into(),
     ]];
-    for phase in phases.iter() {
+    for phase in phases {
         phase_rows.push(vec![
             phase.name.clone(),
             phase.weeks.clone(),
@@ -204,77 +218,78 @@ pub(super) fn render_plan_report(report: &PlanReport<'_>) -> Vec<ContentBlock> {
             phase.focus.clone(),
         ]);
     }
-    content.push(ContentBlock::table(
-        phase_rows[0].clone(),
-        phase_rows[1..].to_vec(),
-    ));
-    content.push(ContentBlock::markdown(format!("Structure\n{structure}")));
+    vec![
+        ContentBlock::table(phase_rows[0].clone(), phase_rows[1..].to_vec()),
+        ContentBlock::markdown(format!("Structure\n{structure}")),
+    ]
+}
 
-    if let Some(fitness) = &context.fitness_metrics
-        && let (Some(current_ctl), Some(current_atl)) = (fitness.ctl, fitness.atl)
-    {
-        let daily_tss = parameterized_load(inputs.focus.to_load_label());
-        let daily_loads =
-            std::iter::repeat_n(daily_tss, (inputs.weeks as usize) * 7).collect::<Vec<_>>();
-        let projection = project_tsb(current_ctl, current_atl, &daily_loads);
+fn render_tsb_forecast_section(
+    inputs: &PlanInputs,
+    context: &PlanningContext,
+) -> Vec<ContentBlock> {
+    let Some(fitness) = &context.fitness_metrics else {
+        return Vec::new();
+    };
+    let (Some(current_ctl), Some(current_atl)) = (fitness.ctl, fitness.atl) else {
+        return Vec::new();
+    };
 
-        let mut forecast_rows = vec![vec![
-            "Day".into(),
-            "CTL".into(),
-            "ATL".into(),
-            "TSB".into(),
-            "Status".into(),
-        ]];
-        for entry in &projection {
-            if entry.day == 1
-                || entry.day % 7 == 0
-                || entry.day == projection.last().map(|last| last.day).unwrap_or(0)
-            {
-                forecast_rows.push(vec![
-                    entry.day.to_string(),
-                    format!("{:.1}", entry.ctl),
-                    format!("{:.1}", entry.atl),
-                    format!("{:.1}", entry.tsb),
-                    entry.fatigue_class.replace('_', " ").to_string(),
-                ]);
-            }
-        }
-        content.push(ContentBlock::markdown("TSB Forecast".to_string()));
-        content.push(ContentBlock::table(
-            forecast_rows[0].clone(),
-            forecast_rows[1..].to_vec(),
-        ));
+    let daily_tss = parameterized_load(inputs.focus.to_load_label());
+    let daily_loads =
+        std::iter::repeat_n(daily_tss, (inputs.weeks as usize) * 7).collect::<Vec<_>>();
+    let projection = project_tsb(current_ctl, current_atl, &daily_loads);
 
-        if inputs.focus == TrainingFocus::Taper {
-            let first_tsb = projection.first().map(|entry| entry.tsb).unwrap_or(0.0);
-            let last_tsb = projection.last().map(|entry| entry.tsb).unwrap_or(0.0);
-            let tsb_gain = last_tsb - first_tsb;
-            let (efficiency, tsb_response) = crate::engines::forecast::compute_taper_efficiency(
-                TAPER_ACTUAL_REDUCTION_PCT,
-                TAPER_TARGET_REDUCTION_PCT,
-                tsb_gain,
-            );
-            let efficiency_label = if efficiency >= 1.0 {
-                "effective"
-            } else if efficiency >= 0.7 {
-                "moderate"
-            } else {
-                "ineffective"
-            };
-            content.push(ContentBlock::markdown(format!(
-                "Taper Efficiency\n\
-                 ️ Efficiency Ratio: {:.2} ({})\n\
-                 ️ TSB Response: {:.1} pts per % volume reduced",
-                efficiency, efficiency_label, tsb_response
-            )));
+    let mut forecast_rows = vec![vec![
+        "Day".into(),
+        "CTL".into(),
+        "ATL".into(),
+        "TSB".into(),
+        "Status".into(),
+    ]];
+    for entry in &projection {
+        if entry.day == 1
+            || entry.day % 7 == 0
+            || entry.day == projection.last().map(|last| last.day).unwrap_or(0)
+        {
+            forecast_rows.push(vec![
+                entry.day.to_string(),
+                format!("{:.1}", entry.ctl),
+                format!("{:.1}", entry.atl),
+                format!("{:.1}", entry.tsb),
+                entry.fatigue_class.replace('_', " ").to_string(),
+            ]);
         }
     }
 
-    content.push(ContentBlock::markdown(build_sample_week(
-        inputs.focus,
-        inputs.max_hours,
-        context.sport_info.lthr,
-    )));
+    let mut content = vec![
+        ContentBlock::markdown("TSB Forecast".to_string()),
+        ContentBlock::table(forecast_rows[0].clone(), forecast_rows[1..].to_vec()),
+    ];
+
+    if inputs.focus == TrainingFocus::Taper {
+        let first_tsb = projection.first().map(|entry| entry.tsb).unwrap_or(0.0);
+        let last_tsb = projection.last().map(|entry| entry.tsb).unwrap_or(0.0);
+        let tsb_gain = last_tsb - first_tsb;
+        let (efficiency, tsb_response) = crate::engines::forecast::compute_taper_efficiency(
+            TAPER_ACTUAL_REDUCTION_PCT,
+            TAPER_TARGET_REDUCTION_PCT,
+            tsb_gain,
+        );
+        let efficiency_label = if efficiency >= 1.0 {
+            "effective"
+        } else if efficiency >= 0.7 {
+            "moderate"
+        } else {
+            "ineffective"
+        };
+        content.push(ContentBlock::markdown(format!(
+            "Taper Efficiency\n\
+             ️ Efficiency Ratio: {:.2} ({})\n\
+             ️ TSB Response: {:.1} pts per % volume reduced",
+            efficiency, efficiency_label, tsb_response
+        )));
+    }
 
     content
 }

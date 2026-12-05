@@ -338,6 +338,11 @@ async fn test_execute_no_race_found_empty_activities() {
     let result = handler.execute(json!({}), client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
+    std::assert_matches!(
+        &output.content[0],
+        crate::intents::ContentBlock::Markdown { markdown }
+            if markdown.starts_with("# Race Analysis")
+    );
     let content_str = format!("{:?}", output.content);
     assert!(content_str.contains("No recent race activities found"));
     assert!(!output.suggestions.is_empty());

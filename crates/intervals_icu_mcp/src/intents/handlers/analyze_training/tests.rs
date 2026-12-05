@@ -1518,6 +1518,70 @@ async fn test_analyze_single_with_activity_messages() {
 }
 
 #[tokio::test]
+async fn test_analyze_single_surfaces_activity_messages_warning_in_every_mode() {
+    let handler = AnalyzeTrainingHandler::new();
+
+    for analysis_type in ["summary", "detailed", "intervals", "streams"] {
+        let client = Arc::new(
+            MockIntervalsClient::with_activity("12345", "2026-03-01", "Test Workout")
+                .with_activity_messages_error(intervals_icu_client::IntervalsError::from_status(
+                    503,
+                    "upstream unavailable",
+                )),
+        );
+        let input = json!({
+            "target_type": "single",
+            "date": "2026-03-01",
+            "analysis_type": analysis_type
+        });
+
+        let output = handler
+            .execute(input, client, None)
+            .await
+            .expect("activity messages failure must not fail single-workout analysis");
+        let content = content_text(&output.content);
+
+        assert!(
+            content.contains("Workout Comments Warning"),
+            "{analysis_type} mode must identify the comments warning: {content}"
+        );
+        assert!(
+            content.contains(
+                "activity messages unavailable; comments may be missing from this analysis"
+            ),
+            "{analysis_type} mode must preserve the fetch warning detail: {content}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_analyze_single_does_not_warn_for_missing_activity_messages_resource() {
+    let handler = AnalyzeTrainingHandler::new();
+    let client = Arc::new(
+        MockIntervalsClient::with_activity("12345", "2026-03-01", "Test Workout")
+            .with_activity_messages_error(intervals_icu_client::IntervalsError::NotFound(
+                "no messages".to_string(),
+            )),
+    );
+    let input = json!({
+        "target_type": "single",
+        "date": "2026-03-01",
+        "analysis_type": "summary"
+    });
+
+    let output = handler
+        .execute(input, client, None)
+        .await
+        .expect("missing comments resource must not fail single-workout analysis");
+    let content = content_text(&output.content);
+
+    assert!(
+        !content.contains("Workout Comments Warning"),
+        "a missing comments resource is benign: {content}"
+    );
+}
+
+#[tokio::test]
 async fn test_analyze_single_invalid_date() {
     let handler = AnalyzeTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::with_activity(

@@ -16,18 +16,36 @@ pub(super) struct RecoveryRenderInput<'a> {
 /// Render the recovery assessment body.
 pub(super) fn render_recovery_report(input: &RecoveryRenderInput<'_>) -> Vec<ContentBlock> {
     let context = &input.report.coach_context;
-    let mut content = Vec::new();
+    let wellness = context.metrics.wellness.clone().unwrap_or_default();
+    let fitness = context.metrics.fitness.clone().unwrap_or_default();
 
-    content.push(ContentBlock::markdown(format!(
+    let mut content = render_recovery_summary(input, &wellness, &fitness);
+    content.extend(render_personal_baselines(&wellness));
+    content.push(render_ade_assessment(context));
+    content.extend(render_red_flags(input.include_red_flags, input.red_flags));
+    content.push(render_activity_readiness(
+        input.planned_activity,
+        &wellness,
+        &fitness,
+        input.red_flags,
+    ));
+    content.extend(render_data_availability(context));
+    content
+}
+
+fn render_recovery_summary(
+    input: &RecoveryRenderInput<'_>,
+    wellness: &crate::domains::coach::WellnessMetrics,
+    fitness: &crate::domains::coach::FitnessMetrics,
+) -> Vec<ContentBlock> {
+    let mut content = vec![ContentBlock::markdown(format!(
         "# Recovery Assessment ({} - {})\nReadiness for: {}",
         input.report.period.start_date.format("%d %b"),
         input.report.period.end_date.format("%d %b"),
         input.planned_activity.as_str()
-    )));
+    ))];
 
-    let wellness = context.metrics.wellness.clone().unwrap_or_default();
-    let fitness = context.metrics.fitness.clone().unwrap_or_default();
-    let rows = super::recovery_rows::build_recovery_metric_rows(&wellness, &fitness);
+    let rows = super::recovery_rows::build_recovery_metric_rows(wellness, fitness);
     content.push(ContentBlock::table(
         vec!["Metric".into(), "Value".into(), "Status".into()],
         rows,
@@ -48,6 +66,14 @@ pub(super) fn render_recovery_report(input: &RecoveryRenderInput<'_>) -> Vec<Con
                 .to_string(),
         ));
     }
+
+    content
+}
+
+fn render_personal_baselines(
+    wellness: &crate::domains::coach::WellnessMetrics,
+) -> Vec<ContentBlock> {
+    let mut content = Vec::new();
 
     if let Some(hrv_baseline) = &wellness.hrv_personal_baseline {
         let position = match hrv_baseline.position {
@@ -97,6 +123,10 @@ pub(super) fn render_recovery_report(input: &RecoveryRenderInput<'_>) -> Vec<Con
         )));
     }
 
+    content
+}
+
+fn render_ade_assessment(context: &crate::domains::coach::CoachContext) -> ContentBlock {
     let ade_result = compute_ade(
         &crate::engines::ade::AdeInputs {
             tsb: context
@@ -150,42 +180,51 @@ pub(super) fn render_recovery_report(input: &RecoveryRenderInput<'_>) -> Vec<Con
     } else {
         format!("  Flags: {}", flags.join(", "))
     };
-    content.push(ContentBlock::markdown(format!(
+    ContentBlock::markdown(format!(
         "System State Assessment\n  State: {}\n  Risk: {}\n{}",
         state_label, risk_label, flags_line
-    )));
+    ))
+}
 
-    if input.include_red_flags {
-        let flags_markdown = if input.red_flags.is_empty() {
-            "Red Flags: None detected\nRecommendation: Ready for key workout".to_string()
-        } else {
-            let mut markdown = String::from("Red Flags Detected:\n");
-            for flag in input.red_flags {
-                markdown.push_str(&format!("  {flag}\n"));
-            }
-            markdown.push_str("\nRecommendation: Consider recovery before intensity");
-            markdown
-        };
-        content.push(ContentBlock::markdown(flags_markdown));
+fn render_red_flags(include_red_flags: bool, red_flags: &[String]) -> Vec<ContentBlock> {
+    if !include_red_flags {
+        return Vec::new();
     }
 
+    let flags_markdown = if red_flags.is_empty() {
+        "Red Flags: None detected\nRecommendation: Ready for key workout".to_string()
+    } else {
+        let mut markdown = String::from("Red Flags Detected:\n");
+        for flag in red_flags {
+            markdown.push_str(&format!("  {flag}\n"));
+        }
+        markdown.push_str("\nRecommendation: Consider recovery before intensity");
+        markdown
+    };
+    vec![ContentBlock::markdown(flags_markdown)]
+}
+
+fn render_activity_readiness(
+    planned_activity: PlannedActivity,
+    wellness: &crate::domains::coach::WellnessMetrics,
+    fitness: &crate::domains::coach::FitnessMetrics,
+    red_flags: &[String],
+) -> ContentBlock {
     let (readiness_status, readiness_note) =
-        input
-            .planned_activity
-            .readiness_copy(&wellness, &fitness, input.red_flags);
-    content.push(ContentBlock::markdown(format!(
+        planned_activity.readiness_copy(wellness, fitness, red_flags);
+    ContentBlock::markdown(format!(
         "Activity-Specific Readiness\n  {} for {} work.\n  {}",
         readiness_status,
-        input.planned_activity.as_str(),
+        planned_activity.as_str(),
         readiness_note
-    )));
+    ))
+}
 
-    if let Some(block) = data_availability_block(
+fn render_data_availability(context: &crate::domains::coach::CoachContext) -> Vec<ContentBlock> {
+    data_availability_block(
         &context.audit.degraded_mode_reasons,
         context.audit.all_available(),
-    ) {
-        content.push(block);
-    }
-
-    content
+    )
+    .into_iter()
+    .collect()
 }

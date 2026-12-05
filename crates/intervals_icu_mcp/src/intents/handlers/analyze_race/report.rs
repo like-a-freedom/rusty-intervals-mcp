@@ -31,7 +31,10 @@ pub(super) fn render_no_race_output(description_filter: Option<&str>) -> IntentO
             "  Try using description_contains with race name".into(),
         ]
     };
-    let content = vec![ContentBlock::markdown(summary.join("\n"))];
+    let content = vec![
+        ContentBlock::markdown("# Race Analysis\nPost-race performance review"),
+        ContentBlock::markdown(summary.join("\n")),
+    ];
 
     let suggestions = vec![
         "Use description_contains with specific race name (e.g., '50K', 'Marathon')".into(),
@@ -57,16 +60,33 @@ pub(super) fn render_race_report(report: &RaceReport<'_>) -> IntentOutput {
         planned_events,
         compare,
     } = report;
-    let mut content = Vec::new();
-    content.push(ContentBlock::markdown(
+    let mut content = vec![ContentBlock::markdown(
         "# Race Analysis\nPost-race performance review",
-    ));
+    )];
+    content.extend(render_identity_and_results(race, analysis));
+    content.extend(render_execution_pattern(analysis));
+    content.extend(render_mode_sections(analysis, *mode));
+    content.push(render_readiness(analysis));
+    content.extend(render_wellness(analysis));
+    content.extend(render_strategy(*mode));
+    content.extend(render_plan_comparison(race, planned_events, *compare));
+    content.extend(render_data_availability(analysis));
 
+    let (suggestions, next_actions) = build_race_actions(analysis);
+    IntentOutput::new(content)
+        .with_suggestions(suggestions)
+        .with_next_actions(next_actions)
+}
+
+fn render_identity_and_results(
+    race: &ActivitySummary,
+    analysis: &RaceAnalysis,
+) -> Vec<ContentBlock> {
     let name = race.name.as_deref().unwrap_or("Race");
-    content.push(ContentBlock::markdown(format!(
+    let mut content = vec![ContentBlock::markdown(format!(
         "{}\nDate: {}\nID: {}",
         name, race.start_date_local, race.id
-    )));
+    ))];
 
     if let Some(details) = analysis.details.as_object() {
         let mut rows = vec![vec!["Metric".into(), "Value".into()]];
@@ -93,77 +113,96 @@ pub(super) fn render_race_report(report: &RaceReport<'_>) -> IntentOutput {
         content.push(ContentBlock::table(rows[0].clone(), rows[1..].to_vec()));
     }
 
-    if let Some(race_metrics) = &analysis.context.metrics.race {
-        let mut execution_lines = Vec::new();
-        if let Some(segments) = race_metrics.segment_count {
-            execution_lines.push(format!(
-                "Detected {segments} race segments/interval blocks."
+    content
+}
+
+fn render_execution_pattern(analysis: &RaceAnalysis) -> Vec<ContentBlock> {
+    let Some(race_metrics) = &analysis.context.metrics.race else {
+        return Vec::new();
+    };
+
+    let mut execution_lines = Vec::new();
+    if let Some(segments) = race_metrics.segment_count {
+        execution_lines.push(format!(
+            "Detected {segments} race segments/interval blocks."
+        ));
+    }
+    if let Some(load_note) = &race_metrics.race_load_note {
+        execution_lines.push(load_note.clone());
+    }
+    if let Some(efficiency_factor) = race_metrics.efficiency_factor {
+        execution_lines.push(format!(
+            "Efficiency Factor: {efficiency_factor:.2} (power/HR, higher = fresher)"
+        ));
+    }
+    if let Some(decoupling) = &race_metrics.aerobic_decoupling {
+        execution_lines.push(format!(
+            "Aerobic Decoupling: {:.1}% ({})",
+            decoupling.decoupling_pct, decoupling.state
+        ));
+    }
+    if execution_lines.is_empty() {
+        Vec::new()
+    } else {
+        vec![ContentBlock::markdown(format!(
+            "Execution Pattern\n  {}",
+            execution_lines.join("\n  ")
+        ))]
+    }
+}
+
+fn render_mode_sections(analysis: &RaceAnalysis, mode: RaceAnalysisMode) -> Vec<ContentBlock> {
+    let Some(race_metrics) = &analysis.context.metrics.race else {
+        return Vec::new();
+    };
+    let mut content = Vec::new();
+
+    if mode == RaceAnalysisMode::Performance {
+        let mut performance_lines = Vec::new();
+        if let Some(duration) = race_metrics.race_duration_secs {
+            performance_lines.push(format!(
+                "Moving time: {}:{:02}:{:02}.",
+                duration / 3600,
+                (duration % 3600) / 60,
+                duration % 60
             ));
         }
-        if let Some(load_note) = &race_metrics.race_load_note {
-            execution_lines.push(load_note.clone());
-        }
-        if let Some(efficiency_factor) = race_metrics.efficiency_factor {
-            execution_lines.push(format!(
-                "Efficiency Factor: {efficiency_factor:.2} (power/HR, higher = fresher)"
+        if let Some(distance) = race_metrics.race_distance_m {
+            performance_lines.push(format!(
+                "Race distance covered: {:.2} km.",
+                distance / 1000.0
             ));
         }
         if let Some(decoupling) = &race_metrics.aerobic_decoupling {
-            execution_lines.push(format!(
-                "Aerobic Decoupling: {:.1}% ({})",
+            performance_lines.push(format!(
+                "Cardiac drift finished at {:.1}% ({}).",
                 decoupling.decoupling_pct, decoupling.state
             ));
         }
-        if !execution_lines.is_empty() {
+        if !performance_lines.is_empty() {
             content.push(ContentBlock::markdown(format!(
-                "Execution Pattern\n  {}",
-                execution_lines.join("\n  ")
-            )));
-        }
-
-        if *mode == RaceAnalysisMode::Performance {
-            let mut performance_lines = Vec::new();
-            if let Some(duration) = race_metrics.race_duration_secs {
-                performance_lines.push(format!(
-                    "Moving time: {}:{:02}:{:02}.",
-                    duration / 3600,
-                    (duration % 3600) / 60,
-                    duration % 60
-                ));
-            }
-            if let Some(distance) = race_metrics.race_distance_m {
-                performance_lines.push(format!(
-                    "Race distance covered: {:.2} km.",
-                    distance / 1000.0
-                ));
-            }
-            if let Some(decoupling) = &race_metrics.aerobic_decoupling {
-                performance_lines.push(format!(
-                    "Cardiac drift finished at {:.1}% ({}).",
-                    decoupling.decoupling_pct, decoupling.state
-                ));
-            }
-            if !performance_lines.is_empty() {
-                content.push(ContentBlock::markdown(format!(
-                    "Performance Review\n  {}",
-                    performance_lines.join("\n  ")
-                )));
-            }
-        }
-
-        if *mode == RaceAnalysisMode::Recovery {
-            if let Some(recovery_note) = &race_metrics.post_race_recovery_note {
-                content.push(ContentBlock::markdown(format!(
-                    "Recovery Outlook\n  {recovery_note}"
-                )));
-            }
-        } else if let Some(recovery_note) = &race_metrics.post_race_recovery_note {
-            content.push(ContentBlock::markdown(format!(
-                "Post-Race Load Context\n  {recovery_note}"
+                "Performance Review\n  {}",
+                performance_lines.join("\n  ")
             )));
         }
     }
 
+    if mode == RaceAnalysisMode::Recovery {
+        if let Some(recovery_note) = &race_metrics.post_race_recovery_note {
+            content.push(ContentBlock::markdown(format!(
+                "Recovery Outlook\n  {recovery_note}"
+            )));
+        }
+    } else if let Some(recovery_note) = &race_metrics.post_race_recovery_note {
+        content.push(ContentBlock::markdown(format!(
+            "Post-Race Load Context\n  {recovery_note}"
+        )));
+    }
+
+    content
+}
+
+fn render_readiness(analysis: &RaceAnalysis) -> ContentBlock {
     let tier = if analysis.readiness.score >= 80 {
         "ready"
     } else if analysis.readiness.score >= 60 {
@@ -178,85 +217,108 @@ pub(super) fn render_race_report(report: &RaceReport<'_>) -> IntentOutput {
     } else {
         String::from("  CTL Drop: none (no detraining detected)")
     };
-    content.push(ContentBlock::markdown(format!(
+    ContentBlock::markdown(format!(
         "Race Readiness\n  Score: {}/100\n  Tier: {}\n{}",
         analysis.readiness.score, tier, ctl_drop_line
-    )));
+    ))
+}
 
-    if let Some(wellness) = &analysis.context.metrics.wellness {
-        let mut wellness_lines = Vec::new();
-        if let Some(hrv) = wellness.avg_hrv {
-            wellness_lines.push(format!("HRV: {hrv:.0} ms"));
-        }
-        if let Some(sleep) = wellness.avg_sleep_hours {
-            wellness_lines.push(format!("Sleep: {sleep:.1} hrs"));
-        }
-        if let Some(rhr) = wellness.avg_resting_hr {
-            wellness_lines.push(format!("Resting HR: {rhr:.0} bpm"));
-        }
-        if let Some(ratio) = wellness.hrv_ratio {
-            let status = if ratio >= 1.0 {
-                "recovered"
-            } else if ratio >= 0.9 {
-                "adequate"
-            } else {
-                "suppressed"
-            };
-            wellness_lines.push(format!("HRV ratio: {ratio:.2} ({status})"));
-        }
-        if let Some(trend) = &wellness.hrv_trend_state {
-            wellness_lines.push(format!("HRV trend: {trend}"));
-        }
-        if let Some(index) = wellness.recovery_index {
-            let status = if wellness.baseline_relative_recovery_index().is_none() {
-                "raw HRV/resting HR ratio; baseline unavailable"
-            } else if index >= 1.2 {
-                "supportive"
-            } else if index >= 0.9 {
-                "watch"
-            } else {
-                "low"
-            };
-            wellness_lines.push(format!("Recovery index: {index:.2} ({status})"));
-        }
-        if !wellness_lines.is_empty() {
-            content.push(ContentBlock::markdown(format!(
-                "Wellness Context\n  {}",
-                wellness_lines.join("\n  ")
-            )));
-        }
+fn render_wellness(analysis: &RaceAnalysis) -> Vec<ContentBlock> {
+    let Some(wellness) = &analysis.context.metrics.wellness else {
+        return Vec::new();
+    };
+
+    let mut wellness_lines = Vec::new();
+    if let Some(hrv) = wellness.avg_hrv {
+        wellness_lines.push(format!("HRV: {hrv:.0} ms"));
     }
-
-    if *mode == RaceAnalysisMode::Strategy {
-        content.push(ContentBlock::markdown(
-            "Strategy Review\n  Focus on pacing discipline, fueling timing, and how effort changed across segments.\n  Compare the first and final third of the race for execution drift.\n  Revisit terrain-specific decisions, aid-station timing, and surges that may have raised cost late in the race.".to_string(),
-        ));
+    if let Some(sleep) = wellness.avg_sleep_hours {
+        wellness_lines.push(format!("Sleep: {sleep:.1} hrs"));
     }
-
-    if *compare {
-        let race_day = parse_activity_date(&race.start_date_local);
-        let matching_plan = planned_events.iter().find(|event| {
-            race_day.is_some_and(|day| event.start_date_local.starts_with(&day.to_string()))
-                || event.name.to_lowercase().contains(&name.to_lowercase())
-        });
-        let comparison = if let Some(plan) = matching_plan {
-            format!(
-                "Comparison to Plan\n  Planned event: {}\n  Planned date: {}\n  Actual race: {}",
-                plan.name, plan.start_date_local, name
-            )
+    if let Some(rhr) = wellness.avg_resting_hr {
+        wellness_lines.push(format!("Resting HR: {rhr:.0} bpm"));
+    }
+    if let Some(ratio) = wellness.hrv_ratio {
+        let status = if ratio >= 1.0 {
+            "recovered"
+        } else if ratio >= 0.9 {
+            "adequate"
         } else {
-            "Comparison to Plan\n  No matching planned event found for this race.".to_string()
+            "suppressed"
         };
-        content.push(ContentBlock::markdown(comparison));
+        wellness_lines.push(format!("HRV ratio: {ratio:.2} ({status})"));
+    }
+    if let Some(trend) = &wellness.hrv_trend_state {
+        wellness_lines.push(format!("HRV trend: {trend}"));
+    }
+    if let Some(index) = wellness.recovery_index {
+        let status = if wellness.baseline_relative_recovery_index().is_none() {
+            "raw HRV/resting HR ratio; baseline unavailable"
+        } else if index >= 1.2 {
+            "supportive"
+        } else if index >= 0.9 {
+            "watch"
+        } else {
+            "low"
+        };
+        wellness_lines.push(format!("Recovery index: {index:.2} ({status})"));
+    }
+    if wellness_lines.is_empty() {
+        Vec::new()
+    } else {
+        vec![ContentBlock::markdown(format!(
+            "Wellness Context\n  {}",
+            wellness_lines.join("\n  ")
+        ))]
+    }
+}
+
+fn render_strategy(mode: RaceAnalysisMode) -> Vec<ContentBlock> {
+    if mode == RaceAnalysisMode::Strategy {
+        vec![ContentBlock::markdown(
+            "Strategy Review\n  Focus on pacing discipline, fueling timing, and how effort changed across segments.\n  Compare the first and final third of the race for execution drift.\n  Revisit terrain-specific decisions, aid-station timing, and surges that may have raised cost late in the race.".to_string(),
+        )]
+    } else {
+        Vec::new()
+    }
+}
+
+fn render_plan_comparison(
+    race: &ActivitySummary,
+    planned_events: &[Event],
+    compare: bool,
+) -> Vec<ContentBlock> {
+    if !compare {
+        return Vec::new();
     }
 
-    if let Some(block) = data_availability_block(
+    let name = race.name.as_deref().unwrap_or("Race");
+    let race_day = parse_activity_date(&race.start_date_local);
+    let matching_plan = planned_events.iter().find(|event| {
+        race_day.is_some_and(|day| event.start_date_local.starts_with(&day.to_string()))
+            || event.name.to_lowercase().contains(&name.to_lowercase())
+    });
+    let comparison = if let Some(plan) = matching_plan {
+        format!(
+            "Comparison to Plan\n  Planned event: {}\n  Planned date: {}\n  Actual race: {}",
+            plan.name, plan.start_date_local, name
+        )
+    } else {
+        "Comparison to Plan\n  No matching planned event found for this race.".to_string()
+    };
+    vec![ContentBlock::markdown(comparison)]
+}
+
+fn render_data_availability(analysis: &RaceAnalysis) -> Vec<ContentBlock> {
+    data_availability_block(
         &analysis.context.audit.degraded_mode_reasons,
         analysis.context.audit.all_available(),
-    ) {
-        content.push(block);
-    }
+    )
+    .into_iter()
+    .collect()
+}
 
+fn build_race_actions(analysis: &RaceAnalysis) -> (Vec<String>, Vec<String>) {
     let mut suggestions = analysis.context.guidance.suggestions.clone();
     if !suggestions
         .iter()
@@ -275,7 +337,5 @@ pub(super) fn render_race_report(report: &RaceReport<'_>) -> IntentOutput {
         }
     }
 
-    IntentOutput::new(content)
-        .with_suggestions(suggestions)
-        .with_next_actions(next_actions)
+    (suggestions, next_actions)
 }

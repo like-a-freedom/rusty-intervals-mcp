@@ -3,6 +3,7 @@ use serde_json::Value;
 use super::presentation::*;
 use crate::content::date::data_availability_block;
 use crate::engines::analysis::WorkoutInsights;
+use crate::engines::analysis_fetch::ACTIVITY_MESSAGES_UNAVAILABLE_WARNING;
 use crate::engines::analyze_training::shared::*;
 
 mod interval;
@@ -72,6 +73,15 @@ pub(crate) fn render_single(report: SingleReport) -> crate::intents::IntentOutpu
     let activity_message_rows = build_activity_message_rows(&fetched.activity_messages);
     if !activity_message_rows.is_empty() {
         content.extend(workout_comments_blocks(activity_message_rows));
+    }
+    if let Some(warning) = fetched
+        .fetch_warnings
+        .iter()
+        .find(|warning| warning.as_str() == ACTIVITY_MESSAGES_UNAVAILABLE_WARNING)
+    {
+        content.push(crate::intents::ContentBlock::markdown(format!(
+            "Workout Comments Warning\n{warning}"
+        )));
     }
 
     append_execution_sections(
