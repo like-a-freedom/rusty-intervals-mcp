@@ -19,6 +19,7 @@ docs/*
 .commandcode/
 .scratch/
 coverage/
+lcov.info
 .agents/prompts
 
 **/*.rs.bk
