@@ -3,26 +3,20 @@ use serde_json::Value;
 
 use super::shared::*;
 use crate::content::IntentError;
-use crate::content::date::{
-    filter_activities_by_range, filter_events_by_range, parse_date, validate_date_range,
-};
-use crate::domains::coach::{AnalysisKind, AnalysisWindow, CoachContext};
+use crate::content::date::{filter_activities_by_range, filter_events_by_range};
+#[cfg(test)]
+use crate::domains::coach::AnalysisWindow;
+use crate::domains::coach::{AnalysisKind, CoachContext};
 use crate::engines::analysis_audit::build_data_audit;
-use crate::engines::analysis_fetch::{
-    PeriodFetchRequest, build_daily_load_series, build_previous_window, fetch_period_data,
-};
-use crate::engines::coach_guidance::{build_alerts, build_guidance};
+use crate::engines::analysis_fetch::{PeriodFetchRequest, fetch_period_data};
 use crate::engines::coach_metrics::{
-    aggregate_period_etvs, build_trend_snapshot, compute_consistency_index,
-    compute_heat_metrics_7d, compute_load_management_metrics, compute_ndli_7d,
-    compute_wdr_7d_rollup, derive_espe_metrics, derive_trend_metrics, derive_volume_metrics,
-    enrich_anchors_from_activity, extract_sportinfo_anchors, parse_api_load_snapshot,
-    parse_polarisation_from_api,
+    aggregate_period_etvs, build_trend_snapshot, compute_load_management_metrics,
 };
-use crate::engines::endurance_evidence::{CyclingSessionInput, compute_endurance_evidence};
-use crate::engines::metric_streams::parse_metric_streams;
-use crate::engines::shared::parse_activity_date;
+#[cfg(test)]
 use intervals_icu_client::EventCategory;
+
+mod metrics;
+mod request;
 
 fn period_load_management(
     loads: &[f64],
@@ -148,44 +142,9 @@ pub async fn analyze_period(
     input: &Value,
     client: &dyn IntervalsClient,
 ) -> Result<AnalyzeReport, IntentError> {
-    let start = input
-            .get("period_start")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                IntentError::validation(
-                    "target_type=\"period\" requires period_start and period_end; do not use start_date/end_date".to_string(),
-                )
-            })?;
-    let end = input
-            .get("period_end")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                IntentError::validation(
-                    "target_type=\"period\" requires period_start and period_end; do not use start_date/end_date".to_string(),
-                )
-            })?;
-    let requested = requested_metrics(input);
-    let analysis_type = input
-        .get("analysis_type")
-        .and_then(Value::as_str)
-        .unwrap_or("detailed");
-    let include_hist = input
-        .get("include_histograms")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-
-    if include_hist {
-        return Err(IntentError::validation(
-            "include_histograms is only supported for target_type: single".to_string(),
-        ));
-    }
-
-    let start_date = parse_date(start, "period_start")?;
-    let end_date = parse_date(end, "period_end")?;
-    validate_date_range(&start_date, &end_date, None)?;
-
-    let window = AnalysisWindow::new(start_date, end_date);
-    let previous_window = build_previous_window(&window);
+    let request = request::parse_period_request(input)?;
+    let window = request.window.clone();
+    let previous_window = request.previous_window.clone();
     let wellness_for_end_date = client
         .get_wellness_for_date(&window.end_date.to_string())
         .await
@@ -197,11 +156,11 @@ pub async fn analyze_period(
             window: window.clone(),
             include_activity_details: true,
             include_comparison_window: true,
-            include_endurance_evidence: analysis_type != "summary",
+            include_endurance_evidence: request.analysis_type != "summary",
         },
     )
     .await
-    .map_err(|e| IntentError::api(e.to_string()))?;
+    .map_err(|error| IntentError::api(error.to_string()))?;
     let fitness_context = crate::engines::fitness_context::FitnessContext::load(client).await;
 
     let period =
@@ -217,195 +176,64 @@ pub async fn analyze_period(
         &window.end_date,
     );
 
-    // Apply description filter if provided (works for both single and period modes)
-    let desc_filter = input.get("description_contains").and_then(Value::as_str);
-    let period: Vec<_> = if let Some(desc) = desc_filter {
-        let desc_lower = desc.to_lowercase();
+    let description_filter = request.description_filter.as_deref();
+    let period: Vec<_> = if let Some(description) = description_filter {
+        let description = description.to_lowercase();
         period
             .into_iter()
-            .filter(|a| {
-                a.name
+            .filter(|activity| {
+                activity
+                    .name
                     .as_ref()
-                    .is_some_and(|n| n.to_lowercase().contains(&desc_lower))
+                    .is_some_and(|name| name.to_lowercase().contains(&description))
             })
             .collect()
     } else {
         period
     };
 
-    // Handle empty results gracefully (not an error)
     if period.is_empty() {
         return Ok(AnalyzeReport::PeriodEmpty {
-            start: start.to_owned(),
-            end: end.to_owned(),
+            start: request.start,
+            end: request.end,
             events: calendar_events.into_iter().cloned().collect(),
         });
     }
 
     let mut period_context = CoachContext::new(AnalysisKind::TrainingPeriod, window.clone());
     period_context.audit = build_data_audit(&fetched);
-
     let period_snapshot = build_trend_snapshot(&period, &fetched.activity_details);
     let previous_snapshot = build_trend_snapshot(&previous_period, &fetched.activity_details);
-
-    period_context.metrics.volume = Some(derive_volume_metrics(
-        period_context.meta.window_days,
-        period_snapshot.total_time_secs,
-        period_snapshot.total_distance_m,
-        period_snapshot.total_elevation_m,
-        period.len(),
-    ));
-    period_context.metrics.trend = Some(derive_trend_metrics(period_snapshot, previous_snapshot));
-    period_context.metrics.fitness = fitness_context.metrics().cloned();
-
-    let load_window = AnalysisWindow::new(
-        window.end_date - chrono::Duration::days(27),
-        window.end_date,
-    );
-    let earliest_activity_date = fetched
-        .activities
-        .iter()
-        .filter_map(|activity| parse_activity_date(&activity.start_date_local))
-        .min();
-    let load_history_sufficient =
-        earliest_activity_date.is_some_and(|date| date <= load_window.start_date);
-
-    let api_load_snapshot = wellness_for_end_date
-        .as_ref()
-        .and_then(|payload| parse_api_load_snapshot(Some(payload)))
-        .or_else(|| {
-            period
-                .iter()
-                .filter_map(|activity| {
-                    parse_activity_date(&activity.start_date_local).map(|date| (date, activity))
-                })
-                .max_by_key(|(date, _)| *date)
-                .and_then(|(_, activity)| fetched.activity_details.get(&activity.id))
-                .and_then(|detail| parse_api_load_snapshot(Some(detail)))
-        });
-
-    if load_history_sufficient {
-        let load_activities = fetched
-            .activities
-            .iter()
-            .filter(|activity| {
-                parse_activity_date(&activity.start_date_local).is_some_and(|date| {
-                    date >= load_window.start_date && date <= load_window.end_date
-                })
-            })
-            .collect::<Vec<_>>();
-        let daily_loads =
-            build_daily_load_series(&load_activities, &fetched.activity_details, &load_window);
-        let load_values = daily_loads.values().collect::<Vec<_>>();
-        period_context.metrics.load_management =
-            period_load_management(&load_values, period_context.metrics.wellness.as_ref());
-    }
-
-    if let Some(api_acwr) = api_load_snapshot {
-        period_context
-            .metrics
-            .load_management
-            .get_or_insert_default()
-            .acwr = Some(api_acwr);
-    }
-
-    let period_ids: Vec<String> = period.iter().map(|a| a.id.clone()).collect();
-    let ndli = compute_ndli_7d(&fetched.activity_details, &period_ids);
-    period_context.metrics.ndli = Some(ndli);
-
-    period_context.metrics.heat = Some(compute_heat_metrics_7d(
-        &fetched.activity_details,
-        &period_ids,
-    ));
-
-    // Polarisation / TID from the most recent activity's zone distribution
-    if let Some(last_id) = period_ids.last()
-        && let Some(last_detail) = fetched.activity_details.get(last_id)
-    {
-        period_context.metrics.polarisation =
-            parse_polarisation_from_api(Some(last_detail), last_detail.get("icu_zone_times"));
-    }
-
-    let mut espe_anchors = extract_sportinfo_anchors(fetched.wellness.as_ref());
-    if let Some(last_activity_id) = period_ids.last()
-        && let Some(last_detail) = fetched.activity_details.get(last_activity_id)
-    {
-        enrich_anchors_from_activity(&mut espe_anchors, Some(last_detail));
-    }
-    let w_prime = espe_anchors.w_prime;
-    let espe_derived = derive_espe_metrics(&espe_anchors, None, None, None, None);
-    period_context.metrics.espe_anchors = Some(espe_anchors);
-    period_context.metrics.espe_derived = Some(espe_derived);
-
-    // ── Endurance evidence (power-based, cycling-only v1) ──────────
-    //
-    // Built from the bounded profile streams fetched during the
-    // period data retrieval. Streams that weren't fetched (or
-    // couldn't be parsed) simply don't appear in `profile_sessions`,
-    // which the engine degrades to the appropriate `MissingEftp` /
-    // `InsufficientCandidateSessions` status.
-    let eftp = period_context
-        .metrics
-        .espe_anchors
-        .as_ref()
-        .and_then(|a| a.eftp);
-    let profile_sessions: Vec<CyclingSessionInput> = fetched
-        .endurance_profile_activities
-        .iter()
-        .filter_map(|activity| {
-            let stream = fetched.endurance_profile_streams.get(&activity.id)?;
-            let streams = parse_metric_streams(stream)?;
-            Some(CyclingSessionInput {
-                activity_id: activity.id.clone(),
-                date: crate::engines::shared::parse_activity_date(&activity.start_date_local)?,
-                streams,
-            })
-        })
-        .collect();
-    period_context.metrics.endurance_evidence = Some(compute_endurance_evidence(
-        &profile_sessions,
-        window.end_date,
-        eftp,
-    ));
-
-    // W5 — WDR 7-day rollup across period activities
-    period_context.metrics.wdrm = Some(compute_wdr_7d_rollup(
-        &fetched.activity_details,
-        &period_ids,
-        w_prime,
-    ));
-
-    // ETVS — aggregate Effective Training Volume Score across period
-    period_context.metrics.etvs = aggregate_period_etvs(&period, &fetched.activity_details);
-
-    // Consistency: planned vs completed workouts
-    let planned_count = calendar_events
-        .iter()
-        .filter(|event| matches!(event.category, EventCategory::Workout))
-        .count();
-    period_context.metrics.consistency = Some(compute_consistency_index(
-        period_snapshot.activity_count,
-        planned_count,
-    ));
-
-    period_context.alerts = build_alerts(&period_context.metrics);
-    period_context.guidance = build_guidance(&period_context.metrics, &period_context.alerts);
+    let period_ids: Vec<String> = period.iter().map(|activity| activity.id.clone()).collect();
+    let metric_context = metrics::PeriodMetricContext {
+        fetched: &fetched,
+        period: &period,
+        period_ids: &period_ids,
+        calendar_events: &calendar_events,
+        window: &window,
+        wellness_for_end_date: wellness_for_end_date.as_ref(),
+        fitness_context: &fitness_context,
+        period_snapshot,
+        previous_snapshot,
+    };
+    metric_context.populate_load_metrics(&mut period_context);
+    metric_context.populate_power_metrics(&mut period_context);
+    metric_context.populate_consistency_and_guidance(&mut period_context);
 
     let weekly_hrs = period_context
         .metrics
         .volume
         .as_ref()
         .map_or_default(|volume| volume.weekly_avg_hours);
-
     let period = period.into_iter().cloned().collect();
     let previous_period = previous_period.into_iter().cloned().collect();
     let events = calendar_events.into_iter().cloned().collect();
     Ok(AnalyzeReport::Period(PeriodReport {
-        start: start.to_owned(),
-        end: end.to_owned(),
-        analysis_type: analysis_type.to_owned(),
-        filter: desc_filter.map(str::to_owned),
-        requested,
+        start: request.start,
+        end: request.end,
+        analysis_type: request.analysis_type,
+        filter: request.description_filter,
+        requested: request.requested,
         fetched,
         period,
         previous_period,
