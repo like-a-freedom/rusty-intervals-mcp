@@ -9,103 +9,19 @@ use serde_json::{Value, json};
 /// Manages athlete profile, zones, and thresholds.
 use std::sync::Arc;
 
+mod sections;
+
+use sections::{
+    ThresholdUpdateView, get_number, primary_sport_setting, render_metrics, render_overview,
+    render_threshold_update, render_thresholds, render_zones, sport_settings_entries,
+};
+#[cfg(test)]
+use sections::{format_hr_zone_ranges, format_threshold_pace, sport_display_name};
+
 pub struct ManageProfileHandler;
 impl ManageProfileHandler {
     pub fn new() -> Self {
         Self
-    }
-}
-
-fn sport_settings_entries(sport_settings: &Value) -> Vec<&serde_json::Map<String, Value>> {
-    if let Some(entries) = sport_settings.as_array() {
-        return entries.iter().filter_map(Value::as_object).collect();
-    }
-
-    let Some(object) = sport_settings.as_object() else {
-        return Vec::new();
-    };
-
-    if let Some(entries) = object.get("sports").and_then(Value::as_array) {
-        entries.iter().filter_map(Value::as_object).collect()
-    } else {
-        vec![object]
-    }
-}
-
-fn sport_display_name(setting: &serde_json::Map<String, Value>) -> String {
-    setting
-        .get("name")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            setting
-                .get("types")
-                .and_then(Value::as_array)
-                .and_then(|types| types.iter().find_map(Value::as_str))
-        })
-        .unwrap_or("Unknown")
-        .to_string()
-}
-
-fn primary_sport_setting<'a>(
-    settings: &'a [&serde_json::Map<String, Value>],
-) -> Option<&'a serde_json::Map<String, Value>> {
-    settings
-        .iter()
-        .copied()
-        .find(|setting| {
-            setting
-                .get("types")
-                .and_then(Value::as_array)
-                .is_some_and(|types| {
-                    types.iter().any(|value| {
-                        matches!(value.as_str(), Some("Run" | "TrailRun" | "VirtualRun"))
-                    })
-                })
-        })
-        .or_else(|| settings.first().copied())
-}
-
-fn get_number(setting: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<f64> {
-    keys.iter().find_map(|key| {
-        setting
-            .get(*key)
-            .and_then(|value| value.as_f64().or_else(|| value.as_i64().map(|n| n as f64)))
-    })
-}
-
-fn format_hr_zone_ranges(zones: &[Value]) -> Vec<String> {
-    let bounds = zones
-        .iter()
-        .filter_map(|value| {
-            value
-                .as_i64()
-                .or_else(|| value.as_f64().map(|n| n.round() as i64))
-        })
-        .collect::<Vec<_>>();
-
-    bounds
-        .iter()
-        .enumerate()
-        .map(|(index, upper)| {
-            if index == 0 {
-                format!("≤ {} bpm", upper)
-            } else {
-                let lower = bounds[index - 1] + 1;
-                format!("{}-{} bpm", lower, upper)
-            }
-        })
-        .collect()
-}
-
-fn format_threshold_pace(value: f64, units: Option<&str>) -> String {
-    match units {
-        Some("MINS_KM") => {
-            let total_seconds = (value * 60.0).round() as i64;
-            format!("{}:{:02} /km", total_seconds / 60, total_seconds % 60)
-        }
-        Some("SECS_100M") => format!("{:.1} sec/100m", value * 60.0),
-        Some(unit) => format!("{:.2} {}", value, unit),
-        None => format!("{:.2}", value),
     }
 }
 
@@ -177,35 +93,37 @@ impl ManageProfileHandler {
         input: &Value,
         client: &dyn IntervalsClient,
     ) -> Result<IntentOutput, IntentError> {
-        let sections = input
+        let requested_sections = input
             .get("sections")
             .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
+            .map(|sections| {
+                sections
+                    .iter()
+                    .filter_map(|section| section.as_str().map(String::from))
                     .collect::<Vec<_>>()
             })
             .unwrap_or_else(|| vec!["overview".into(), "zones".into(), "thresholds".into()]);
+        let includes = |section: &str| {
+            requested_sections
+                .iter()
+                .any(|requested| requested == section)
+        };
 
         let profile = client
             .get_athlete_profile()
             .await
-            .map_err(|e| IntentError::api(format!("Failed to fetch profile: {}", e)))?;
-
-        let sport_settings = client
-            .get_sport_settings()
-            .await
-            .map_err(|e| IntentError::api(format!("Failed to fetch sport settings: {}", e)))?;
+            .map_err(|error| IntentError::api(format!("Failed to fetch profile: {error}")))?;
+        let sport_settings = client.get_sport_settings().await.map_err(|error| {
+            IntentError::api(format!("Failed to fetch sport settings: {error}"))
+        })?;
         let sport_settings_value =
             serde_json::to_value(&sport_settings).unwrap_or_else(|_| json!([]));
-        let fitness_context = if sections.contains(&"metrics".to_string()) {
+        let fitness_context = if includes("metrics") {
             FitnessContext::load(client).await
         } else {
             FitnessContext::empty()
         };
-        let wellness_for_today = if sections.contains(&"overview".to_string())
-            || sections.contains(&"metrics".to_string())
-        {
+        let wellness_for_today = if includes("overview") || includes("metrics") {
             client
                 .get_wellness_for_date(&Utc::now().date_naive().to_string())
                 .await
@@ -215,150 +133,32 @@ impl ManageProfileHandler {
         };
         let sport_entries = sport_settings_entries(&sport_settings_value);
 
-        let mut content = Vec::new();
-        content.push(ContentBlock::markdown(format!(
+        let mut content = vec![ContentBlock::markdown(format!(
             "# Athlete Profile\nName: {}\nID: {}",
             profile.name.as_deref().unwrap_or("Unknown"),
             profile.id
-        )));
-
-        if sections.contains(&"overview".to_string()) {
-            let settings_obj = sport_settings_value.as_object();
-            let wellness_obj = wellness_for_today.as_ref().and_then(Value::as_object);
-            let age = settings_obj
-                .and_then(|o| o.get("age"))
-                .and_then(|v| v.as_i64())
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "Not set".to_string());
-            let weight = settings_obj
-                .and_then(|o| o.get("weight"))
-                .and_then(|v| v.as_f64())
-                .or_else(|| {
-                    wellness_obj
-                        .and_then(|o| o.get("weight"))
-                        .and_then(Value::as_f64)
-                })
-                .map(|v| format!("{:.1} kg", v))
-                .unwrap_or_else(|| "Not set".to_string());
-
-            content.push(ContentBlock::markdown(format!(
-                "Overview\n| Parameter | Value |\n|-----------|-------|\n| Age | {} |\n| Weight | {} |",
-                age, weight
-            )));
+        ))];
+        if includes("overview") {
+            content.push(render_overview(
+                &sport_settings_value,
+                wellness_for_today.as_ref(),
+            ));
         }
-
-        if sections.contains(&"zones".to_string()) {
-            for sport in sport_entries.iter().take(3) {
-                if let Some(zones) = sport.get("hr_zones").and_then(|z| z.as_array()) {
-                    let sport_name = sport_display_name(sport);
-                    let rendered_ranges = format_hr_zone_ranges(zones);
-
-                    content.push(ContentBlock::markdown(format!("Zones ({})", sport_name)));
-
-                    let mut hr_rows = vec![vec!["Zone".to_string(), "HR Range".to_string()]];
-                    for (index, range) in rendered_ranges.iter().enumerate() {
-                        hr_rows.push(vec![format!("Z{}", index + 1), range.clone()]);
-                    }
-                    content.push(ContentBlock::table(
-                        hr_rows[0].clone(),
-                        hr_rows[1..].to_vec(),
-                    ));
-                }
-            }
+        if includes("zones") {
+            content.extend(render_zones(&sport_entries));
         }
-
-        if sections.contains(&"thresholds".to_string()) {
-            let mut threshold_rows = vec![vec!["Parameter".to_string(), "Value".to_string()]];
-
-            if let Some(primary) = primary_sport_setting(&sport_entries) {
-                let sport_name = sport_display_name(primary);
-
-                content.push(ContentBlock::markdown(format!(
-                    "Thresholds ({})",
-                    sport_name
-                )));
-
-                if let Some(lthr) = get_number(primary, &["lthr", "threshold_lt_hr"]) {
-                    threshold_rows.push(vec!["LTHR".to_string(), format!("{:.0} bpm", lthr)]);
-                }
-                if let Some(max_hr) = get_number(primary, &["max_hr"]) {
-                    threshold_rows.push(vec!["Max HR".to_string(), format!("{:.0} bpm", max_hr)]);
-                }
-                if let Some(ftp) = get_number(primary, &["ftp"]) {
-                    threshold_rows.push(vec!["FTP".to_string(), format!("{:.0} W", ftp)]);
-                }
-                if let Some(threshold_pace) = get_number(primary, &["threshold_pace"]) {
-                    threshold_rows.push(vec![
-                        "Threshold Pace".to_string(),
-                        format_threshold_pace(
-                            threshold_pace,
-                            primary.get("pace_units").and_then(Value::as_str),
-                        ),
-                    ]);
-                }
-                if let Some(load_order) = primary.get("load_order").and_then(Value::as_str) {
-                    threshold_rows.push(vec!["Load Order".to_string(), load_order.to_string()]);
-                }
-            }
-
-            if threshold_rows.len() > 1 {
-                content.push(ContentBlock::table(
-                    threshold_rows[0].clone(),
-                    threshold_rows[1..].to_vec(),
-                ));
-            } else {
-                content.push(ContentBlock::markdown(
-                    "No threshold data available. Update thresholds in Intervals.icu.",
-                ));
-            }
+        if includes("thresholds") {
+            content.extend(render_thresholds(&sport_entries));
         }
-
-        if sections.contains(&"metrics".to_string()) {
-            content.push(ContentBlock::markdown("Metrics".to_string()));
-
-            if let Some(fitness) = fitness_context.metrics().cloned().or_else(|| {
-                crate::engines::coach_metrics::parse_fitness_metrics(wellness_for_today.as_ref())
-            }) {
-                let mut metric_rows = vec![vec!["Metric".to_string(), "Value".to_string()]];
-                if let Some(ctl) = fitness.ctl {
-                    metric_rows.push(vec!["CTL (Fitness)".to_string(), format!("{:.1}", ctl)]);
-                }
-                if let Some(atl) = fitness.atl {
-                    metric_rows.push(vec!["ATL (Fatigue)".to_string(), format!("{:.1}", atl)]);
-                }
-                if let Some(tsb) = fitness.tsb {
-                    metric_rows.push(vec!["TSB (Form)".to_string(), format!("{:+.1}", tsb)]);
-                }
-                if let Some(load_state) = fitness.load_state {
-                    metric_rows.push(vec!["Load State".to_string(), load_state]);
-                }
-                if let Some(ramp_rate) = fitness.ramp_rate {
-                    metric_rows.push(vec![
-                        "Ramp Rate (CTL/wk)".to_string(),
-                        format!("{:+.2}", ramp_rate),
-                    ]);
-                }
-
-                if metric_rows.len() > 1 {
-                    content.push(ContentBlock::table(
-                        metric_rows[0].clone(),
-                        metric_rows[1..].to_vec(),
-                    ));
-                } else {
-                    content.push(ContentBlock::markdown(
-                        "No fitness metrics available for this athlete yet.".to_string(),
-                    ));
-                }
-            } else {
-                content.push(ContentBlock::markdown(
-                    "No fitness metrics available for this athlete yet.".to_string(),
-                ));
-            }
+        if includes("metrics") {
+            content.extend(render_metrics(
+                fitness_context.metrics().cloned(),
+                wellness_for_today.as_ref(),
+            ));
         }
 
         let suggestions =
             vec!["View sport settings in Intervals.icu for detailed zone configuration.".into()];
-
         let next_actions = vec![
             "To update thresholds: manage_profile action: update_thresholds".into(),
             "To plan based on current zones: plan_training".into(),
@@ -391,10 +191,9 @@ impl ManageProfileHandler {
             .and_then(Value::as_bool)
             .unwrap_or(true);
 
-        let sport_settings = client
-            .get_sport_settings()
-            .await
-            .map_err(|e| IntentError::api(format!("Failed to fetch sport settings: {}", e)))?;
+        let sport_settings = client.get_sport_settings().await.map_err(|error| {
+            IntentError::api(format!("Failed to fetch sport settings: {error}"))
+        })?;
         let sport_settings_value =
             serde_json::to_value(&sport_settings).unwrap_or_else(|_| json!([]));
         let sport_entries = sport_settings_entries(&sport_settings_value);
@@ -413,7 +212,6 @@ impl ManageProfileHandler {
         let old_lt = get_number(primary, &["threshold_lt_hr", "lthr"])
             .map(|value| value.round() as i64)
             .unwrap_or(170);
-
         let update_fields = json!({
             "threshold_aet_hr": new_aet_hr,
             "threshold_lt_hr": new_lt_hr,
@@ -424,63 +222,30 @@ impl ManageProfileHandler {
         client
             .update_sport_settings(sport_type, true, &update_fields)
             .await
-            .map_err(|e| IntentError::api(format!("Failed to update sport settings: {}", e)))?;
-
+            .map_err(|error| {
+                IntentError::api(format!("Failed to update sport settings: {error}"))
+            })?;
         if apply {
             client
                 .apply_sport_settings(sport_type)
                 .await
-                .map_err(|e| IntentError::api(format!("Failed to apply sport settings: {}", e)))?;
+                .map_err(|error| {
+                    IntentError::api(format!("Failed to apply sport settings: {error}"))
+                })?;
         }
 
         let gap_change = ((new_lt_hr - new_aet_hr) as f64 * 100.0 / new_aet_hr as f64)
             - ((old_lt - old_aet) as f64 * 100.0 / old_aet as f64);
-
-        let mut content = Vec::new();
-        content.push(ContentBlock::markdown(format!(
-            "# Threshold Update\nSource: {}\nApply to history: {}",
+        let content = render_threshold_update(&ThresholdUpdateView {
             source,
-            if apply { "Yes" } else { "No" }
-        )));
-
-        let mut rows = vec![vec![
-            "Parameter".into(),
-            "Old".into(),
-            "New".into(),
-            "Δ".into(),
-        ]];
-        rows.push(vec![
-            "AeT HR".into(),
-            format!("{} bpm", old_aet),
-            format!("{} bpm", new_aet_hr),
-            format!("+{} bpm", new_aet_hr - old_aet),
-        ]);
-        rows.push(vec![
-            "LT HR".into(),
-            format!("{} bpm", old_lt),
-            format!("{} bpm", new_lt_hr),
-            format!("+{} bpm", new_lt_hr - old_lt),
-        ]);
-        rows.push(vec![
-            "AeT-LT Gap".into(),
-            format!("{:.1}%", (old_lt - old_aet) as f64 * 100.0 / old_aet as f64),
-            format!(
-                "{:.1}%",
-                (new_lt_hr - new_aet_hr) as f64 * 100.0 / new_aet_hr as f64
-            ),
-            format!("{:+.1}%", gap_change),
-        ]);
-        content.push(ContentBlock::table(rows[0].clone(), rows[1..].to_vec()));
-        content.push(ContentBlock::markdown(format!(
-            "Updated sport settings for {} via Intervals.icu API.{}",
+            apply,
             sport_type,
-            if apply {
-                " Historical activities were queued for recalculation."
-            } else {
-                " Historical activity recalculation was skipped."
-            }
-        )));
-
+            old_aet,
+            old_lt,
+            new_aet_hr,
+            new_lt_hr,
+            gap_change,
+        });
         let suggestions = vec![
             format!(
                 "AeT-LT Gap changed to {:.1}% ({:+.1}%)",
@@ -489,7 +254,6 @@ impl ManageProfileHandler {
             ),
             "Recommended to verify zones after threshold update.".into(),
         ];
-
         let next_actions = vec![
             "To verify recalculation: assess_recovery in 5-10 minutes".into(),
             "To plan based on new zones: plan_training".into(),
