@@ -1,0 +1,5 @@
+[[keep-entry]]
+rule = "cargo-lints-table"
+path = "crates/intervals_icu_client/Cargo.toml"
+fingerprint = "dc77b7d08eeede7b"
+reason = "No unconditional crate-root lint attributes exist in this package; detector finding is a false positive."

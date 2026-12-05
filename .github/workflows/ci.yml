@@ -38,7 +38,9 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        env:
+          CARGO_BUILD_WARNINGS: deny
+        run: cargo clippy --all-targets --all-features
 
       - name: Run tests
         if: github.event_name == 'pull_request'

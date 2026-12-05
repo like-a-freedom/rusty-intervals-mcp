@@ -302,7 +302,7 @@ fn bind_listener(
 async fn serve_with_shutdown(
     listener: tokio::net::TcpListener,
     app: axum::Router,
-    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), std::io::Error> {
     axum::serve(
         listener,
