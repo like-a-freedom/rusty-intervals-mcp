@@ -12,28 +12,13 @@ use crate::content::date::{parse_date, validate_date_range};
 use crate::domains::events::{validate_and_prepare_event, validation_error_to_string};
 use crate::domains::workout_validator::{format_duration_short, validate_workout_description};
 use crate::intents::{ContentBlock, IntentError, IntentOutput, OutputMetadata};
-use intervals_icu_client::{Event, IntervalsClient};
+use intervals_icu_client::IntervalsClient;
 use serde_json::Value;
 use std::collections::HashSet;
 
 use super::TargetScope;
 
-fn matched_event_ids(events: &[Event]) -> Result<Vec<&str>, IntentError> {
-    events
-        .iter()
-        .map(|event| {
-            event
-                .id
-                .as_deref()
-                .filter(|id| !id.is_empty() && *id == id.trim() && !matches!(*id, "." | ".."))
-                .ok_or_else(|| {
-                    IntentError::api(
-                        "Matched event has a missing or invalid ID; no changes were made.",
-                    )
-                })
-        })
-        .collect()
-}
+mod modify;
 
 impl super::ModifyTrainingHandler {
     pub(super) fn resolve_target_scope(input: &Value) -> Result<TargetScope, IntentError> {
@@ -67,201 +52,7 @@ impl super::ModifyTrainingHandler {
         client: &dyn IntervalsClient,
         dry_run: bool,
     ) -> Result<IntentOutput, IntentError> {
-        let new_date = input.get("new_date").and_then(Value::as_str);
-        let desc_filter = input
-            .get("target_description_contains")
-            .and_then(Value::as_str);
-        let target_scope = super::ModifyTrainingHandler::resolve_target_scope(input)?;
-
-        let update_fields = super::ModifyTrainingHandler::build_update_fields(input)?;
-
-        let (mut matching, target_label) = self.find_matching_events(client, &target_scope).await?;
-        let events_before_filter = matching.len();
-
-        // Apply description filter if provided
-        if let Some(desc) = desc_filter {
-            matching.retain(|e| super::ModifyTrainingHandler::event_matches_description(e, desc));
-            tracing::debug!(
-                "After description filter '{}': {} events remain",
-                desc,
-                matching.len()
-            );
-        }
-
-        // Handle empty results gracefully (not an error)
-        if matching.is_empty() {
-            let mut content = Vec::new();
-            content.push(ContentBlock::markdown(
-                "# Modify Training\n\nStatus: No events found".to_string(),
-            ));
-
-            let mut summary = Vec::new();
-            let mut suggestions = Vec::new();
-            let mut next_actions = Vec::new();
-
-            if let Some(d) = desc_filter
-                && events_before_filter > 0
-            {
-                summary.push("  No events matched the provided description filter".into());
-                summary.push(format!(
-                    "  The date has scheduled training, but none matched '{}'",
-                    d
-                ));
-                summary.push(format!("  Search filter: '{}'", d));
-
-                suggestions.push(
-                    "Try a broader description filter or omit it to see all events on that date"
-                        .into(),
-                );
-                suggestions.push("Use analyze_training with target_type: period to inspect the scheduled workouts before modifying them".into());
-
-                next_actions
-                    .push("To inspect the date: analyze_training with target_type: period".into());
-                next_actions.push("To retry without the filter: modify_training with the same target_date and no target_description_contains".into());
-                next_actions.push(
-                    "To create an additional workout instead: modify_training with action: create"
-                        .into(),
-                );
-            } else {
-                summary.push(format!(
-                    "  No training events scheduled for {}",
-                    target_label
-                ));
-                summary.push("  This date appears to be free".into());
-                if let Some(d) = desc_filter {
-                    summary.push(format!("  Search filter: '{}'", d));
-                }
-
-                suggestions.push("Check a different date for existing workouts".into());
-                suggestions.push("Use action: create to add a new workout instead".into());
-                suggestions.push("View your calendar to find scheduled workouts".into());
-
-                next_actions.push(
-                    "To modify a different date: modify_training with different target_date".into(),
-                );
-                next_actions.push(
-                    "To view scheduled workouts: analyze_training with target_type: period".into(),
-                );
-                next_actions
-                    .push("To create a new workout: modify_training with action: create".into());
-            }
-
-            content.push(ContentBlock::markdown(summary.join("\n")));
-
-            return Ok(IntentOutput::new(content)
-                .with_suggestions(suggestions)
-                .with_next_actions(next_actions));
-        }
-
-        let mut content = Vec::new();
-        let mode = if dry_run {
-            "Preview (dry_run)"
-        } else {
-            "Changes Applied"
-        };
-        content.push(ContentBlock::markdown(format!(
-            "# Modify Training - {}\n\nAction: modify\nTarget: {}\nAffected: {} event(s)",
-            mode,
-            target_label,
-            matching.len()
-        )));
-
-        let mut rows = Vec::new();
-        for event in &matching {
-            let event_title = event.name.clone();
-            if let Some(new_d) = new_date {
-                rows.push(vec!["Date".into(), event_title.clone(), new_d.to_string()]);
-            }
-            if let Some(new_name) = input.get("new_name").and_then(Value::as_str) {
-                rows.push(vec![
-                    "Name".into(),
-                    event_title.clone(),
-                    new_name.to_string(),
-                ]);
-            }
-            if let Some(new_description) = input.get("new_description").and_then(Value::as_str) {
-                rows.push(vec![
-                    "Description".into(),
-                    event_title.clone(),
-                    new_description.to_string(),
-                ]);
-            }
-            if let Some(new_duration) = input.get("new_duration").and_then(Value::as_str) {
-                rows.push(vec![
-                    "Duration".into(),
-                    event_title.clone(),
-                    new_duration.to_string(),
-                ]);
-            }
-        }
-
-        if !rows.is_empty() {
-            content.push(ContentBlock::table(
-                vec!["Field".into(), "Event".into(), "New".into()],
-                rows,
-            ));
-        }
-
-        // Workout Builder validation: run syntax checks on new_description
-        if let Some(desc) = input.get("new_description").and_then(Value::as_str) {
-            let expected_secs = input
-                .get("new_duration")
-                .and_then(Value::as_str)
-                .and_then(|d| super::ModifyTrainingHandler::parse_duration_to_seconds(d).ok())
-                .map(|s| s as u32);
-            let validation = validate_workout_description(desc, expected_secs);
-
-            if !validation.warnings.is_empty() {
-                let mut warn_lines = vec!["⚠️ **Workout Builder Warnings:**".to_string()];
-                for w in &validation.warnings {
-                    warn_lines.push(format!("- **{}:** {}", w.category, w.message));
-                }
-                if validation.total_step_seconds > 0 {
-                    warn_lines.push(format!(
-                        "\nSteps: {}, total duration: {}",
-                        validation.step_count,
-                        format_duration_short(validation.total_step_seconds)
-                    ));
-                }
-                content.push(ContentBlock::markdown(warn_lines.join("\n")));
-            }
-        }
-
-        if !dry_run {
-            let event_ids = matched_event_ids(&matching)?;
-            for (index, event_id) in event_ids.into_iter().enumerate() {
-                client
-                    .update_event(event_id, &update_fields)
-                    .await
-                    .map_err(|_| {
-                        IntentError::mutation_outcome_unknown(
-                            index,
-                            matching.len(),
-                            matching.len() - index - 1,
-                        )
-                    })?;
-            }
-        }
-
-        let mut suggestions = vec!["Changes ready to apply.".into()];
-        let mut next_actions = vec![
-            "To apply changes: call again without dry_run".into(),
-            "To view calendar: analyze_training with target_type: period".into(),
-        ];
-
-        if !dry_run {
-            suggestions = vec!["Training modified successfully.".into()];
-            next_actions =
-                vec!["To view updated calendar: analyze_training with target_type: period".into()];
-        }
-
-        Ok(IntentOutput::new(content)
-            .with_suggestions(suggestions)
-            .with_next_actions(next_actions)
-            .with_metadata(OutputMetadata {
-                events_modified: Some(matching.len() as u32),
-                ..Default::default()
-            }))
+        modify::modify_training(self, input, client, dry_run).await
     }
 
     pub(super) fn prepare_create_event(
@@ -430,7 +221,7 @@ impl super::ModifyTrainingHandler {
         let count = matching.len();
 
         if !dry_run {
-            let ids = matched_event_ids(&matching)?;
+            let ids = modify::matched_event_ids(&matching)?;
             match ids.as_slice() {
                 [] => (),
                 [id] => client
