@@ -1,0 +1,167 @@
+use std::collections::HashSet;
+
+use chrono::Datelike;
+
+use super::TrainingFocus;
+use super::report::Phase;
+use crate::domains::events::validate_and_prepare_event;
+use crate::engines::shared::parse_activity_date;
+use crate::intents::{ContentBlock, IntentError};
+use intervals_icu_client::{Event, IntervalsClient};
+
+/// Result of creating the generated workout events.
+#[must_use]
+pub(super) struct CreatedWorkouts {
+    pub(super) count: u32,
+    pub(super) content: Vec<ContentBlock>,
+}
+
+/// Generate the recurring workout events for one training focus.
+#[must_use]
+pub(super) fn generate_events(
+    _phases: &[Phase],
+    start_date: chrono::NaiveDate,
+    focus: TrainingFocus,
+    weeks: u32,
+) -> Vec<Event> {
+    let mut events = Vec::new();
+    let workout_names: Vec<(&str, &str)> = match focus {
+        TrainingFocus::AerobicBase => vec![
+            ("Easy Run Z1-Z2", "Easy aerobic run, conversational pace"),
+            ("Endurance Run Z2", "Steady aerobic effort"),
+            ("Recovery Run Z1", "Very easy, active recovery"),
+            ("Long Run Z2", "Progressive long aerobic run"),
+        ],
+        TrainingFocus::Intensity => vec![
+            ("Threshold Session", "Zone 3-4 intervals"),
+            ("VO2max Intervals", "Short, hard intervals Z4-Z5"),
+            ("Easy Aerobic", "Recovery between sessions"),
+            (
+                "Long Aerobic + Strides",
+                "Aerobic with neuromuscular finish",
+            ),
+        ],
+        TrainingFocus::Specific => vec![
+            ("Race-Pace Intervals", "Sustained race-specific effort"),
+            ("Specific Workout", "Terrain and fueling rehearsal"),
+            ("Easy Maintenance", "Aerobic maintenance, low load"),
+            ("Long Race-Specific", "Full dress rehearsal"),
+        ],
+        TrainingFocus::Taper => vec![
+            ("Sharpening", "Short pickups, maintain sharpness"),
+            ("Race-Pace Activation", "Brief race-pace effort"),
+            ("Easy Aerobic", "Very easy, preserve freshness"),
+            ("Pre-Race Opener", "Short leg opener"),
+        ],
+        TrainingFocus::Recovery => vec![
+            ("Easy Aerobic", "Gentle aerobic, no intensity"),
+            ("Mobility + Strength", "Maintenance strength work"),
+            ("Easy Run + Strides", "Light jog with optional strides"),
+            ("Cross-Training", "Low-impact activity"),
+        ],
+    };
+
+    let days_of_week = [
+        chrono::Weekday::Tue,
+        chrono::Weekday::Thu,
+        chrono::Weekday::Sat,
+        chrono::Weekday::Sun,
+    ];
+
+    for week in 0..weeks {
+        // Skip recovery weeks only for long-term periodization focuses.
+        let skip_recovery = matches!(
+            focus,
+            TrainingFocus::AerobicBase | TrainingFocus::Intensity | TrainingFocus::Specific
+        );
+        if skip_recovery && week > 0 && (week + 1) % 4 == 0 {
+            continue;
+        }
+
+        let week_start = start_date + chrono::Duration::weeks(week as i64);
+        for (index, day_offset) in days_of_week.iter().enumerate() {
+            let mut current = week_start;
+            while current.weekday() != *day_offset {
+                current += chrono::Duration::days(1);
+            }
+            let (name, description) = &workout_names[index % workout_names.len()];
+            events.push(Event {
+                id: None,
+                start_date_local: current.format("%Y-%m-%d").to_string(),
+                name: name.to_string(),
+                category: intervals_icu_client::EventCategory::Workout,
+                description: Some(description.to_string()),
+                r#type: None,
+            });
+        }
+    }
+
+    events
+}
+
+/// Generate, validate, and create the workout events for one plan.
+pub(super) async fn create_planned_workouts(
+    client: &dyn IntervalsClient,
+    phases: &[Phase],
+    start_date: chrono::NaiveDate,
+    end_date: chrono::NaiveDate,
+    focus: TrainingFocus,
+    weeks: u32,
+) -> Result<CreatedWorkouts, IntentError> {
+    let events_to_create: Vec<Event> = generate_events(phases, start_date, focus, weeks)
+        .into_iter()
+        .filter(|event| {
+            parse_activity_date(&event.start_date_local)
+                .is_some_and(|date| date >= start_date && date <= end_date)
+        })
+        .collect();
+    let count = u32::try_from(events_to_create.len()).unwrap_or(0);
+
+    let validated_events = events_to_create
+        .into_iter()
+        .map(validate_and_prepare_event)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| IntentError::api(format!("Failed to validate events: {error}")))?;
+
+    if validated_events.is_empty() {
+        return Ok(CreatedWorkouts {
+            count,
+            content: vec![ContentBlock::markdown(
+                "No workouts generated for the selected period; no events were created.",
+            )],
+        });
+    }
+
+    let expected_event_count = validated_events.len();
+    let created_events = client
+        .bulk_create_events(validated_events)
+        .await
+        .map_err(|_| IntentError::mutation_outcome_unknown(0, expected_event_count, 0))?;
+
+    let created_ids: HashSet<_> = created_events
+        .iter()
+        .filter_map(|event| event.id.as_deref())
+        .filter(|id| !id.is_empty() && *id == id.trim())
+        .collect();
+    if created_events.len() != expected_event_count || created_ids.len() != expected_event_count {
+        // An oversized response cannot be reliably attributed to this batch.
+        let confirmed = if created_events.len() > expected_event_count {
+            0
+        } else {
+            created_ids.len()
+        };
+        return Err(IntentError::mutation_outcome_unknown(
+            confirmed,
+            expected_event_count,
+            0,
+        ));
+    }
+
+    Ok(CreatedWorkouts {
+        count,
+        content: vec![ContentBlock::markdown(format!(
+            "Created Events: {} workouts\nEvents successfully created in Intervals.icu.",
+            created_events.len()
+        ))],
+    })
+}
