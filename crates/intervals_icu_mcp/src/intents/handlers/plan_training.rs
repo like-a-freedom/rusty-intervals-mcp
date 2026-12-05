@@ -195,7 +195,6 @@ impl IntentHandler for PlanTrainingHandler {
 
         let created = events::create_planned_workouts(
             client.as_ref(),
-            &phases,
             inputs.start_date,
             inputs.end_date,
             inputs.focus,

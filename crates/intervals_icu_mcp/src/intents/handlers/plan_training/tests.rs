@@ -511,10 +511,8 @@ fn test_conflict_detection_logic() {
 
 #[test]
 fn test_generate_events_aerobic_base() {
-    let handler = PlanTrainingHandler::new();
-    let (phases, _) = handler.build_periodization(4, TrainingFocus::AerobicBase, 10.0);
     let start = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap(); // Monday
-    let events = generate_events(&phases, start, TrainingFocus::AerobicBase, 4);
+    let events = generate_events(start, TrainingFocus::AerobicBase, 4);
     // 4 weeks, week 4 is recovery (skip) -> 3 weeks * 4 events = 12
     assert_eq!(events.len(), 12);
     assert!(
@@ -527,20 +525,16 @@ fn test_generate_events_aerobic_base() {
 
 #[test]
 fn test_generate_events_recovery_week_skip() {
-    let handler = PlanTrainingHandler::new();
-    let (phases, _) = handler.build_periodization(8, TrainingFocus::AerobicBase, 10.0);
     let start = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
-    let events = generate_events(&phases, start, TrainingFocus::AerobicBase, 8);
+    let events = generate_events(start, TrainingFocus::AerobicBase, 8);
     // Weeks 1-8, recovery at week 4 and 8 -> 6 active weeks * 4 = 24
     assert_eq!(events.len(), 24);
 }
 
 #[test]
 fn test_generate_events_dates_are_valid() {
-    let handler = PlanTrainingHandler::new();
-    let (phases, _) = handler.build_periodization(4, TrainingFocus::AerobicBase, 10.0);
     let start = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
-    let events = generate_events(&phases, start, TrainingFocus::AerobicBase, 4);
+    let events = generate_events(start, TrainingFocus::AerobicBase, 4);
     for event in &events {
         assert!(
             chrono::NaiveDate::parse_from_str(&event.start_date_local, "%Y-%m-%d").is_ok(),
@@ -554,10 +548,8 @@ fn test_generate_events_dates_are_valid() {
 
 #[test]
 fn test_generate_events_intensity() {
-    let handler = PlanTrainingHandler::new();
-    let (phases, _) = handler.build_periodization(6, TrainingFocus::Intensity, 10.0);
     let start = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
-    let events = generate_events(&phases, start, TrainingFocus::Intensity, 6);
+    let events = generate_events(start, TrainingFocus::Intensity, 6);
     // 6 weeks, week 4 is recovery -> 5 * 4 = 20
     assert_eq!(events.len(), 20);
     assert!(events.iter().all(|e| e.name.contains("Session")
@@ -568,10 +560,8 @@ fn test_generate_events_intensity() {
 
 #[test]
 fn test_generate_events_taper_no_recovery_skip() {
-    let handler = PlanTrainingHandler::new();
-    let (phases, _) = handler.build_periodization(3, TrainingFocus::Taper, 10.0);
     let start = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
-    let events = generate_events(&phases, start, TrainingFocus::Taper, 3);
+    let events = generate_events(start, TrainingFocus::Taper, 3);
     // Taper: no recovery skip, 3 weeks * 4 = 12
     assert_eq!(events.len(), 12);
 }
@@ -603,10 +593,8 @@ fn test_conflict_detection_excludes_races() {
 
 #[test]
 fn test_generated_events_pass_validation_aerobic_base() {
-    let handler = PlanTrainingHandler::new();
-    let (phases, _) = handler.build_periodization(4, TrainingFocus::AerobicBase, 10.0);
     let start = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
-    let events = generate_events(&phases, start, TrainingFocus::AerobicBase, 4);
+    let events = generate_events(start, TrainingFocus::AerobicBase, 4);
 
     for event in &events {
         let result = validate_and_prepare_event(event.clone());
@@ -621,10 +609,8 @@ fn test_generated_events_pass_validation_aerobic_base() {
 
 #[test]
 fn test_generated_events_have_type_after_validation() {
-    let handler = PlanTrainingHandler::new();
-    let (phases, _) = handler.build_periodization(4, TrainingFocus::AerobicBase, 10.0);
     let start = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
-    let events = generate_events(&phases, start, TrainingFocus::AerobicBase, 4);
+    let events = generate_events(start, TrainingFocus::AerobicBase, 4);
 
     for event in &events {
         assert!(
@@ -642,10 +628,8 @@ fn test_generated_events_have_type_after_validation() {
 
 #[test]
 fn test_generated_events_all_workout_category() {
-    let handler = PlanTrainingHandler::new();
-    let (phases, _) = handler.build_periodization(6, TrainingFocus::Intensity, 10.0);
     let start = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
-    let events = generate_events(&phases, start, TrainingFocus::Intensity, 6);
+    let events = generate_events(start, TrainingFocus::Intensity, 6);
 
     assert!(!events.is_empty());
     for event in &events {
@@ -659,10 +643,8 @@ fn test_generated_events_all_workout_category() {
 
 #[test]
 fn test_generated_events_valid_dates_after_validation() {
-    let handler = PlanTrainingHandler::new();
-    let (phases, _) = handler.build_periodization(4, TrainingFocus::Taper, 10.0);
     let start = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
-    let events = generate_events(&phases, start, TrainingFocus::Taper, 4);
+    let events = generate_events(start, TrainingFocus::Taper, 4);
 
     for event in &events {
         let validated = validate_and_prepare_event(event.clone()).unwrap();
@@ -1477,6 +1459,52 @@ async fn bulk_create_response_with_duplicate_ids_is_unknown_and_not_retried() {
         "duplicate-bulk-response-id",
     )
     .await;
+}
+
+#[tokio::test]
+async fn oversized_bulk_response_is_unknown_and_not_retried() {
+    let extra_event = Event {
+        id: Some("unexpected-extra-event".into()),
+        start_date_local: "2026-03-28".into(),
+        name: "Unexpected Extra Workout".into(),
+        category: EventCategory::Workout,
+        description: None,
+        r#type: None,
+    };
+    let client =
+        Arc::new(MockIntervalsClient::builder().with_bulk_create_extra_events(vec![extra_event]));
+    let observations = client.observations();
+    let router = crate::intents::IntentRouter::new(
+        vec![Box::new(PlanTrainingHandler::new())],
+        client,
+        Arc::new(crate::intents::IdempotencyMiddleware::new()),
+    );
+    let input = json!({
+        "period_start": "2026-03-01",
+        "period_end": "2026-03-28",
+        "adaptive": false,
+        "idempotency_token": "oversized-bulk-response"
+    });
+
+    let first_error = router
+        .route("plan_training", input.clone(), None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        first_error.contains("0 of")
+            && first_error.contains("events confirmed")
+            && first_error.contains("unknown outcome"),
+        "oversized bulk response must confirm zero writes: {first_error}"
+    );
+
+    let retry_error = router
+        .route("plan_training", input, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(retry_error.contains("unknown outcome"), "{retry_error}");
+    assert_eq!(observations.bulk_events.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

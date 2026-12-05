@@ -34,7 +34,7 @@ sha2 = "0.11"
 hkdf = "0.13"
 hex = "0.4.3"
 subtle = "2.6"
-chrono = "0.4.45"
+chrono = { version = "0.4.45", features = ["serde"] }
 async-trait = "0.1.89"
 thiserror = "2.0.18"
 # JWT authentication for multi-tenant HTTP mode

@@ -209,6 +209,7 @@ pub mod mock {
         pub bulk_create_error: Option<IntervalsError>,
         pub bulk_create_return_count: Option<usize>,
         pub bulk_create_response_ids: Option<Vec<Option<String>>>,
+        pub bulk_create_extra_events: Vec<Event>,
         pub upcoming_workouts: Option<Value>,
         pub upcoming_workouts_error: Option<IntervalsError>,
         pub upcoming_workouts_calls: Arc<AtomicUsize>,
@@ -372,6 +373,11 @@ pub mod mock {
 
         pub fn with_bulk_create_response_ids(mut self, ids: Vec<Option<String>>) -> Self {
             self.bulk_create_response_ids = Some(ids);
+            self
+        }
+
+        pub fn with_bulk_create_extra_events(mut self, events: Vec<Event>) -> Self {
+            self.bulk_create_extra_events = events;
             self
         }
 
@@ -1783,6 +1789,7 @@ pub mod mock {
                     None => Some(format!("mock-created-event-{index}")),
                 };
             }
+            response.extend(self.bulk_create_extra_events.iter().cloned());
             if let Some(count) = self.bulk_create_return_count {
                 return Ok(response.into_iter().take(count).collect());
             }

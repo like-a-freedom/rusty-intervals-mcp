@@ -3,7 +3,6 @@ use std::collections::HashSet;
 use chrono::Datelike;
 
 use super::TrainingFocus;
-use super::report::Phase;
 use crate::domains::events::validate_and_prepare_event;
 use crate::engines::shared::parse_activity_date;
 use crate::intents::{ContentBlock, IntentError};
@@ -19,7 +18,6 @@ pub(super) struct CreatedWorkouts {
 /// Generate the recurring workout events for one training focus.
 #[must_use]
 pub(super) fn generate_events(
-    _phases: &[Phase],
     start_date: chrono::NaiveDate,
     focus: TrainingFocus,
     weeks: u32,
@@ -102,13 +100,12 @@ pub(super) fn generate_events(
 /// Generate, validate, and create the workout events for one plan.
 pub(super) async fn create_planned_workouts(
     client: &dyn IntervalsClient,
-    phases: &[Phase],
     start_date: chrono::NaiveDate,
     end_date: chrono::NaiveDate,
     focus: TrainingFocus,
     weeks: u32,
 ) -> Result<CreatedWorkouts, IntentError> {
-    let events_to_create: Vec<Event> = generate_events(phases, start_date, focus, weeks)
+    let events_to_create: Vec<Event> = generate_events(start_date, focus, weeks)
         .into_iter()
         .filter(|event| {
             parse_activity_date(&event.start_date_local)
