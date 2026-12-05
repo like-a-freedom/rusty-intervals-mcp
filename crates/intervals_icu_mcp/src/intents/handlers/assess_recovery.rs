@@ -1,26 +1,26 @@
-use crate::content::date::data_availability_block;
-use crate::intents::{ContentBlock, IdempotencyCache, IntentError, IntentHandler, IntentOutput};
+use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput};
 use async_trait::async_trait;
 use intervals_icu_client::IntervalsClient;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-use crate::domains::coach::WellnessMetrics;
-use crate::engines::ade::compute_ade;
 use crate::engines::analysis_fetch::RecoveryFetchRequest;
 
 #[cfg(test)]
-use crate::domains::coach::CoachMetrics;
+use crate::domains::coach::{CoachMetrics, WellnessMetrics};
 #[cfg(test)]
 use crate::engines::coach_guidance::build_alerts;
 #[cfg(test)]
 use crate::engines::coach_metrics::{parse_fitness_metrics, parse_wellness_metrics};
 
+mod actions;
 mod constants;
 mod planned_activity;
 mod recovery_rows;
+mod report;
 
 use planned_activity::PlannedActivity;
+#[cfg(test)]
 use recovery_rows::build_recovery_metric_rows as build_rows_internal;
 pub struct AssessRecoveryHandler {
     engine: crate::engines::recovery_assessment_engine::RecoveryAssessmentEngine,
@@ -47,6 +47,7 @@ impl AssessRecoveryHandler {
             .unwrap_or((7.5, 52.0, 65.0))
     }
 
+    #[cfg(test)]
     fn build_recovery_metric_rows(
         wellness: &WellnessMetrics,
         fitness: &crate::domains::coach::FitnessMetrics,
@@ -132,175 +133,19 @@ impl IntentHandler for AssessRecoveryHandler {
             period_days: period_days as i32,
             include_wellness,
         };
-
-        let report = self
+        let recovery_report = self
             .engine
             .build_report(client.as_ref(), &request)
             .await
-            .map_err(|e| IntentError::api(e.to_string()))?;
+            .map_err(|error| IntentError::api(error.to_string()))?;
 
-        let recovery_context = report.coach_context;
-
-        // Look-ahead: check upcoming workouts for key sessions
         let upcoming = client
             .get_upcoming_workouts(Some(7), Some(5), None)
             .await
             .ok();
-
-        let mut content = Vec::new();
-        let start_date = report.period.start_date;
-        let end_date = report.period.end_date;
-
-        content.push(ContentBlock::markdown(format!(
-            "# Recovery Assessment ({} - {})\nReadiness for: {}",
-            start_date.format("%d %b"),
-            end_date.format("%d %b"),
-            planned_activity.as_str()
-        )));
-
-        let wellness = recovery_context
-            .metrics
-            .wellness
-            .clone()
-            .unwrap_or_default();
-        let fitness = recovery_context.metrics.fitness.clone().unwrap_or_default();
-        let rows = Self::build_recovery_metric_rows(&wellness, &fitness);
-        content.push(ContentBlock::table(
-            vec!["Metric".into(), "Value".into(), "Status".into()],
-            rows,
-        ));
-
-        if wellness.recovery_index.is_some()
-            && wellness.baseline_relative_recovery_index().is_none()
-        {
-            content.push(ContentBlock::markdown(
-                "Recovery Index uses the raw HRV/resting HR ratio because both baselines are not available. It cannot be compared with baseline-relative readiness thresholds; readiness for intensity, long, and race activities is conservative until both baselines are available. This is a data limitation, not a diagnosis."
-                    .to_string(),
-            ));
-        }
-
-        if wellness.recovery_index.is_none()
-            && (wellness.avg_resting_hr.is_some() || wellness.avg_hrv.is_some())
-        {
-            content.push(ContentBlock::markdown(
-                    "Recovery Index\nRecovery Index unavailable because either HRV or resting HR is missing."
-                        .to_string(),
-                ));
-        }
-
-        // Render personal baseline evidence
-        if let Some(ref hrv_baseline) = wellness.hrv_personal_baseline {
-            let position_str = match hrv_baseline.position {
-                crate::domains::baseline::BaselinePosition::Below => "Below",
-                crate::domains::baseline::BaselinePosition::Within => "Within",
-                crate::domains::baseline::BaselinePosition::Above => "Above",
-            };
-            content.push(ContentBlock::markdown(format!(
-                "Personal Baseline\n  Metric: {} ({})\n  Recent 7-day: {:.2}\n  60-day baseline: {:.2}\n  CV: {:.4}\n  SWC: {:.4}\n  Band: [{:.2}, {:.2}]\n  Position: {}\n  Samples: recent {}, baseline {} (span {} days)\n  Model: {}\n\nPosition describes a sustained statistical deviation from your own history; it is not a readiness verdict.",
-                hrv_baseline.metric,
-                hrv_baseline.unit,
-                hrv_baseline.recent_mean_7d,
-                hrv_baseline.baseline_mean_60d,
-                hrv_baseline.baseline_cv_60d,
-                hrv_baseline.swc,
-                hrv_baseline.lower_bound,
-                hrv_baseline.upper_bound,
-                position_str,
-                hrv_baseline.recent_sample_count,
-                hrv_baseline.baseline_sample_count,
-                hrv_baseline.baseline_span_days,
-                hrv_baseline.model,
-            )));
-        }
-
-        if let Some(ref rhr_baseline) = wellness.resting_hr_personal_baseline {
-            let position_str = match rhr_baseline.position {
-                crate::domains::baseline::BaselinePosition::Below => "Below",
-                crate::domains::baseline::BaselinePosition::Within => "Within",
-                crate::domains::baseline::BaselinePosition::Above => "Above",
-            };
-            content.push(ContentBlock::markdown(format!(
-                "Resting HR Personal Baseline\n  Metric: {} ({})\n  Recent 7-day: {:.1}\n  60-day baseline: {:.1}\n  CV: {:.4}\n  SWC: {:.4}\n  Band: [{:.1}, {:.1}]\n  Position: {}\n  Samples: recent {}, baseline {} (span {} days)\n  Model: {}\n\nPosition describes a sustained statistical deviation from your own history; it is not a readiness verdict.",
-                rhr_baseline.metric,
-                rhr_baseline.unit,
-                rhr_baseline.recent_mean_7d,
-                rhr_baseline.baseline_mean_60d,
-                rhr_baseline.baseline_cv_60d,
-                rhr_baseline.swc,
-                rhr_baseline.lower_bound,
-                rhr_baseline.upper_bound,
-                position_str,
-                rhr_baseline.recent_sample_count,
-                rhr_baseline.baseline_sample_count,
-                rhr_baseline.baseline_span_days,
-                rhr_baseline.model,
-            )));
-        }
-
-        // ADE — System State Assessment
-        let ade_result = compute_ade(
-            &crate::engines::ade::AdeInputs {
-                tsb: recovery_context
-                    .metrics
-                    .fitness
-                    .as_ref()
-                    .and_then(|f| f.tsb),
-                hrv_ratio: recovery_context
-                    .metrics
-                    .wellness
-                    .as_ref()
-                    .and_then(|w| w.hrv_ratio),
-                ramp_rate: recovery_context
-                    .metrics
-                    .fitness
-                    .as_ref()
-                    .and_then(|f| f.ramp_rate),
-                ..Default::default()
-            },
-            recovery_context
-                .metrics
-                .fitness
-                .as_ref()
-                .and_then(|f| f.tsb),
-        );
-        {
-            let state_label = match ade_result.operational_state {
-                crate::engines::ade::OperationalState::LoadAccepting => "Load Accepting",
-                crate::engines::ade::OperationalState::RecoveryPriority => "Recovery Priority",
-            };
-            let risk_label = match ade_result.risk_level {
-                crate::engines::ade::RiskLevel::Low => "Low",
-                crate::engines::ade::RiskLevel::Moderate => "Moderate",
-                crate::engines::ade::RiskLevel::High => "High",
-                crate::engines::ade::RiskLevel::Critical => "Critical",
-            };
-            let mut flags = Vec::new();
-            if ade_result.maladaptation_risk {
-                flags.push("Maladaptation Risk");
-            }
-            if ade_result.functional_overreach {
-                flags.push("Functional Overreach");
-            }
-            if ade_result.load_pressure {
-                flags.push("Load Pressure");
-            }
-            if ade_result.loaded_taper {
-                flags.push("Loaded Taper");
-            }
-            let flags_line = if flags.is_empty() {
-                "  Flags: None".to_string()
-            } else {
-                format!("  Flags: {}", flags.join(", "))
-            };
-            content.push(ContentBlock::markdown(format!(
-                "System State Assessment\n  State: {}\n  Risk: {}\n{}",
-                state_label, risk_label, flags_line
-            )));
-        }
-
-        // Calculate red flags first
         let red_flags = if include_red_flags {
-            recovery_context
+            recovery_report
+                .coach_context
                 .alerts
                 .iter()
                 .map(|alert| format!("{}: {}", alert.title, alert.evidence.join(", ")))
@@ -309,95 +154,21 @@ impl IntentHandler for AssessRecoveryHandler {
             Vec::new()
         };
 
-        if include_red_flags {
-            let flags_md = if red_flags.is_empty() {
-                "Red Flags: None detected\nRecommendation: Ready for key workout".to_string()
-            } else {
-                let mut md = String::from("Red Flags Detected:\n");
-                for flag in &red_flags {
-                    md.push_str(&format!("  {}\n", flag));
-                }
-                md.push_str("\nRecommendation: Consider recovery before intensity");
-                md
-            };
-            content.push(ContentBlock::markdown(flags_md));
-        }
-
-        let (readiness_status, readiness_note) =
-            planned_activity.readiness_copy(&wellness, &fitness, &red_flags);
-        content.push(ContentBlock::markdown(format!(
-            "Activity-Specific Readiness\n  {} for {} work.\n  {}",
-            readiness_status,
-            planned_activity.as_str(),
-            readiness_note
-        )));
-
-        if let Some(block) = data_availability_block(
-            &recovery_context.audit.degraded_mode_reasons,
-            recovery_context.audit.all_available(),
-        ) {
-            content.push(block);
-        }
-
-        // Use shared guidance from coach engine
-        let mut suggestions = recovery_context.guidance.suggestions.clone();
-
-        // Look-ahead: warn if key workout scheduled in next 7 days
-        if let Some(ref workouts) = upcoming
-            && let Some(arr) = workouts.as_array()
-        {
-            let has_key_workout = arr.iter().any(|w| {
-                let name = w
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_lowercase();
-                name.contains("race")
-                    || name.contains("interval")
-                    || name.contains("tempo")
-                    || name.contains("long")
-            });
-            if has_key_workout {
-                suggestions.push(
-                    "Key workout or race scheduled in the next 7 days - prioritize recovery today."
-                        .into(),
-                );
-            }
-        }
-
-        let mut next_actions = vec![
-            format!(
-                "To plan training: plan_training with focus: {}",
-                planned_activity.as_str()
-            ),
-            "To analyze recent workouts: analyze_training with target_type: period".into(),
-            "To add one workout to an empty day: inspect that date with analyze_training, then use modify_training with action: create and dry_run: true".into(),
-        ];
-        match planned_activity {
-            PlannedActivity::Easy => {
-                next_actions.insert(0, "Proceed with easy training and keep RPE low".into())
-            }
-            PlannedActivity::Intensity => next_actions.insert(
-                0,
-                "If signals worsen, replace the quality session with aerobic running".into(),
-            ),
-            PlannedActivity::Long => next_actions.insert(
-                0,
-                "Fuel early and shorten the session if fatigue rises mid-run".into(),
-            ),
-            PlannedActivity::Race => next_actions.insert(
-                0,
-                "Recheck recovery markers before committing to race effort".into(),
-            ),
-        }
-        for action in &recovery_context.guidance.next_actions {
-            if !next_actions.contains(action) {
-                next_actions.insert(0, action.clone());
-            }
-        }
-        if !red_flags.is_empty() {
-            next_actions.insert(0, "Consider rest day before next hard session".into());
-        }
+        let content = report::render_recovery_report(&report::RecoveryRenderInput {
+            report: &recovery_report,
+            planned_activity,
+            include_red_flags,
+            red_flags: &red_flags,
+        });
+        let suggestions = actions::build_recovery_suggestions(
+            &recovery_report.coach_context.guidance,
+            upcoming.as_ref(),
+        );
+        let next_actions = actions::build_recovery_next_actions(
+            &recovery_report.coach_context.guidance,
+            planned_activity,
+            &red_flags,
+        );
 
         Ok(IntentOutput::new(content)
             .with_suggestions(suggestions)
