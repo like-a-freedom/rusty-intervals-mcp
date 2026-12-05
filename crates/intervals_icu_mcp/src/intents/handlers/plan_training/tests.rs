@@ -1492,9 +1492,7 @@ async fn oversized_bulk_response_is_unknown_and_not_retried() {
         .unwrap_err()
         .to_string();
     assert!(
-        first_error.contains("0 of")
-            && first_error.contains("events confirmed")
-            && first_error.contains("unknown outcome"),
+        first_error.contains("unknown outcome: 0 of") && first_error.contains("events confirmed"),
         "oversized bulk response must confirm zero writes: {first_error}"
     );
 
