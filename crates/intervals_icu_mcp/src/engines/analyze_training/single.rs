@@ -393,7 +393,7 @@ mod tests {
 
         let selection = select_single_activity(&activities, &march_first(), None);
 
-        assert!(matches!(selection, SingleSelection::Empty));
+        std::assert_matches!(selection, SingleSelection::Empty);
     }
 
     #[test]
@@ -455,7 +455,7 @@ mod tests {
 
         let selection = select_single_activity(&activities, &march_first(), Some("swim"));
 
-        assert!(matches!(selection, SingleSelection::Empty));
+        std::assert_matches!(selection, SingleSelection::Empty);
     }
 
     #[test]
@@ -615,7 +615,7 @@ mod tests {
         assert_eq!(report.date, "2026-03-01");
         assert_eq!(report.activity_id, "42");
         assert_eq!(report.activity_name, "Morning Run");
-        assert!(matches!(report.mode, SingleAnalysisMode::Summary));
+        std::assert_matches!(report.mode, SingleAnalysisMode::Summary);
         assert!(!report.include_hist);
         assert_eq!(report.fetched.activities.len(), 1);
         assert_eq!(report.fetched.activities[0].id, "42");

@@ -695,7 +695,7 @@ mod tests {
         let config = config_from(&[]);
         assert_eq!(config.jwt_ttl_seconds, 7_776_000);
         assert_eq!(config.request_timeout, std::time::Duration::from_secs(30));
-        assert_eq!(config.idle_timeout, std::time::Duration::from_secs(60));
+        assert_eq!(config.idle_timeout, std::time::Duration::from_mins(1));
         assert_eq!(config.mcp_rate_per_second, 5);
         assert_eq!(config.mcp_burst_size, 15);
         assert_eq!(config.base_url, "https://intervals.icu");
@@ -853,7 +853,7 @@ mod tests {
     #[tokio::test]
     async fn bind_listener_binds_requested_address() {
         let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
-        let listener = bind_listener(addr, std::time::Duration::from_secs(60)).unwrap();
+        let listener = bind_listener(addr, std::time::Duration::from_mins(1)).unwrap();
         let bound = listener.local_addr().unwrap();
         assert_eq!(
             bound.ip(),
@@ -867,7 +867,7 @@ mod tests {
         let app = axum::Router::new().route("/health", axum::routing::get(|| async { "ok" }));
         let listener = bind_listener(
             "127.0.0.1:0".parse().unwrap(),
-            std::time::Duration::from_secs(60),
+            std::time::Duration::from_mins(1),
         )
         .unwrap();
         let addr = listener.local_addr().unwrap();

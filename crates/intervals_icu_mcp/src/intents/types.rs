@@ -617,7 +617,7 @@ mod tests {
         let output = IntentOutput::markdown("Test");
         // Round-trip: with a generous default TTL the set->get read cannot race
         // expiry, so a freshly set entry is always retrievable.
-        let fresh_cache = IdempotencyCache::new(Duration::from_secs(60));
+        let fresh_cache = IdempotencyCache::new(Duration::from_mins(1));
         fresh_cache.set("test", &output).await;
         assert!(fresh_cache.get("test").await.is_some());
         // Expiry: with a short default TTL the entry is gone once the TTL
@@ -648,7 +648,7 @@ mod tests {
         let output = IntentOutput::markdown("Test");
         // A long-TTL entry is not expired on creation; the long window keeps the
         // immediate assertion from racing expiry under scheduling jitter.
-        let fresh = IdempotencyEntry::new(output.clone(), Duration::from_secs(60));
+        let fresh = IdempotencyEntry::new(output.clone(), Duration::from_mins(1));
         assert!(!fresh.is_expired());
         // A short-TTL entry expires once its TTL elapses; the sleep guarantees
         // the elapsed time exceeds the TTL.
