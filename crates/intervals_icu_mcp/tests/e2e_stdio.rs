@@ -611,6 +611,199 @@ async fn stdio_discovers_activity_streams_as_templates() {
 }
 
 #[tokio::test]
+async fn stdio_analyzes_and_inspects_the_same_four_repeat_workout() {
+    use serde_json::{Value, json};
+
+    let state = tempfile::tempdir().unwrap();
+    let upstream = MockServer::start().await;
+    let activity = json!({
+        "id": "i123", "name": "4 x 2 min", "type": "VirtualRun",
+        "start_date_local": "2026-12-10T09:00:00", "elapsed_time": 2399
+    });
+    for (endpoint, payload) in [
+        ("/api/v1/athlete/i111/activities", json!([activity])),
+        ("/api/v1/activity/i123", activity),
+        (
+            "/api/v1/activity/i123/intervals",
+            json!([{"start_index": 0, "end_index": 2398, "moving_time": 2399, "average_speed": 2.7}]),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(endpoint))
+            .respond_with(ResponseTemplate::new(200).set_body_json(payload))
+            .mount(&upstream)
+            .await;
+    }
+
+    let transport = TokioChildProcess::new(stdio_command(
+        &state.path().join("state.sqlite3"),
+        &upstream.uri(),
+        "i111",
+    ))
+    .unwrap();
+    let service = ().serve(transport).await.unwrap();
+    let tool = service
+        .list_all_tools()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|tool| tool.name == "analyze_training")
+        .expect("public workout analysis intent");
+    let call = |args: Value| {
+        service.call_tool(
+            CallToolRequestParams::new(tool.name.clone())
+                .with_arguments(args.as_object().unwrap().clone()),
+        )
+    };
+
+    let time: Vec<_> = (0..2399).collect();
+    let (speed, heart_rate): (Vec<_>, Vec<_>) = time
+        .iter()
+        .map(|&t| {
+            let work = [600, 840, 1080, 1320]
+                .into_iter()
+                .any(|start| (start..start + 120).contains(&t));
+            (
+                (t != 100).then_some(if work { 4.0 } else { 2.4 }),
+                if work { 165 } else { 132 },
+            )
+        })
+        .unzip();
+
+    for streams in [
+        json!({"time": time, "velocity_smooth": speed, "heartrate": heart_rate}),
+        json!([
+            {"type": "time", "data": time},
+            {"type": "velocity_smooth", "data": speed},
+            {"type": "heartrate", "data": heart_rate}
+        ]),
+    ] {
+        let _mount = Mock::given(method("GET"))
+            .and(path("/api/v1/activity/i123/streams"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(streams))
+            .expect(3..)
+            .mount_as_scoped(&upstream)
+            .await;
+
+        let intervals = call(json!({
+            "target_type": "single", "analysis_type": "intervals", "date": "2026-12-10"
+        }))
+        .await
+        .unwrap()
+        .structured_content
+        .expect("interval response in structuredContent");
+        let content = intervals["content"].as_array().unwrap();
+        let narrative = content
+            .iter()
+            .filter_map(|block| block["markdown"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            narrative.contains("Structured session with 4 detected work intervals, 3 recoveries"),
+            "{narrative}"
+        );
+        assert!(narrative.contains("local stream detection"), "{narrative}");
+        assert!(!narrative.contains("Upstream Interval Reference"));
+        let efforts = content
+            .iter()
+            .find(|block| {
+                block["headers"]
+                    .as_array()
+                    .is_some_and(|headers| headers.iter().any(|label| label == "Fastest P95"))
+            })
+            .expect("local pace table");
+        let rows: Vec<_> = efforts["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row[1].as_str(), row[2].as_str(), row[4].as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            ["10:00", "14:00", "18:00", "22:00"].map(|start| (
+                Some("2:00"),
+                Some(start),
+                Some("4:10 /km")
+            ))
+        );
+        assert!(
+            intervals["suggestions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|suggestion| {
+                    suggestion
+                        .as_str()
+                        .is_some_and(|text| text.contains("4 work intervals"))
+                })
+        );
+
+        let response = call(json!({
+            "target_type": "single", "analysis_type": "streams", "date": "2026-12-10",
+            "stream_start_s": 99, "stream_end_s": 102
+        }))
+        .await
+        .unwrap()
+        .structured_content
+        .expect("window response in structuredContent");
+        let window = &response["metadata"]["stream_window"];
+        assert_eq!(window["activity_id"], "i123");
+        assert_eq!(
+            window["columns"],
+            json!(["elapsed_s", "speed", "heartrate"])
+        );
+        assert_eq!(
+            window["units"],
+            json!({"elapsed_s": "s", "speed": "m/s", "heartrate": "bpm"})
+        );
+        assert_eq!(window["sampled"], false);
+        assert_eq!(
+            window["rows"],
+            json!([
+                [99.0, 2.4, 132.0],
+                [100.0, null, 132.0],
+                [101.0, 2.4, 132.0]
+            ])
+        );
+
+        let pace = service
+            .list_resource_templates(None)
+            .await
+            .unwrap()
+            .resource_templates
+            .into_iter()
+            .find(|template| template.uri_template == "activity://{activity_id}/streams/pace")
+            .expect("discoverable recorded pace stream");
+        let uri = pace
+            .uri_template
+            .replace("{activity_id}", window["activity_id"].as_str().unwrap());
+        let resource = service
+            .read_resource(ReadResourceRequestParams::new(&uri))
+            .await
+            .unwrap();
+        let [
+            ResourceContents::TextResourceContents {
+                uri: returned_uri,
+                mime_type,
+                text,
+                ..
+            },
+        ] = resource.contents.as_slice()
+        else {
+            panic!("expected one text resource, got {resource:?}");
+        };
+        assert_eq!(returned_uri, &uri);
+        assert_eq!(mime_type.as_deref(), Some("application/json"));
+        let speeds: Vec<f64> = serde_json::from_str(text).unwrap();
+        assert_eq!(speeds.len(), 200);
+        assert_eq!(speeds.first(), Some(&2.4));
+        assert!(speeds.contains(&4.0));
+    }
+
+    service.cancel().await.unwrap();
+}
+
+#[tokio::test]
 async fn stdio_reads_single_numeric_stream_from_both_upstream_shapes() {
     let state = tempfile::tempdir().unwrap();
     let upstream = MockServer::start().await;
