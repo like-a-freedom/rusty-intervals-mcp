@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [3.1.0] - 2026-12-10
 
 ### Added
 - Single-workout `analyze_training` calls in `streams` mode can pass `stream_start_s` and `stream_end_s` together for up to 200 time-aligned observations. Omitting both bounds keeps the compact stream summary.
@@ -11,7 +11,8 @@ All notable changes to this project will be documented in this file.
 - Discover activity stream URI templates through `resources/templates/list`. Legacy clients can still discover them through `resources/list` and use the same concrete URIs with `resources/read`.
 
 ### Fixed
-- Isolated missing measurements no longer erase otherwise detectable workout intervals. The interval report identifies the source of the boundaries and the workout grade states what evidence it used.
+- Isolated missing measurements no longer erase otherwise detectable workout intervals. Sparse speed can fall back to usable recorded power, and recording gaps are excluded from recovery metrics.
+- The interval report identifies the source of the boundaries and the workout grade states what evidence it used.
 - Activity stream resources accept both supported upstream stream formats and return the JSON payload in the resource's `text` field.
 
 ## [3.0.1] - 2026-12-05
