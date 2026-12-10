@@ -13,7 +13,7 @@ use crate::domains::interval_segment::MetricStreams;
 
 /// Strict JSON-to-`MetricStreams` parser.
 ///
-/// Returns `None` when timestamps are missing, fewer than 2, non-monotonic,
+/// Returns `None` when timestamps are missing, fewer than 2, negative, non-monotonic,
 /// or non-finite. Per-signal samples are aligned with the time axis and
 /// filtered through a per-stream validity predicate.
 pub fn parse_metric_streams(streams: &Value) -> Option<MetricStreams> {
@@ -23,14 +23,7 @@ pub fn parse_metric_streams(streams: &Value) -> Option<MetricStreams> {
 /// Parse aligned measurements, allowing callers that inspect rather than
 /// analyze samples to accept a single recorded timestamp.
 pub(crate) fn parse_aligned_streams(streams: &Value, min_samples: usize) -> Option<MetricStreams> {
-    let time_s = numeric_series(streams, &["time", "time_s"])?;
-    if time_s.len() < min_samples
-        || time_s
-            .array_windows::<2>()
-            .any(|pair| !pair[0].is_finite() || !pair[1].is_finite() || pair[1] <= pair[0])
-    {
-        return None;
-    }
+    let time_s = parse_elapsed_time(streams, min_samples)?;
 
     let aligned = |keys: &[&str], valid: fn(f64) -> bool| {
         metric_signal_series(streams, keys)
@@ -57,8 +50,17 @@ pub(crate) fn parse_aligned_streams(streams: &Value, min_samples: usize) -> Opti
     })
 }
 
+/// Parse the recorded axis without dropping, shifting, or inventing timestamps.
+fn parse_elapsed_time(streams: &Value, min_samples: usize) -> Option<Vec<f64>> {
+    let time = numeric_series(streams, &["time", "time_s"])?;
+    (time.len() >= min_samples
+        && time.iter().all(|t| t.is_finite() && *t >= 0.0)
+        && time.array_windows::<2>().all(|pair| pair[0] < pair[1]))
+    .then_some(time)
+}
+
 /// Read a numeric array without silently dropping malformed entries.
-pub(crate) fn numeric_series(streams: &Value, keys: &[&str]) -> Option<Vec<f64>> {
+fn numeric_series(streams: &Value, keys: &[&str]) -> Option<Vec<f64>> {
     keys.iter().find_map(|key| {
         streams
             .get(*key)

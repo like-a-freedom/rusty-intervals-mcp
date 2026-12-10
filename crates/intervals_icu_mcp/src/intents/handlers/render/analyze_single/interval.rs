@@ -205,6 +205,8 @@ pub(super) fn append_upstream_reference(
     fetched: &FetchedAnalysisData,
     intervals: &[Value],
 ) {
+    // Legacy reference rows can summarize upstream array indices without an
+    // elapsed axis. Only the enriched elapsed-time table requires alignment.
     let output_kind = preferred_interval_output_kind(intervals, fetched.streams.as_ref());
     let output_header = match output_kind {
         IntervalOutputKind::Power => "Avg Power",
@@ -215,25 +217,22 @@ pub(super) fn append_upstream_reference(
         build_interval_analysis_rows(intervals, fetched.streams.as_ref(), output_kind);
     append_upstream_reference_section(content, output_header, interval_rows);
 
-    if let Some(ref streams) = fetched.streams {
-        let metric_streams = parse_metric_streams(streams);
-        if let Some(ref streams) = metric_streams {
-            let presentation = sport_presentation(fetched.workout_detail.as_ref());
-            let segment_windows = upstream_segment_windows(intervals, &streams.time_s);
-            if !segment_windows.is_empty() {
-                let (work, recovery): (Vec<_>, Vec<_>) = segment_windows
-                    .into_iter()
-                    .partition(|sw| sw.role == SegmentRole::Work);
-                let efforts = enrich_segments(streams, &work);
-                let recoveries = enrich_segments(streams, &recovery);
-                let report = crate::domains::interval_segment::SegmentSeriesReport {
-                    provenance: SegmentProvenance::UpstreamIntervalsIcu,
-                    efforts,
-                    recoveries,
-                    consistency: None,
-                };
-                append_segment_report(content, &report, presentation);
-            }
+    if let Some(streams) = fetched.streams.as_ref().and_then(parse_metric_streams) {
+        let presentation = sport_presentation(fetched.workout_detail.as_ref());
+        let segment_windows = upstream_segment_windows(intervals, &streams.time_s);
+        if !segment_windows.is_empty() {
+            let (work, recovery): (Vec<_>, Vec<_>) = segment_windows
+                .into_iter()
+                .partition(|sw| sw.role == SegmentRole::Work);
+            let efforts = enrich_segments(&streams, &work);
+            let recoveries = enrich_segments(&streams, &recovery);
+            let report = crate::domains::interval_segment::SegmentSeriesReport {
+                provenance: SegmentProvenance::UpstreamIntervalsIcu,
+                efforts,
+                recoveries,
+                consistency: None,
+            };
+            append_segment_report(content, &report, presentation);
         }
     }
 }

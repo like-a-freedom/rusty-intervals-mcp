@@ -3,10 +3,11 @@ use intervals_icu_client::IntervalsClient;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+use crate::engines::analysis_fetch::fetch_activity_streams;
 use crate::engines::analyze_training::single::{SingleActivityResolution, resolve_single_activity};
 use crate::engines::analyze_training::stream_window::StreamWindow;
 use crate::engines::analyze_training::{analyze_period, analyze_single};
-use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput, OutputMetadata};
+use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput};
 
 pub struct AnalyzeTrainingHandler;
 
@@ -169,19 +170,21 @@ impl IntentHandler for AnalyzeTrainingHandler {
             .and_then(Value::as_str)
             .ok_or_else(|| IntentError::validation("Missing required field: target_type"))?;
 
-        if let Some(window) = StreamWindow::from_input(&input, target_type)? {
+        if let Some(window) = stream_window_from_input(&input, target_type)? {
             return match resolve_single_activity(&input, client.as_ref()).await? {
                 SingleActivityResolution::Selected {
                     activity,
                     target_date,
                     ..
                 } => {
-                    let report = window.read(client.as_ref(), &activity, target_date).await;
-                    let mut metadata = OutputMetadata::default();
-                    metadata.extra.insert("stream_window".into(), report.data);
-                    Ok(IntentOutput::markdown(report.summary)
-                        .with_metadata(metadata)
-                        .with_next_actions(report.next_actions))
+                    let streams = fetch_activity_streams(client.as_ref(), &activity.id).await;
+                    let result = window.inspect(streams.as_ref().ok());
+                    Ok(super::render::stream_window::render(
+                        &activity,
+                        target_date,
+                        window,
+                        result,
+                    ))
                 }
                 SingleActivityResolution::Unresolved(report) => {
                     Ok(super::render::analyze_report(*report))
@@ -206,6 +209,42 @@ impl IntentHandler for AnalyzeTrainingHandler {
     fn requires_idempotency_token(&self) -> bool {
         false
     }
+}
+
+fn stream_window_from_input(
+    input: &Value,
+    target_type: &str,
+) -> Result<Option<StreamWindow>, IntentError> {
+    let start = input.get("stream_start_s");
+    let end = input.get("stream_end_s");
+    if start.is_none() && end.is_none() {
+        return Ok(None);
+    }
+    if target_type != "single"
+        || input.get("analysis_type").and_then(Value::as_str) != Some("streams")
+    {
+        return Err(IntentError::validation(
+            "Use stream_start_s and stream_end_s only with target_type 'single' and analysis_type 'streams', or omit both window bounds.",
+        ));
+    }
+    let bound = |value: Option<&Value>, name: &str| {
+        value
+                .and_then(Value::as_f64)
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .ok_or_else(|| {
+                    IntentError::validation(format!(
+                        "Set {name} to nonnegative elapsed seconds from activity start. Supply both stream_start_s and stream_end_s."
+                    ))
+                })
+    };
+    let start_s = bound(start, "stream_start_s")?;
+    let end_s = bound(end, "stream_end_s")?;
+    if end_s <= start_s {
+        return Err(IntentError::validation(
+            "Set stream_end_s (exclusive) greater than stream_start_s (inclusive).",
+        ));
+    }
+    Ok(Some(StreamWindow { start_s, end_s }))
 }
 
 #[cfg(test)]

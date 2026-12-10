@@ -19,6 +19,7 @@ use crate::engines::coach_metrics::{
     enrich_anchors_from_activity, extract_sportinfo_anchors,
 };
 use crate::engines::fitness_context::FitnessContext;
+use crate::engines::metric_streams::parse_metric_streams;
 
 pub async fn analyze_single(
     input: &Value,
@@ -183,6 +184,26 @@ fn select_single_activity(
     }
 }
 
+/// Compare valid HR samples within the two halves of recorded elapsed time.
+fn recorded_hr_drift(streams: &Value) -> Option<f32> {
+    let aligned = parse_metric_streams(streams)?;
+    let hr = aligned.heartrate_bpm?;
+    let first = *aligned.time_s.first()?;
+    let last = *aligned.time_s.last()?;
+    let midpoint = first + (last - first) / 2.0;
+    let mid = aligned.time_s.partition_point(|&time| time < midpoint);
+    let valid_mean = |samples: &[f64]| {
+        let (sum, count) = samples
+            .iter()
+            .filter(|value| value.is_finite())
+            .fold((0.0, 0), |(sum, count), value| (sum + value, count + 1));
+        (count > 0).then(|| sum / f64::from(count))
+    };
+    let first_half = valid_mean(&hr[..mid])?;
+    let second_half = valid_mean(&hr[mid..])?;
+    Some(((second_half - first_half) / first_half * 100.0) as f32)
+}
+
 /// Pure derivation of the display metrics (duration, distance, HR drift,
 /// pace variance) from the already-fetched payload. No I/O.
 fn derive_analysis_metrics(
@@ -206,24 +227,7 @@ fn derive_analysis_metrics(
         .and_then(Value::as_f64)
         .unwrap_or(0.0);
 
-    let hr_drift_from_streams = fetched.streams.as_ref().and_then(|s| {
-        let hr_vec = s
-            .get("heartrate")
-            .and_then(Value::as_array)
-            .map(|arr| arr.iter().filter_map(|v| v.as_f64()).collect::<Vec<_>>())?;
-        if hr_vec.len() < 2 {
-            return None;
-        }
-        let mid = hr_vec.len() / 2;
-        let first_half_avg = hr_vec[..mid].iter().sum::<f64>() / mid as f64;
-        let second_half_avg = hr_vec[mid..].iter().sum::<f64>() / (hr_vec.len() - mid) as f64;
-        let avg = hr_vec.iter().sum::<f64>() / hr_vec.len() as f64;
-        Some(AnalysisEngine::calculate_hr_drift(
-            avg as u32,
-            first_half_avg as u32,
-            second_half_avg as u32,
-        ))
-    });
+    let hr_drift_from_streams = fetched.streams.as_ref().and_then(recorded_hr_drift);
 
     let pace_variance = fetched.streams.as_ref().and_then(|s| {
         let paces: Vec<f32> = s
@@ -558,7 +562,7 @@ mod tests {
     #[test]
     fn derive_hr_drift_prefers_streams_over_decoupling() {
         let fetched = FetchedAnalysisData {
-            streams: Some(json!({"heartrate": [120.0, 120.0, 130.0, 130.0]})),
+            streams: Some(json!({"time": [0, 1, 2, 3], "heartrate": [120.0, 120.0, 130.0, 130.0]})),
             ..Default::default()
         };
         let workout_metrics = WorkoutMetricsContext {
@@ -747,7 +751,7 @@ mod tests {
         let activity = activity("42", "2026-03-01", Some("Morning Run"));
         let fetched = FetchedAnalysisData {
             workout_detail: Some(json!({"moving_time": 1800})),
-            streams: Some(json!({"heartrate": [120.0, 120.0, 130.0, 130.0]})),
+            streams: Some(json!({"time": [0, 1, 2, 3], "heartrate": [120.0, 120.0, 130.0, 130.0]})),
             ..Default::default()
         };
 

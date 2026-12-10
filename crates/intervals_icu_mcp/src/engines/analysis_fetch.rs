@@ -40,6 +40,8 @@ pub(crate) const ACTIVITY_MESSAGES_UNAVAILABLE_WARNING: &str =
 pub(crate) use decode::{normalize_intervals_payload, normalize_upcoming_events_payload};
 
 // ── Fetch module re-exports ──────────────────────────────────────────
+pub(crate) use fetch::fetch_activity_streams;
+
 pub use fetch::{
     fetch_calendar_events_between, fetch_period_data, fetch_race_data, fetch_recovery_data,
     fetch_single_workout_data,

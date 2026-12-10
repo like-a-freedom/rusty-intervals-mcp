@@ -1,6 +1,7 @@
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, ReadResourceRequestParams, ResourceContents};
 use rmcp::transport::TokioChildProcess;
+use serde_json::json;
 use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
@@ -610,53 +611,104 @@ async fn stdio_discovers_activity_streams_as_templates() {
     service.cancel().await.unwrap();
 }
 
-#[tokio::test]
-async fn stdio_analyzes_and_inspects_the_same_four_repeat_workout() {
-    use serde_json::{Value, json};
+struct WorkoutMcp {
+    service: rmcp::service::RunningService<rmcp::RoleClient, ()>,
+    upstream: MockServer,
+    tool: rmcp::model::Tool,
+    _state: tempfile::TempDir,
+}
 
-    let state = tempfile::tempdir().unwrap();
-    let upstream = MockServer::start().await;
-    let activity = json!({
-        "id": "i123", "name": "4 x 2 min", "type": "VirtualRun",
-        "start_date_local": "2026-12-10T09:00:00", "elapsed_time": 2399
-    });
-    for (endpoint, payload) in [
-        ("/api/v1/athlete/i111/activities", json!([activity])),
-        ("/api/v1/activity/i123", activity),
-        (
-            "/api/v1/activity/i123/intervals",
-            json!([{"start_index": 0, "end_index": 2398, "moving_time": 2399, "average_speed": 2.7}]),
-        ),
-    ] {
-        Mock::given(method("GET"))
-            .and(path(endpoint))
-            .respond_with(ResponseTemplate::new(200).set_body_json(payload))
-            .mount(&upstream)
-            .await;
+impl WorkoutMcp {
+    async fn start() -> Self {
+        let state = tempfile::tempdir().unwrap();
+        let upstream = MockServer::start().await;
+        let activity = json!({
+            "id": "i123", "name": "4 x 2 min", "type": "VirtualRun",
+            "start_date_local": "2026-12-10T09:00:00", "elapsed_time": 2399
+        });
+        for (endpoint, payload) in [
+            ("/api/v1/athlete/i111/activities", json!([activity])),
+            ("/api/v1/activity/i123", activity),
+            (
+                "/api/v1/activity/i123/intervals",
+                json!([{"start_index": 0, "end_index": 2398, "moving_time": 2399, "average_speed": 2.7}]),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(endpoint))
+                .respond_with(ResponseTemplate::new(200).set_body_json(payload))
+                .mount(&upstream)
+                .await;
+        }
+
+        let transport = TokioChildProcess::new(stdio_command(
+            &state.path().join("state.sqlite3"),
+            &upstream.uri(),
+            "i111",
+        ))
+        .unwrap();
+        let service = ().serve(transport).await.unwrap();
+        let tool = service
+            .list_all_tools()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|tool| tool.name == "analyze_training")
+            .expect("public workout analysis intent");
+        Self {
+            service,
+            upstream,
+            tool,
+            _state: state,
+        }
     }
 
-    let transport = TokioChildProcess::new(stdio_command(
-        &state.path().join("state.sqlite3"),
-        &upstream.uri(),
-        "i111",
-    ))
-    .unwrap();
-    let service = ().serve(transport).await.unwrap();
-    let tool = service
-        .list_all_tools()
+    async fn call(
+        &self,
+        args: serde_json::Value,
+    ) -> Result<rmcp::model::CallToolResult, rmcp::ServiceError> {
+        self.service
+            .call_tool(
+                CallToolRequestParams::new(self.tool.name.clone())
+                    .with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+    }
+
+    async fn analyze(&self) -> serde_json::Value {
+        self.call(json!({
+            "target_type": "single", "analysis_type": "intervals", "date": "2026-12-10"
+        }))
         .await
         .unwrap()
-        .into_iter()
-        .find(|tool| tool.name == "analyze_training")
-        .expect("public workout analysis intent");
-    let call = |args: Value| {
-        service.call_tool(
-            CallToolRequestParams::new(tool.name.clone())
-                .with_arguments(args.as_object().unwrap().clone()),
-        )
-    };
+        .structured_content
+        .expect("interval response in structuredContent")
+    }
 
-    let time: Vec<_> = (0..2399).collect();
+    async fn window(&self, start: i32, end: i32) -> serde_json::Value {
+        self.call(window_args(start, end))
+            .await
+            .unwrap()
+            .structured_content
+            .expect("window response in structuredContent")
+    }
+}
+
+fn window_args(start: i32, end: i32) -> serde_json::Value {
+    json!({
+        "target_type": "single", "analysis_type": "streams", "date": "2026-12-10",
+        "stream_start_s": start, "stream_end_s": end
+    })
+}
+
+fn stream_mock(streams: serde_json::Value) -> Mock {
+    Mock::given(method("GET"))
+        .and(path("/api/v1/activity/i123/streams"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(streams))
+}
+
+fn four_repeat_stream() -> (Vec<i32>, Vec<Option<f64>>, Vec<i32>) {
+    let time: Vec<i32> = (0..2399).collect();
     let (speed, heart_rate): (Vec<_>, Vec<_>) = time
         .iter()
         .map(|&t| {
@@ -669,6 +721,13 @@ async fn stdio_analyzes_and_inspects_the_same_four_repeat_workout() {
             )
         })
         .unzip();
+    (time, speed, heart_rate)
+}
+
+#[tokio::test]
+async fn stdio_analyzes_and_inspects_the_same_four_repeat_workout() {
+    let mcp = WorkoutMcp::start().await;
+    let (time, speed, heart_rate) = four_repeat_stream();
 
     for streams in [
         json!({"time": time, "velocity_smooth": speed, "heartrate": heart_rate}),
@@ -678,74 +737,15 @@ async fn stdio_analyzes_and_inspects_the_same_four_repeat_workout() {
             {"type": "heartrate", "data": heart_rate}
         ]),
     ] {
-        let _mount = Mock::given(method("GET"))
-            .and(path("/api/v1/activity/i123/streams"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(streams))
-            .expect(3..)
-            .mount_as_scoped(&upstream)
+        let _mount = stream_mock(streams)
+            .expect(4)
+            .mount_as_scoped(&mcp.upstream)
             .await;
 
-        let intervals = call(json!({
-            "target_type": "single", "analysis_type": "intervals", "date": "2026-12-10"
-        }))
-        .await
-        .unwrap()
-        .structured_content
-        .expect("interval response in structuredContent");
-        let content = intervals["content"].as_array().unwrap();
-        let narrative = content
-            .iter()
-            .filter_map(|block| block["markdown"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            narrative.contains("Structured session with 4 detected work intervals, 3 recoveries"),
-            "{narrative}"
-        );
-        assert!(narrative.contains("local stream detection"), "{narrative}");
-        assert!(!narrative.contains("Upstream Interval Reference"));
-        let efforts = content
-            .iter()
-            .find(|block| {
-                block["headers"]
-                    .as_array()
-                    .is_some_and(|headers| headers.iter().any(|label| label == "Fastest P95"))
-            })
-            .expect("local pace table");
-        let rows: Vec<_> = efforts["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| (row[1].as_str(), row[2].as_str(), row[4].as_str()))
-            .collect();
-        assert_eq!(
-            rows,
-            ["10:00", "14:00", "18:00", "22:00"].map(|start| (
-                Some("2:00"),
-                Some(start),
-                Some("4:10 /km")
-            ))
-        );
-        assert!(
-            intervals["suggestions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|suggestion| {
-                    suggestion
-                        .as_str()
-                        .is_some_and(|text| text.contains("4 work intervals"))
-                })
-        );
+        let intervals = mcp.analyze().await;
+        assert_four_repeats(&intervals);
 
-        let response = call(json!({
-            "target_type": "single", "analysis_type": "streams", "date": "2026-12-10",
-            "stream_start_s": 99, "stream_end_s": 102
-        }))
-        .await
-        .unwrap()
-        .structured_content
-        .expect("window response in structuredContent");
+        let response = mcp.window(99, 102).await;
         let window = &response["metadata"]["stream_window"];
         assert_eq!(window["activity_id"], "i123");
         assert_eq!(
@@ -766,7 +766,22 @@ async fn stdio_analyzes_and_inspects_the_same_four_repeat_workout() {
             ])
         );
 
-        let pace = service
+        let sampled = mcp.window(590, 1500).await;
+        let sampled = &sampled["metadata"]["stream_window"];
+        assert_eq!(sampled["status"], "success");
+        assert_eq!(sampled["sampled"], true);
+        assert_eq!(sampled["source_rows"], 910);
+        assert_eq!(sampled["returned_rows"], 200);
+        assert_eq!(sampled["rows"][0], json!([590.0, 2.4, 132.0]));
+        assert_eq!(sampled["rows"][199], json!([1499.0, 2.4, 132.0]));
+        for row in sampled["rows"].as_array().unwrap() {
+            let at = row[0].as_f64().unwrap() as usize;
+            assert_eq!(row[1], json!(speed[at]));
+            assert_eq!(row[2], json!(heart_rate[at] as f64));
+        }
+
+        let pace = mcp
+            .service
             .list_resource_templates(None)
             .await
             .unwrap()
@@ -777,7 +792,8 @@ async fn stdio_analyzes_and_inspects_the_same_four_repeat_workout() {
         let uri = pace
             .uri_template
             .replace("{activity_id}", window["activity_id"].as_str().unwrap());
-        let resource = service
+        let resource = mcp
+            .service
             .read_resource(ReadResourceRequestParams::new(&uri))
             .await
             .unwrap();
@@ -800,7 +816,389 @@ async fn stdio_analyzes_and_inspects_the_same_four_repeat_workout() {
         assert!(speeds.contains(&4.0));
     }
 
-    service.cancel().await.unwrap();
+    mcp.service.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_distinguishes_missing_and_sampled_window_evidence() {
+    let mcp = WorkoutMcp::start().await;
+    let (time, _, _) = four_repeat_stream();
+
+    let mut sparse_speed = vec![None; time.len()];
+    sparse_speed[1] = Some(4.0);
+    let _mount = stream_mock(json!({"time": time, "velocity_smooth": sparse_speed}))
+        .expect(4)
+        .mount_as_scoped(&mcp.upstream)
+        .await;
+
+    let response = mcp.window(99, 102).await;
+    let window = &response["metadata"]["stream_window"];
+    assert_eq!(window["status"], "partial");
+    assert_eq!(window["columns"], json!(["elapsed_s"]));
+    assert_eq!(window["unavailable_signals"]["speed"], "no_valid_samples");
+    assert_eq!(window["rows"], json!([[99.0], [100.0], [101.0]]));
+
+    let response = mcp.window(0, 2399).await;
+    let window = &response["metadata"]["stream_window"];
+    assert_eq!(window["status"], "partial");
+    assert_eq!(window["sampled"], true);
+    assert_eq!(window["source_rows"], 2399);
+    assert_eq!(window["returned_rows"], 200);
+    assert_eq!(window["rows"][0], json!([0.0]));
+    assert_eq!(window["rows"][199], json!([2398.0]));
+    assert_eq!(window["gap_count"], 0);
+    assert_eq!(
+        window["unavailable_signals"]["speed"],
+        "not_in_sampled_rows"
+    );
+    assert!(analysis_narrative(&response).contains("omitted by sampling"));
+    assert!(response["next_actions"].to_string().contains("narrower"));
+
+    let response = mcp.window(2399, 2400).await;
+    let window = &response["metadata"]["stream_window"];
+    assert_eq!(window["status"], "empty");
+    assert_eq!(window["rows"], json!([]));
+
+    let invalid = mcp.call(window_args(100, 99)).await.unwrap_err();
+    assert!(invalid.to_string().contains("greater than"));
+
+    let compact = mcp
+        .call(json!({
+            "target_type": "single", "analysis_type": "streams", "date": "2026-12-10"
+        }))
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert!(compact["metadata"].get("stream_window").is_none());
+    assert!(analysis_narrative(&compact).contains("Stream"));
+
+    mcp.service.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_classifies_structured_and_non_structured_efforts_from_recorded_evidence() {
+    let mcp = WorkoutMcp::start().await;
+    let (time, speed, heart_rate) = four_repeat_stream();
+
+    let weak_speed: Vec<_> = speed
+        .iter()
+        .map(|&speed| if speed == Some(4.0) { 4.0 } else { 3.2 })
+        .collect();
+    {
+        let _mount = stream_mock(json!({"time": time, "velocity_smooth": weak_speed}))
+            .expect(1)
+            .mount_as_scoped(&mcp.upstream)
+            .await;
+        let analysis = mcp.analyze().await;
+        let narrative = analysis_narrative(&analysis);
+        assert!(
+            narrative.contains("insufficient intensity separation"),
+            "{narrative}"
+        );
+        assert!(narrative.contains("Observed surges"), "{narrative}");
+        assert_eq!(effort_rows(&analysis).len(), 4);
+        assert!(!analysis.to_string().contains("4 work intervals"));
+    }
+
+    {
+        let mut transition_speed = speed.clone();
+        transition_speed[840] = None;
+        let _mount = stream_mock(json!({"time": time, "velocity_smooth": transition_speed}))
+            .expect(1)
+            .mount_as_scoped(&mcp.upstream)
+            .await;
+        let analysis = mcp.analyze().await;
+        let narrative = analysis_narrative(&analysis);
+        assert!(
+            narrative.contains("transition timing is uncertain"),
+            "{narrative}"
+        );
+        assert!(narrative.contains("no structured work count"));
+        assert_eq!(effort_rows(&analysis).len(), 4);
+        assert_eq!(effort_rows(&analysis)[1][1], "1:59");
+        assert_eq!(effort_rows(&analysis)[1][2], "14:01");
+    }
+
+    let mut nine_missing = speed.clone();
+    for t in [450, 640, 750, 890, 1010, 1150, 1360, 2000] {
+        nine_missing[t] = None;
+    }
+    for (streams, note, inspect_dropout) in [
+        (
+            json!({"time": time, "velocity_smooth": nine_missing, "heartrate": heart_rate}),
+            Some("9 missing or invalid speed samples"),
+            true,
+        ),
+        (
+            json!({
+                "time": time[600..1440], "velocity_smooth": speed[600..1440],
+                "heartrate": heart_rate[600..1440]
+            }),
+            None,
+            false,
+        ),
+        (
+            json!({
+                "time": time, "heartrate": heart_rate,
+                "watts": speed.iter().map(|s| if *s == Some(4.0) { 300 } else { 160 }).collect::<Vec<_>>(),
+            }),
+            Some("Boundaries use recorded power"),
+            false,
+        ),
+    ] {
+        let _mount = stream_mock(streams)
+            .expect(1 + u64::from(inspect_dropout))
+            .mount_as_scoped(&mcp.upstream)
+            .await;
+        let analysis = mcp.analyze().await;
+        assert_four_repeats(&analysis);
+        if let Some(note) = note {
+            assert!(analysis_narrative(&analysis).contains(note), "{analysis}");
+        }
+        if inspect_dropout {
+            let response = mcp.window(639, 642).await;
+            assert_eq!(
+                response["metadata"]["stream_window"]["rows"],
+                json!([
+                    [639.0, 4.0, 165.0],
+                    [640.0, null, 165.0],
+                    [641.0, 4.0, 165.0]
+                ])
+            );
+        }
+    }
+
+    let steady = vec![2.4; time.len()];
+    let fartlek: Vec<_> = time
+        .iter()
+        .map(|t| {
+            if [600..630, 815..925, 1130..1180, 1260..1435]
+                .iter()
+                .any(|r| r.contains(t))
+            {
+                4.0
+            } else {
+                2.4
+            }
+        })
+        .collect();
+    for (speed, reason, efforts) in [
+        (steady, "no intensity variation", 0),
+        (fartlek, "irregular surges detected", 4),
+    ] {
+        let _mount = stream_mock(json!({"time": time, "velocity_smooth": speed}))
+            .expect(1)
+            .mount_as_scoped(&mcp.upstream)
+            .await;
+        let analysis = mcp.analyze().await;
+        let narrative = analysis_narrative(&analysis);
+        assert!(narrative.contains(reason), "{narrative}");
+        assert!(narrative.contains("no structured work count"));
+        assert_eq!(effort_rows(&analysis).len(), efforts);
+        assert!(!analysis.to_string().contains("4 work intervals"));
+    }
+
+    {
+        let gap_time: Vec<_> = time
+            .iter()
+            .copied()
+            .filter(|t| !(750..800).contains(t))
+            .collect();
+        let gap_speed: Vec<_> = gap_time.iter().map(|&t| speed[t as usize]).collect();
+        let _mount = stream_mock(json!({"time": gap_time, "velocity_smooth": gap_speed}))
+            .expect(2)
+            .mount_as_scoped(&mcp.upstream)
+            .await;
+        let analysis = mcp.analyze().await;
+        let narrative = analysis_narrative(&analysis);
+        assert!(
+            narrative.contains("1 recording gaps excluded from recovery"),
+            "{narrative}"
+        );
+        assert!(narrative.contains("recovery could not be verified"));
+        assert_eq!(effort_rows(&analysis).len(), 4);
+        assert_eq!(segment_rows(&analysis, "Recoveries").len(), 2);
+
+        let response = mcp.window(745, 805).await;
+        let window = &response["metadata"]["stream_window"];
+        assert_eq!(window["gap_count"], 1);
+        assert_eq!(window["gap_examples"], json!([[749.0, 800.0]]));
+    }
+
+    mcp.service.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_qualifies_grade_and_interval_fallback_when_evidence_is_unusable() {
+    let mcp = WorkoutMcp::start().await;
+    let (time, speed, heart_rate) = four_repeat_stream();
+
+    {
+        let mut negative_time = time.clone();
+        negative_time[0] = -1;
+        let _mount = stream_mock(json!({"time": negative_time, "heartrate": heart_rate}))
+            .expect(2)
+            .mount_as_scoped(&mcp.upstream)
+            .await;
+        let analysis = mcp.analyze().await;
+        let narrative = analysis_narrative(&analysis);
+        assert!(
+            narrative.contains("elapsed timestamps are missing, invalid"),
+            "{narrative}"
+        );
+        assert!(
+            narrative.contains("Upstream Interval Reference"),
+            "{narrative}"
+        );
+        assert!(
+            !analysis
+                .to_string()
+                .contains("Intervals.icu upstream boundaries")
+        );
+        let response = mcp.window(0, 3).await;
+        assert_eq!(
+            response["metadata"]["stream_window"]["status"],
+            "unavailable"
+        );
+    }
+
+    for (heart_rate, expected) in [
+        (vec![Some(0); time.len()], "B is the default grade"),
+        (
+            time.iter()
+                .map(|&t| match t {
+                    100 => Some(120),
+                    1100 => Some(120),
+                    1300 => Some(144),
+                    1350 => Some(0),
+                    1400 => Some(-1),
+                    _ => None,
+                })
+                .collect(),
+            "heart-rate drift estimate (20.0%)",
+        ),
+    ] {
+        let _mount = stream_mock(json!({"time": time, "heartrate": heart_rate}))
+            .expect(1)
+            .mount_as_scoped(&mcp.upstream)
+            .await;
+        let narrative = analysis_narrative(&mcp.analyze().await);
+        assert!(narrative.contains(expected), "{narrative}");
+        assert!(narrative.contains("No training plan was compared"));
+    }
+
+    for (streams, reason, aligned) in [
+        (
+            json!({"time": time, "heartrate": heart_rate}),
+            "no usable speed or power",
+            true,
+        ),
+        (
+            json!({"velocity_smooth": speed, "heartrate": heart_rate}),
+            "elapsed timestamps are missing",
+            false,
+        ),
+    ] {
+        let _mount = stream_mock(streams)
+            .expect(1)
+            .mount_as_scoped(&mcp.upstream)
+            .await;
+        let analysis = mcp.analyze().await;
+        let narrative = analysis_narrative(&analysis);
+        assert!(
+            narrative.contains("Interval source: Intervals.icu reference"),
+            "{narrative}"
+        );
+        assert!(narrative.contains(reason), "{narrative}");
+        assert!(narrative.contains("do not establish completed repetitions"));
+        assert!(!analysis.to_string().contains("work intervals"));
+        assert_eq!(
+            segment_rows(&analysis, "Intervals — Intervals.icu upstream boundaries").len(),
+            usize::from(aligned)
+        );
+    }
+
+    {
+        let _streams = stream_mock(json!({"time": time, "heartrate": heart_rate}))
+            .expect(1)
+            .mount_as_scoped(&mcp.upstream)
+            .await;
+        let _intervals = Mock::given(method("GET"))
+            .and(path("/api/v1/activity/i123/intervals"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .with_priority(1)
+            .expect(1)
+            .mount_as_scoped(&mcp.upstream)
+            .await;
+        let analysis = mcp.analyze().await;
+        let narrative = analysis_narrative(&analysis);
+        assert!(
+            narrative.contains("no usable speed or power"),
+            "{narrative}"
+        );
+        assert!(narrative.contains("No usable Intervals.icu reference rows"));
+        assert!(!analysis.to_string().contains("work intervals"));
+        assert!(
+            analysis["next_actions"]
+                .to_string()
+                .contains("Ask for the elapsed time and recorded speed or power")
+        );
+    }
+
+    mcp.service.cancel().await.unwrap();
+}
+
+fn analysis_narrative(analysis: &serde_json::Value) -> String {
+    analysis["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|block| block["markdown"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn assert_four_repeats(analysis: &serde_json::Value) {
+    let narrative = analysis_narrative(analysis);
+    assert!(
+        narrative.contains("Structured session with 4 detected work intervals, 3 recoveries"),
+        "{narrative}"
+    );
+    assert!(narrative.contains("local stream detection"), "{narrative}");
+    assert!(!narrative.contains("Upstream Interval Reference"));
+    let effort_rows = segment_rows(analysis, "Work intervals — Local structured detector");
+    let rows: Vec<_> = effort_rows
+        .iter()
+        .map(|row| (row[1].as_str(), row[2].as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        ["10:00", "14:00", "18:00", "22:00"].map(|start| (Some("2:00"), Some(start)))
+    );
+    if !narrative.contains("Boundaries use recorded power") {
+        assert!(effort_rows.iter().all(|row| row[4] == "4:10 /km"));
+    }
+    assert_eq!(segment_rows(analysis, "Recoveries").len(), 3);
+    assert!(
+        analysis["suggestions"]
+            .to_string()
+            .contains("4 work intervals")
+    );
+}
+
+fn effort_rows(analysis: &serde_json::Value) -> &[serde_json::Value] {
+    segment_rows(analysis, "Observed surges — Local detector")
+}
+
+fn segment_rows<'a>(analysis: &'a serde_json::Value, title: &str) -> &'a [serde_json::Value] {
+    analysis["content"]
+        .as_array()
+        .unwrap()
+        .windows(2)
+        .find(|pair| pair[0]["markdown"] == title)
+        .and_then(|pair| pair[1]["rows"].as_array())
+        .map_or(&[], Vec::as_slice)
 }
 
 #[tokio::test]

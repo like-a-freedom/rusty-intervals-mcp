@@ -273,7 +273,19 @@ pub fn detect_intervals(raw: &RawStream) -> IntervalDetectionResult {
     let gap = config.gap_tolerance_s;
     let has_gap =
         |left: usize, right: usize| normalized.samples[right].t - normalized.samples[left].t > gap;
+    let observed_class = |i: usize| valid(primary[i]).then_some(primary[i] >= threshold);
+    let dropout_neighbors = |i: usize| {
+        if i == 0 || i + 1 == primary.len() || has_gap(i - 1, i + 1) {
+            return None;
+        }
+        Some((observed_class(i - 1)?, observed_class(i + 1)?))
+    };
     let missing = primary.iter().filter(|v| !valid(**v)).count();
+    let uncertain_transition = missing > 0
+        && (1..primary.len() - 1).any(|i| {
+            !valid(primary[i])
+                && dropout_neighbors(i).is_some_and(|(before, after)| before != after)
+        });
     let gaps = (1..primary.len()).filter(|&i| has_gap(i - 1, i)).count();
     let evidence_notes = || {
         let mut notes = Vec::new();
@@ -281,7 +293,10 @@ pub fn detect_intervals(raw: &RawStream) -> IntervalDetectionResult {
             notes.push("Boundaries use recorded power because speed did not provide a usable change signal.".into());
         }
         if missing > 0 {
-            notes.push(format!("{missing} missing or invalid {signal} samples. Isolated dropouts do not split segments. Boundaries next to a dropout are uncertain by one sample."));
+            notes.push(format!("{missing} missing or invalid {signal} samples."));
+        }
+        if uncertain_transition {
+            notes.push("Where a dropout separates different intensities, transition timing is uncertain. Rows only cover the observed sides of the change.".into());
         }
         if raw.heartrate.len() != raw.time_s.len()
             || !raw.heartrate.iter().any(|hr| hr.is_finite() && *hr > 0.0)
@@ -306,22 +321,13 @@ pub fn detect_intervals(raw: &RawStream) -> IntervalDetectionResult {
         };
     }
 
-    // Bridge a single missing intensity only when surrounded by observations.
-    // At a transition the missing point marks the earliest possible boundary.
-    // The sample remains missing for intensity means and segment metrics.
+    // Bridge only an isolated dropout bracketed by the same intensity class.
+    // If the class changed, leave the missing interval out of both runs.
     let class = |i: usize| {
-        if valid(primary[i]) {
-            Some(primary[i] >= threshold)
-        } else if i > 0
-            && i + 1 < primary.len()
-            && !has_gap(i - 1, i + 1)
-            && valid(primary[i - 1])
-            && valid(primary[i + 1])
-        {
-            Some(primary[i + 1] >= threshold)
-        } else {
-            None
-        }
+        observed_class(i).or_else(|| {
+            let (before, after) = dropout_neighbors(i)?;
+            (before == after).then_some(before)
+        })
     };
     // Label each sample and break runs at recording gaps.
     let sample_interval = nominal_sample_interval(&normalized.samples, gap);
@@ -349,12 +355,11 @@ pub fn detect_intervals(raw: &RawStream) -> IntervalDetectionResult {
             }
             j += 1;
         }
-        let end = if j < normalized.samples.len()
-            && normalized.samples[j].t - normalized.samples[j - 1].t <= gap
-        {
-            normalized.samples[j].t
-        } else {
-            normalized.samples[j - 1].t + sample_interval
+        let last = normalized.samples[j - 1].t;
+        let end = match normalized.samples.get(j) {
+            Some(next) if next.t - last <= gap && observed_class(j).is_some() => next.t,
+            Some(next) => next.t.min(last + sample_interval),
+            None => last + sample_interval,
         };
         runs.push((
             is_work,
@@ -455,7 +460,10 @@ pub fn detect_intervals(raw: &RawStream) -> IntervalDetectionResult {
         // Irregular surges, ambiguous, or weak separation -> reported as
         // Fartlek/Other, never as a structured work-set result.
         let interrupted = work_blocks.len() > 1 && recovery_blocks.len() < work_blocks.len() - 1;
+        let weak_separation =
+            !recovery_blocks.is_empty() && separation < config.intensity_separation;
         let kind = if !interrupted
+            && !weak_separation
             && work_blocks.len() > 1
             && (work_cv > config.work_cv_threshold || recovery_cv > config.recovery_cv_threshold)
         {
@@ -467,14 +475,15 @@ pub fn detect_intervals(raw: &RawStream) -> IntervalDetectionResult {
             "irregular surges detected; not a structured interval set"
         } else if interrupted {
             "recovery could not be verified between all observed efforts"
+        } else if weak_separation {
+            "insufficient intensity separation between observed efforts and recoveries"
         } else {
-            "work present but regularity too low for structured intervals"
+            "only one sustained effort was observed"
         };
-        let fartlek_series =
-            (kind == SessionKind::Fartlek || interrupted).then(|| DetectedSegmentSeries {
-                effort_segments: detected_segments(&work_blocks),
-                recovery_segments: detected_segments(&recovery_blocks),
-            });
+        let fartlek_series = Some(DetectedSegmentSeries {
+            effort_segments: detected_segments(&work_blocks),
+            recovery_segments: detected_segments(&recovery_blocks),
+        });
         IntervalDetectionResult {
             session_kind: kind,
             work_segments: Vec::new(),
@@ -585,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn four_efforts_survive_missing_samples_and_outer_easy_blocks() {
+    fn four_efforts_survive_missing_samples_without_guessing_first_start() {
         let starts = [600, 840, 1080, 1320];
         let time: Vec<_> = (0..2399).map(f64::from).collect();
         let mut speed: Vec<_> = (0..2399)
@@ -620,11 +629,17 @@ mod tests {
                 .map(|seg| seg.range)
                 .collect::<Vec<_>>(),
             starts.map(|start| TimeRange {
-                start: f64::from(start),
+                start: f64::from(if start == 600 { 601 } else { start }),
                 end: f64::from(start + 120)
             })
         );
         assert_eq!(result.recovery_segments.len(), 3);
+        assert!(
+            result
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("transition timing is uncertain"))
+        );
     }
 
     fn build_irregular_fartlek_raw() -> RawStream {

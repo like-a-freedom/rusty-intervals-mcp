@@ -153,15 +153,6 @@ impl SingleAnalysisMode {
     }
 }
 
-pub(crate) fn numeric_series(streams: &Value, keys: &[&str]) -> Option<Vec<f64>> {
-    keys.iter().find_map(|key| {
-        streams
-            .get(*key)
-            .and_then(Value::as_array)
-            .and_then(|values| values.iter().map(Value::as_f64).collect::<Option<Vec<_>>>())
-    })
-}
-
 pub(crate) fn build_local_raw_stream(streams: &Value) -> Option<RawStream> {
     let aligned = parse_metric_streams(streams)?;
     Some(RawStream {
@@ -188,28 +179,21 @@ impl SingleIntervalAnalysis {
             .streams
             .as_ref()
             .filter(|_| fetched.streams_state == SourceFetchState::Available);
-        let reason = match streams {
-            Some(streams) => match build_local_raw_stream(streams) {
-                Some(raw) => {
-                    let result = detect_intervals(&raw);
-                    if result.session_kind != SessionKind::InsufficientData {
-                        return Self::Local(result);
-                    }
-                    result.reasons.join(" ")
+        let raw = streams.and_then(build_local_raw_stream);
+        let reason = match &raw {
+            Some(raw) => {
+                let result = detect_intervals(raw);
+                if result.session_kind != SessionKind::InsufficientData {
+                    return Self::Local(result);
                 }
-                None => {
-                    "elapsed timestamps are missing, invalid, or not strictly increasing".into()
-                }
-            },
+                result.reasons.join(" ")
+            }
+            None if streams.is_some() => {
+                "elapsed timestamps are missing, invalid, or not strictly increasing".into()
+            }
             None => "recorded streams are unavailable".into(),
         };
 
-        let time = streams
-            .and_then(|payload| numeric_series(payload, &["time", "time_s"]))
-            .filter(|time| {
-                time.array_windows::<2>()
-                    .all(|pair| pair[0] >= 0.0 && pair[1] > pair[0])
-            });
         let intervals = fetched
             .intervals
             .as_ref()
@@ -221,8 +205,8 @@ impl SingleIntervalAnalysis {
                     row.get(*key)
                         .and_then(Value::as_f64)
                         .is_some_and(|duration| duration > 0.0)
-                }) || time.as_ref().is_some_and(|time| {
-                    !upstream_segment_windows(std::slice::from_ref(*row), time).is_empty()
+                }) || raw.as_ref().is_some_and(|raw| {
+                    !upstream_segment_windows(std::slice::from_ref(*row), &raw.time_s).is_empty()
                 })
             })
             .cloned()

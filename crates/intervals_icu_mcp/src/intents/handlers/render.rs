@@ -3,6 +3,7 @@ mod analyze_period;
 mod analyze_single;
 pub(crate) mod presentation;
 pub mod progress;
+pub(super) mod stream_window;
 
 pub(crate) fn analyze_report(
     report: crate::engines::analyze_training::AnalyzeReport,

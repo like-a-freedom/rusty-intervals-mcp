@@ -252,6 +252,20 @@ pub async fn fetch_recovery_data(
     })
 }
 
+/// Fetch and normalize just the recorded streams for one activity.
+pub(crate) async fn fetch_activity_streams(
+    client: &dyn IntervalsClient,
+    activity_id: &str,
+) -> Result<Value, intervals_icu_client::IntervalsError> {
+    client
+        .get_activity_streams(activity_id, None)
+        .await
+        .map(normalize_streams_payload)
+        .inspect_err(|error| {
+            tracing::debug!(activity_id, %error, "Activity streams unavailable");
+        })
+}
+
 pub async fn fetch_single_workout_data(
     client: &dyn IntervalsClient,
     request: &SingleWorkoutFetchRequest,
@@ -290,12 +304,8 @@ pub async fn fetch_single_workout_data(
 
     let mut streams_state = SourceFetchState::NotRequested;
     let streams = if request.include_streams {
-        match client
-            .get_activity_streams(&request.activity_id, None)
-            .await
-        {
-            Ok(value) => {
-                let normalized = normalize_streams_payload(value);
+        match fetch_activity_streams(client, &request.activity_id).await {
+            Ok(normalized) => {
                 if value_is_empty(&normalized) {
                     streams_state = SourceFetchState::Empty;
                 } else {

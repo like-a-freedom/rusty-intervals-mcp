@@ -1290,6 +1290,10 @@ async fn interval_output_uses_the_same_local_efforts_for_rows_and_guidance() {
         "{rendered}"
     );
     assert!(rendered.contains("local stream detection"), "{rendered}");
+    assert!(
+        rendered.contains("transition timing is uncertain"),
+        "{rendered}"
+    );
     let efforts = output
         .content
         .iter()
@@ -1313,7 +1317,7 @@ async fn interval_output_uses_the_same_local_efforts_for_rows_and_guidance() {
             ))
             .collect::<Vec<_>>(),
         [
-            ("2:00", "10:00", "4:10 /km", "150 bpm"),
+            ("1:59", "10:01", "4:10 /km", "150 bpm"),
             ("2:00", "14:00", "4:10 /km", "150 bpm"),
             ("2:00", "18:00", "4:10 /km", "150 bpm"),
             ("2:00", "22:00", "4:10 /km", "150 bpm")
