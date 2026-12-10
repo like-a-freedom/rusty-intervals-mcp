@@ -1033,42 +1033,43 @@ mod tests {
                     .await
             });
 
-            started_rx.await.unwrap();
+            if started_rx.await.is_err() {
+                panic!(
+                    "action {index} did not reach its handler: {:?}",
+                    request.await
+                );
+            }
             request.abort();
             assert!(request.await.unwrap_err().is_cancelled());
-        }
 
-        let mut counts = (0_i64, 0_i64);
-        for _ in 0..100 {
-            match store
-                .run(|connection| {
-                    connection
-                        .query_row(
-                            "SELECT
+            // Cancellation saves the unknown outcome asynchronously. Wait for
+            // it before testing whether the newly freed slot can be reused.
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match store
+                        .run(|connection| {
+                            connection
+                                .query_row(
+                                    "SELECT
                                 (SELECT COUNT(*) FROM idempotency_operations WHERE state = 'active'),
                                 (SELECT COUNT(*) FROM idempotency_operations WHERE state = 'unknown')",
-                            [],
-                            |row| Ok((row.get(0)?, row.get(1)?)),
-                        )
-                        .map_err(Into::into)
-                })
-                .await
-            {
-                Ok(observed) => counts = observed,
-                // A bounded connection-lock timeout is transient under parallel
-                // test contention; keep polling until the iteration budget.
-                Err(StateStoreError::LockTimeout) => {
+                                    [],
+                                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                                )
+                                .map_err(Into::into)
+                        })
+                        .await
+                    {
+                        Ok(observed) if observed == (0, index + 1) => break,
+                        Ok(_) | Err(StateStoreError::LockTimeout) => {}
+                        Err(error) => panic!("polling for cancelled counts failed: {error:?}"),
+                    }
                     tokio::time::sleep(Duration::from_millis(10)).await;
-                    continue;
                 }
-                Err(error) => panic!("polling for cancelled counts failed: {error:?}"),
-            }
-            if counts.1 == 16 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            })
+            .await
+            .expect("cancelled action must become unknown and release capacity");
         }
-        assert_eq!(counts, (0, 16));
         assert_eq!(started_count.load(Ordering::SeqCst), 16);
 
         let retry_calls = Arc::new(AtomicUsize::new(0));
