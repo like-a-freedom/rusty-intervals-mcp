@@ -630,6 +630,13 @@ struct WorkoutMcp {
 
 impl WorkoutMcp {
     async fn start() -> Self {
+        Self::start_with_intervals(json!([
+            {"start_index": 0, "end_index": 2398, "moving_time": 2399, "average_speed": 2.7}
+        ]))
+        .await
+    }
+
+    async fn start_with_intervals(intervals: serde_json::Value) -> Self {
         let state = tempfile::tempdir().unwrap();
         let upstream = MockServer::start().await;
         let activity = json!({
@@ -639,10 +646,7 @@ impl WorkoutMcp {
         for (endpoint, payload) in [
             ("/api/v1/athlete/i111/activities", json!([activity])),
             ("/api/v1/activity/i123", activity),
-            (
-                "/api/v1/activity/i123/intervals",
-                json!([{"start_index": 0, "end_index": 2398, "moving_time": 2399, "average_speed": 2.7}]),
-            ),
+            ("/api/v1/activity/i123/intervals", intervals),
         ] {
             Mock::given(method("GET"))
                 .and(path(endpoint))
@@ -1060,35 +1064,31 @@ async fn stdio_classifies_structured_and_non_structured_efforts_from_recorded_ev
 }
 
 #[tokio::test]
+async fn stdio_excludes_recording_gaps_from_enriched_upstream_recoveries() {
+    let mcp = WorkoutMcp::start_with_intervals(json!([
+        {"type": "RECOVERY", "start_index": 1, "end_index": 3, "elapsed_time": 182}
+    ]))
+    .await;
+    stream_mock(json!({
+        "time": [118, 119, 300, 301], "velocity_smooth": [null, 4.0, null, null],
+        "heartrate": [170, 170, 130, 130]
+    }))
+    .expect(1)
+    .mount(&mcp.upstream)
+    .await;
+    let analysis = mcp.analyze().await;
+    let narrative = analysis_narrative(&analysis);
+    assert!(narrative.contains("Upstream Interval Reference"));
+    assert!(narrative.contains("spanning recording gaps"));
+    assert!(segment_rows(&analysis, "Recoveries").is_empty());
+    assert!(!analysis.to_string().contains("4:10 /km"));
+    mcp.service.cancel().await.unwrap();
+}
+
+#[tokio::test]
 async fn stdio_qualifies_grade_and_interval_fallback_when_evidence_is_unusable() {
     let mcp = WorkoutMcp::start().await;
     let (time, speed, heart_rate) = four_repeat_stream();
-
-    {
-        let _intervals = Mock::given(method("GET"))
-            .and(path("/api/v1/activity/i123/intervals"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"type": "RECOVERY", "start_index": 1, "end_index": 3, "elapsed_time": 182}
-            ])))
-            .with_priority(1)
-            .expect(1)
-            .mount_as_scoped(&mcp.upstream)
-            .await;
-        let _streams = stream_mock(json!({
-            "time": [118, 119, 300, 301], "velocity_smooth": [null, 4.0, null, null],
-            "heartrate": [170, 170, 130, 130]
-        }))
-        .expect(1)
-        .mount_as_scoped(&mcp.upstream)
-        .await;
-        let analysis = mcp.analyze().await;
-        let narrative = analysis_narrative(&analysis);
-        assert!(narrative.contains("Upstream Interval Reference"));
-        assert!(narrative.contains("spanning recording gaps"));
-        assert!(segment_rows(&analysis, "Recoveries").is_empty());
-        assert!(!analysis.to_string().contains("4:10 /km"));
-    }
-
     {
         let mut negative_time = time.clone();
         negative_time[0] = -1;
@@ -1174,15 +1174,10 @@ async fn stdio_qualifies_grade_and_interval_fallback_when_evidence_is_unusable()
         );
     }
 
+    mcp.service.cancel().await.unwrap();
     {
+        let mcp = WorkoutMcp::start_with_intervals(json!([])).await;
         let _streams = stream_mock(json!({"time": time, "heartrate": heart_rate}))
-            .expect(1)
-            .mount_as_scoped(&mcp.upstream)
-            .await;
-        let _intervals = Mock::given(method("GET"))
-            .and(path("/api/v1/activity/i123/intervals"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-            .with_priority(1)
             .expect(1)
             .mount_as_scoped(&mcp.upstream)
             .await;
@@ -1199,9 +1194,8 @@ async fn stdio_qualifies_grade_and_interval_fallback_when_evidence_is_unusable()
                 .to_string()
                 .contains("Ask for the elapsed time and recorded speed or power")
         );
+        mcp.service.cancel().await.unwrap();
     }
-
-    mcp.service.cancel().await.unwrap();
 }
 
 fn analysis_narrative(analysis: &serde_json::Value) -> String {
