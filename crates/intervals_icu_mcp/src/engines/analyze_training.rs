@@ -6,6 +6,7 @@ pub(crate) mod compare;
 pub(crate) mod period;
 pub(crate) mod shared;
 pub(crate) mod single;
+pub(crate) mod stream_window;
 
 pub(crate) mod engine;
 

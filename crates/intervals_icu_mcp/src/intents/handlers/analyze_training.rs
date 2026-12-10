@@ -3,8 +3,10 @@ use intervals_icu_client::IntervalsClient;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+use crate::engines::analyze_training::single::{SingleActivityResolution, resolve_single_activity};
+use crate::engines::analyze_training::stream_window::StreamWindow;
 use crate::engines::analyze_training::{analyze_period, analyze_single};
-use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput};
+use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput, OutputMetadata};
 
 pub struct AnalyzeTrainingHandler;
 
@@ -51,7 +53,7 @@ impl IntentHandler for AnalyzeTrainingHandler {
 
          analysis_type controls depth: summary (basic metrics), detailed (+execution \
          context, Z2, terrain, nutrition, profile), intervals (+interval breakdown), \
-         streams (+stream insights)."
+         streams (+stream insights or aligned observations for a single workout's elapsed-time window)."
     }
 
     fn input_schema(&self) -> Value {
@@ -84,6 +86,16 @@ impl IntentHandler for AnalyzeTrainingHandler {
                     "enum": ["summary", "detailed", "intervals", "streams"],
                     "default": "summary",
                     "description": "Analysis depth for single workouts: summary (basic metrics table), detailed (+execution context, Z2 HR stability, terrain context, nutrition demand, curve profile, quality findings), intervals (+structured interval breakdown with HR/power/pace per rep), streams (+raw stream min/max/points insights). For period analysis: always returns trend, load management, NDLI. Add streams for daily load series or intervals for interval session listing."
+                },
+                "stream_start_s": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Inclusive start in elapsed seconds from activity start. Only for single streams analysis, with stream_end_s."
+                },
+                "stream_end_s": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Exclusive end in elapsed seconds from activity start. Must be greater than stream_start_s. Returns up to 200 aligned rows."
                 },
                 "include_best_efforts": {
                     "type": "boolean",
@@ -128,6 +140,19 @@ impl IntentHandler for AnalyzeTrainingHandler {
                             "description_contains": false
                         }
                     }
+                },
+                {
+                    "if": { "anyOf": [
+                        { "required": ["stream_start_s"] },
+                        { "required": ["stream_end_s"] }
+                    ] },
+                    "then": {
+                        "required": ["stream_start_s", "stream_end_s", "analysis_type"],
+                        "properties": {
+                            "target_type": { "const": "single" },
+                            "analysis_type": { "const": "streams" }
+                        }
+                    }
                 }
             ]
         })
@@ -143,6 +168,26 @@ impl IntentHandler for AnalyzeTrainingHandler {
             .get("target_type")
             .and_then(Value::as_str)
             .ok_or_else(|| IntentError::validation("Missing required field: target_type"))?;
+
+        if let Some(window) = StreamWindow::from_input(&input, target_type)? {
+            return match resolve_single_activity(&input, client.as_ref()).await? {
+                SingleActivityResolution::Selected {
+                    activity,
+                    target_date,
+                    ..
+                } => {
+                    let report = window.read(client.as_ref(), &activity, target_date).await;
+                    let mut metadata = OutputMetadata::default();
+                    metadata.extra.insert("stream_window".into(), report.data);
+                    Ok(IntentOutput::markdown(report.summary)
+                        .with_metadata(metadata)
+                        .with_next_actions(report.next_actions))
+                }
+                SingleActivityResolution::Unresolved(report) => {
+                    Ok(super::render::analyze_report(*report))
+                }
+            };
+        }
 
         match target_type {
             "single" => analyze_single(&input, client.as_ref())

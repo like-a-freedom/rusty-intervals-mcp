@@ -25,44 +25,13 @@ pub async fn analyze_single(
     input: &Value,
     client: &dyn IntervalsClient,
 ) -> Result<AnalyzeReport, IntentError> {
-    let date = input
-        .get("date")
-        .and_then(Value::as_str)
-        .ok_or_else(|| IntentError::validation("Missing required field for single: date"))?;
-    let desc_filter = input.get("description_contains").and_then(Value::as_str);
-
-    let target_date = parse_date(date, "date")?;
-
-    let activities = client
-        .get_recent_activities(Some(50), Some(30))
-        .await
-        .map_err(|e| IntentError::api(format!("Failed to fetch activities: {}", e)))?;
-
-    tracing::debug!("Fetched {} activities", activities.len());
-    for a in &activities {
-        tracing::debug!(
-            "Activity: id={}, name={}, date={}",
-            a.id,
-            a.name.as_deref().unwrap_or("N/A"),
-            a.start_date_local
-        );
-    }
-
-    let activity = match select_single_activity(&activities, &target_date, desc_filter) {
-        SingleSelection::Empty => {
-            return Ok(AnalyzeReport::SingleEmpty {
-                date: date.to_owned(),
-                filter: desc_filter.map(str::to_owned),
-            });
-        }
-        SingleSelection::Multiple(found) => {
-            return Ok(AnalyzeReport::SingleMultiple {
-                date: date.to_owned(),
-                filter: desc_filter.map(str::to_owned),
-                activities: found,
-            });
-        }
-        SingleSelection::Single(activity) => activity,
+    let (date, target_date, activity) = match resolve_single_activity(input, client).await? {
+        SingleActivityResolution::Selected {
+            date,
+            target_date,
+            activity,
+        } => (date, target_date, activity),
+        SingleActivityResolution::Unresolved(report) => return Ok(*report),
     };
 
     let analysis_mode =
@@ -105,6 +74,67 @@ pub async fn analyze_single(
         fetched,
         fitness_context.metrics().cloned(),
     )))
+}
+
+/// Shared activity selection for summary and stream-window reads.
+pub(crate) enum SingleActivityResolution<'a> {
+    Selected {
+        date: &'a str,
+        target_date: NaiveDate,
+        activity: ActivitySummary,
+    },
+    Unresolved(Box<AnalyzeReport>),
+}
+
+pub(crate) async fn resolve_single_activity<'a>(
+    input: &'a Value,
+    client: &dyn IntervalsClient,
+) -> Result<SingleActivityResolution<'a>, IntentError> {
+    let date = input
+        .get("date")
+        .and_then(Value::as_str)
+        .ok_or_else(|| IntentError::validation("Missing required field for single: date"))?;
+    let desc_filter = input.get("description_contains").and_then(Value::as_str);
+
+    let target_date = parse_date(date, "date")?;
+
+    let activities = client
+        .get_recent_activities(Some(50), Some(30))
+        .await
+        .map_err(|e| IntentError::api(format!("Failed to fetch activities: {}", e)))?;
+
+    tracing::debug!("Fetched {} activities", activities.len());
+    for a in &activities {
+        tracing::debug!(
+            "Activity: id={}, name={}, date={}",
+            a.id,
+            a.name.as_deref().unwrap_or("N/A"),
+            a.start_date_local
+        );
+    }
+
+    Ok(
+        match select_single_activity(&activities, &target_date, desc_filter) {
+            SingleSelection::Empty => {
+                SingleActivityResolution::Unresolved(Box::new(AnalyzeReport::SingleEmpty {
+                    date: date.to_owned(),
+                    filter: desc_filter.map(str::to_owned),
+                }))
+            }
+            SingleSelection::Multiple(found) => {
+                SingleActivityResolution::Unresolved(Box::new(AnalyzeReport::SingleMultiple {
+                    date: date.to_owned(),
+                    filter: desc_filter.map(str::to_owned),
+                    activities: found,
+                }))
+            }
+            SingleSelection::Single(activity) => SingleActivityResolution::Selected {
+                date,
+                target_date,
+                activity,
+            },
+        },
+    )
 }
 
 /// Outcome of resolving which single activity to analyze.
