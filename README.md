@@ -550,7 +550,9 @@ Detailed period analysis may show Endurance Performance Evidence for cycling pow
 - single-workout deep dives: ESPE anchors (eFTP, W′, pMax), WDRM, ISDM with durability state, Z2 HR stability, terrain context (index, VAM), nutrition demand (carb/protein), curve profile classification (endurance/punchy/speed)
 - one workout or one explicit period; period calls use `period_start` and `period_end`
 - period analysis: heat stress context, TID model (pyramidal/threshold/polarized), NDLI (green/amber/red), power curve comparison (2-window deltas with rotation index), ultra-specific tokens (back-to-back load, vert/week), load management (ACWR, monotony, strain)
-- interval-aware, stream-aware, and histogram analysis modes
+- interval analysis uses recorded speed or power to identify efforts and between-effort recoveries. It labels missing evidence and any Intervals.icu reference rows, which do not confirm completed repetitions.
+- single-workout grades use workout-level heart-rate drift or aerobic decoupling as a proxy, defaulting to B when neither is available. These grades do not compare the workout to a plan.
+- stream-aware and histogram analysis modes
 - for an aligned sample window, use `target_type: "single"`, `analysis_type: "streams"`, a workout `date`, and both `stream_start_s` (inclusive) and `stream_end_s` (exclusive) in elapsed seconds from activity start. The result puts shared timestamps and available recorded speed, heart rate, and power in `structuredContent.metadata.stream_window`. See `columns` and `units` to interpret each row. Null values remain at their recorded timestamps. Gaps over 10 seconds are reported from the original timestamps, with up to 10 pairs of surrounding timestamps in `gap_examples`. Windows above 200 rows sample across the span and report both row counts. Use narrower bounds for full resolution, or omit both bounds for compact stream insights.
 - planned workout and calendar event visibility in period windows
 - explicit data-availability reporting

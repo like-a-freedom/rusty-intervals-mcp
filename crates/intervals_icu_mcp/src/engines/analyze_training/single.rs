@@ -19,7 +19,6 @@ use crate::engines::coach_metrics::{
     enrich_anchors_from_activity, extract_sportinfo_anchors,
 };
 use crate::engines::fitness_context::FitnessContext;
-use crate::engines::interval_analysis::count_work_intervals;
 
 pub async fn analyze_single(
     input: &Value,
@@ -191,7 +190,7 @@ fn derive_analysis_metrics(
     avg_hr: Option<f64>,
     avg_power: Option<f64>,
     workout_metrics: &WorkoutMetricsContext,
-) -> AnalysisWorkoutMetrics {
+) -> (AnalysisWorkoutMetrics, GradeBasis) {
     let workout_detail = fetched.workout_detail.as_ref();
     let obj = workout_detail.and_then(Value::as_object);
     let duration_secs = obj
@@ -243,23 +242,28 @@ fn derive_analysis_metrics(
         Some(AnalysisEngine::calculate_pace_variance(&paces))
     });
 
-    let hr_drift = hr_drift_from_streams.or_else(|| {
-        workout_metrics
-            .aerobic_decoupling
-            .as_ref()
-            .map(|d| d.decoupling_pct as f32)
-    });
+    let (hr_drift, grade_basis) = if let Some(drift) = hr_drift_from_streams {
+        (Some(drift), GradeBasis::HeartRateDrift(drift))
+    } else if let Some(decoupling) = &workout_metrics.aerobic_decoupling {
+        let proxy = decoupling.decoupling_pct as f32;
+        (Some(proxy), GradeBasis::AerobicDecoupling(proxy))
+    } else {
+        (None, GradeBasis::DefaultNoEvidence)
+    };
 
-    AnalysisWorkoutMetrics {
-        duration_minutes: (duration_secs / 60) as u32,
-        distance_km: (distance_m / 1000.0) as f32,
-        elevation_gain_m: elevation as f32,
-        avg_hr: avg_hr.map(|v| v as u32),
-        avg_power: avg_power.map(|v| v as f32),
-        hr_drift_percent: hr_drift,
-        pace_variance_percent: pace_variance,
-        ..Default::default()
-    }
+    (
+        AnalysisWorkoutMetrics {
+            duration_minutes: (duration_secs / 60) as u32,
+            distance_km: (distance_m / 1000.0) as f32,
+            elevation_gain_m: elevation as f32,
+            avg_hr: avg_hr.map(|v| v as u32),
+            avg_power: avg_power.map(|v| v as f32),
+            hr_drift_percent: hr_drift,
+            pace_variance_percent: pace_variance,
+            ..Default::default()
+        },
+        grade_basis,
+    )
 }
 
 /// Pure assembly of a [`SingleReport`] from already-fetched data: coach
@@ -310,11 +314,12 @@ fn build_single_analysis(
     workout_context.metrics.fitness = fitness;
 
     let workout_detail = fetched.workout_detail.as_ref();
-    let work_interval_count = fetched
-        .intervals
+    let intervals = analysis_mode
+        .show_interval_section()
+        .then(|| SingleIntervalAnalysis::select(&fetched));
+    let work_interval_count = intervals
         .as_ref()
-        .and_then(Value::as_array)
-        .map(|items| count_work_intervals(items));
+        .and_then(SingleIntervalAnalysis::work_count);
     let avg_hr = workout_detail
         .and_then(Value::as_object)
         .and_then(|obj| obj.get("average_heartrate"))
@@ -350,7 +355,8 @@ fn build_single_analysis(
         execution_notes,
     );
 
-    let analysis_metrics = derive_analysis_metrics(&fetched, avg_hr, avg_power, &workout_metrics);
+    let (analysis_metrics, grade_basis) =
+        derive_analysis_metrics(&fetched, avg_hr, avg_power, &workout_metrics);
     let workout_grade = AnalysisEngine::grade_workout(&analysis_metrics, None);
     workout_context.metrics.workout = Some(workout_metrics);
 
@@ -379,6 +385,23 @@ fn build_single_analysis(
     workout_context.alerts = build_alerts(&workout_context.metrics);
     workout_context.guidance = build_guidance(&workout_context.metrics, &workout_context.alerts);
 
+    if analysis_mode.show_interval_section() {
+        match intervals.as_ref() {
+            Some(SingleIntervalAnalysis::Upstream { .. }) => workout_context.guidance.next_actions.push(
+                "Treat Intervals.icu boundaries as reference only. Use aligned recorded speed or power to verify individual efforts.".into(),
+            ),
+            Some(SingleIntervalAnalysis::Unavailable(_)) => workout_context.guidance.next_actions.push(
+                "Ask for the elapsed time and recorded speed or power around the main set to verify repetitions.".into(),
+            ),
+            Some(SingleIntervalAnalysis::Local(result)) if result.fartlek_series.is_some() => {
+                workout_context.guidance.suggestions.push(
+                    "Compare the observed surges and recoveries without assuming they matched a planned set.".into(),
+                );
+            }
+            _ => {}
+        }
+    }
+
     SingleReport {
         date: date.to_owned(),
         activity_id,
@@ -390,6 +413,8 @@ fn build_single_analysis(
         context: workout_context,
         metrics: analysis_metrics,
         grade: workout_grade,
+        grade_basis,
+        intervals,
     }
 }
 
@@ -516,7 +541,7 @@ mod tests {
             ..Default::default()
         };
 
-        let metrics = derive_analysis_metrics(
+        let (metrics, _) = derive_analysis_metrics(
             &fetched,
             Some(152.6),
             Some(210.7),
@@ -544,9 +569,10 @@ mod tests {
             ..Default::default()
         };
 
-        let metrics = derive_analysis_metrics(&fetched, None, None, &workout_metrics);
+        let (metrics, basis) = derive_analysis_metrics(&fetched, None, None, &workout_metrics);
 
         let drift = metrics.hr_drift_percent.expect("hr drift from streams");
+        assert_eq!(basis, GradeBasis::HeartRateDrift(drift));
         assert!((drift - 8.333).abs() < 0.01, "expected ~8.33, got {drift}");
     }
 
@@ -560,7 +586,7 @@ mod tests {
             ..Default::default()
         };
 
-        let metrics = derive_analysis_metrics(
+        let (metrics, basis) = derive_analysis_metrics(
             &FetchedAnalysisData::default(),
             None,
             None,
@@ -568,6 +594,7 @@ mod tests {
         );
 
         let drift = metrics.hr_drift_percent.expect("hr drift from decoupling");
+        assert_eq!(basis, GradeBasis::AerobicDecoupling(drift));
         assert!((drift - 4.2).abs() < 0.001, "expected 4.2, got {drift}");
     }
 
@@ -582,9 +609,9 @@ mod tests {
             ..Default::default()
         };
 
-        let with_two =
+        let (with_two, _) =
             derive_analysis_metrics(&two_samples, None, None, &WorkoutMetricsContext::default());
-        let with_one =
+        let (with_one, _) =
             derive_analysis_metrics(&one_sample, None, None, &WorkoutMetricsContext::default());
 
         let variance = with_two

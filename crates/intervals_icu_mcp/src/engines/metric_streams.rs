@@ -7,10 +7,6 @@
 //! samples are normalised to `f64::NAN` so per-signal coverage can be
 //! measured independently.
 //!
-//! The legacy detector keeps using `numeric_series` for its `pace` alias —
-//! the helper is re-exported here so the existing handler-local
-//! `build_local_raw_stream` does not duplicate numeric-array parsing.
-
 use serde_json::Value;
 
 use crate::domains::interval_segment::MetricStreams;
@@ -61,7 +57,7 @@ pub(crate) fn parse_aligned_streams(streams: &Value, min_samples: usize) -> Opti
     })
 }
 
-/// Numeric-array helper retained for the analyzer's `pace` alias path.
+/// Read a numeric array without silently dropping malformed entries.
 pub(crate) fn numeric_series(streams: &Value, keys: &[&str]) -> Option<Vec<f64>> {
     keys.iter().find_map(|key| {
         streams

@@ -1240,6 +1240,105 @@ async fn test_analyze_single_intervals_mode() {
     let content_str = content_text(&output.content);
     assert!(content_str.contains("Interval Analysis"));
     assert!(content_str.contains("Upstream Interval Reference"));
+    assert!(content_str.contains("Intervals.icu reference"));
+    assert!(content_str.contains("recorded streams are unavailable"));
+    assert!(
+        output
+            .suggestions
+            .iter()
+            .all(|text| !text.contains("work intervals"))
+    );
+}
+
+#[tokio::test]
+async fn interval_output_uses_the_same_local_efforts_for_rows_and_guidance() {
+    let time: Vec<_> = (0..2399).collect();
+    let mut speed: Vec<_> = time
+        .iter()
+        .map(|t| {
+            if (600..1440).contains(t) && (t - 600) % 240 < 120 {
+                Some(4.0)
+            } else {
+                Some(2.4)
+            }
+        })
+        .collect();
+    for index in (100..1000).step_by(100) {
+        speed[index] = None;
+    }
+    let client = Arc::new(
+        MockIntervalsClient::with_activity("12345", "2026-03-01", "Treadmill")
+            .with_workout_detail(json!({"type": "VirtualRun", "moving_time": 2399}))
+            .with_intervals(json!([{"moving_time": 2399, "average_speed": 2.7}]))
+            .with_streams(json!([
+                {"type": "time", "data": time},
+                {"type": "velocity_smooth", "data": speed},
+                {"type": "heartrate", "data": vec![150; 2399]}
+            ])),
+    );
+    let output = AnalyzeTrainingHandler::new()
+        .execute(
+            json!({"target_type": "single", "date": "2026-03-01", "analysis_type": "intervals"}),
+            client,
+            None,
+        )
+        .await
+        .expect("interval output");
+    let rendered = content_text(&output.content);
+    assert!(
+        rendered.contains("4 detected work intervals, 3 recoveries"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("local stream detection"), "{rendered}");
+    let efforts = output
+        .content
+        .iter()
+        .find_map(|block| match block {
+            ContentBlock::Table { headers, rows }
+                if headers.iter().any(|label| label == "Fastest P95") =>
+            {
+                Some(rows)
+            }
+            _ => None,
+        })
+        .expect("local efforts table");
+    assert_eq!(
+        efforts
+            .iter()
+            .map(|row| (
+                row[1].as_str(),
+                row[2].as_str(),
+                row[4].as_str(),
+                row[7].as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("2:00", "10:00", "4:10 /km", "150 bpm"),
+            ("2:00", "14:00", "4:10 /km", "150 bpm"),
+            ("2:00", "18:00", "4:10 /km", "150 bpm"),
+            ("2:00", "22:00", "4:10 /km", "150 bpm")
+        ]
+    );
+    assert!(
+        !rendered.contains("Upstream Interval Reference"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("No training plan was compared"),
+        "{rendered}"
+    );
+    assert!(
+        output
+            .suggestions
+            .iter()
+            .any(|text| text.contains("4 work intervals"))
+    );
+    assert!(
+        !output
+            .suggestions
+            .iter()
+            .any(|text| text.contains("1 work interval"))
+    );
 }
 
 #[tokio::test]
@@ -2272,7 +2371,7 @@ async fn test_single_workout_includes_insights() {
         || content_str.contains("Good workout");
     assert!(
         has_insights,
-        "Output should contain workout insights from WorkoutInsights::generate. Got: {}",
+        "Output should explain the grade basis. Got: {}",
         &content_str[..content_str.len().min(500)]
     );
 }

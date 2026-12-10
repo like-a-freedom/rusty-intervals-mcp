@@ -176,7 +176,7 @@ fn push_workout_guidance(metrics: &CoachMetrics, guidance: &mut CoachGuidance) {
         && count > 0
     {
         guidance.suggestions.push(format!(
-            "Completed {} work intervals - check consistency and recovery between efforts.",
+            "Detected {} work intervals. Compare the observed efforts and between-effort recoveries.",
             count
         ));
     }
