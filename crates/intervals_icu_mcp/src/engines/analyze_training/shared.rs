@@ -1,9 +1,15 @@
 use crate::content::date::NA;
 use crate::domains::coach::EtvsMetrics;
-use crate::domains::interval_detection::RawStream;
+use crate::domains::interval_detection::{
+    IntervalDetectionResult, RawStream, SessionKind, detect_intervals,
+};
 use crate::domains::interval_segment::SportPresentation;
 use crate::engines::analysis::PeriodSummary;
-use crate::engines::analysis_fetch::{activity_load, extract_activity_load};
+use crate::engines::analysis_fetch::{
+    FetchedAnalysisData, SourceFetchState, activity_load, extract_activity_load,
+};
+use crate::engines::interval_analysis::upstream_segment_windows;
+use crate::engines::metric_streams::parse_metric_streams;
 use intervals_icu_client::ActivitySummary;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -41,6 +47,16 @@ pub struct SingleReport {
     pub context: crate::domains::coach::CoachContext,
     pub metrics: crate::engines::analysis::WorkoutMetrics,
     pub grade: crate::engines::analysis::WorkoutGrade,
+    pub(crate) intervals: Option<SingleIntervalAnalysis>,
+    pub(crate) grade_basis: GradeBasis,
+}
+
+/// Evidence used by the single-workout grade when no plan is compared.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum GradeBasis {
+    HeartRateDrift(f32),
+    AerobicDecoupling(f32),
+    DefaultNoEvidence,
 }
 
 /// Data needed to present a period analysis.
@@ -147,26 +163,85 @@ pub(crate) fn numeric_series(streams: &Value, keys: &[&str]) -> Option<Vec<f64>>
 }
 
 pub(crate) fn build_local_raw_stream(streams: &Value) -> Option<RawStream> {
-    let time_s = numeric_series(streams, &["time", "time_s"])?;
-    let speed = numeric_series(streams, &["velocity_smooth", "speed", "pace"])?;
-    let heartrate = numeric_series(streams, &["heartrate", "hr"])?;
-    if time_s.is_empty() || time_s.len() != speed.len() || time_s.len() != heartrate.len() {
-        return None;
-    }
-    let power = numeric_series(streams, &["watts", "power"]);
-    if power
-        .as_ref()
-        .is_some_and(|values| values.len() != time_s.len())
-    {
-        return None;
+    let aligned = parse_metric_streams(streams)?;
+    Some(RawStream {
+        time_s: aligned.time_s,
+        speed: aligned.speed_mps.unwrap_or_default(),
+        heartrate: aligned.heartrate_bpm.unwrap_or_default(),
+        power: aligned.power_w,
+    })
+}
+
+/// The selected source of interval observations for a single workout.
+pub(crate) enum SingleIntervalAnalysis {
+    Local(IntervalDetectionResult),
+    Upstream {
+        intervals: Vec<Value>,
+        reason: String,
+    },
+    Unavailable(String),
+}
+
+impl SingleIntervalAnalysis {
+    pub(crate) fn select(fetched: &FetchedAnalysisData) -> Self {
+        let streams = fetched
+            .streams
+            .as_ref()
+            .filter(|_| fetched.streams_state == SourceFetchState::Available);
+        let reason = match streams {
+            Some(streams) => match build_local_raw_stream(streams) {
+                Some(raw) => {
+                    let result = detect_intervals(&raw);
+                    if result.session_kind != SessionKind::InsufficientData {
+                        return Self::Local(result);
+                    }
+                    result.reasons.join(" ")
+                }
+                None => {
+                    "elapsed timestamps are missing, invalid, or not strictly increasing".into()
+                }
+            },
+            None => "recorded streams are unavailable".into(),
+        };
+
+        let time = streams
+            .and_then(|payload| numeric_series(payload, &["time", "time_s"]))
+            .filter(|time| {
+                time.array_windows::<2>()
+                    .all(|pair| pair[0] >= 0.0 && pair[1] > pair[0])
+            });
+        let intervals = fetched
+            .intervals
+            .as_ref()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|row| {
+                ["moving_time", "elapsed_time"].iter().any(|key| {
+                    row.get(*key)
+                        .and_then(Value::as_f64)
+                        .is_some_and(|duration| duration > 0.0)
+                }) || time.as_ref().is_some_and(|time| {
+                    !upstream_segment_windows(std::slice::from_ref(*row), time).is_empty()
+                })
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if intervals.is_empty() {
+            Self::Unavailable(reason)
+        } else {
+            Self::Upstream { intervals, reason }
+        }
     }
 
-    Some(RawStream {
-        time_s,
-        speed,
-        heartrate,
-        power,
-    })
+    pub(crate) fn work_count(&self) -> Option<usize> {
+        match self {
+            Self::Local(result) if result.session_kind == SessionKind::StructuredIntervals => {
+                Some(result.work_segments.len())
+            }
+            _ => None,
+        }
+    }
 }
 
 pub(crate) fn sport_presentation(workout_detail: Option<&Value>) -> SportPresentation {

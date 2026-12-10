@@ -130,7 +130,15 @@ pub fn build_interval_analysis_rows(
         .enumerate()
         .filter_map(|(i, interval)| {
             let obj = interval.as_object()?;
-            let duration = obj.get("moving_time").and_then(Value::as_i64).unwrap_or(0);
+            let duration = ["moving_time", "elapsed_time"]
+                .into_iter()
+                .filter_map(|key| obj.get(key).and_then(Value::as_f64))
+                .find(|value| *value > 0.0)
+                .map(|value| {
+                    let seconds = value.round() as i64;
+                    format!("{}:{:02}", seconds / 60, seconds % 60)
+                })
+                .unwrap_or_else(|| NA.to_string());
             let avg_hr = interval_number(obj, "average_heartrate")
                 .map(|value| format!("{value:.0} bpm"))
                 .unwrap_or_else(|| NA.to_string());
@@ -138,12 +146,7 @@ pub fn build_interval_analysis_rows(
                 .map(|value| value.format())
                 .unwrap_or_else(|| NA.to_string());
 
-            Some(vec![
-                (i + 1).to_string(),
-                format!("{}:{:02}", duration / 60, duration % 60),
-                avg_hr,
-                avg_output,
-            ])
+            Some(vec![(i + 1).to_string(), duration, avg_hr, avg_output])
         })
         .collect()
 }

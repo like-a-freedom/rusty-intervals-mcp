@@ -6,48 +6,34 @@ use crate::content::date::NA;
 use crate::domains::interval_detection::{self, IntervalDetectionResult};
 use crate::domains::interval_segment::{SegmentProvenance, SegmentRole, SegmentWindow};
 use crate::engines::analysis_fetch::{FetchedAnalysisData, SourceFetchState};
-use crate::engines::analyze_training::shared::{
-    SingleAnalysisMode, build_local_raw_stream, sport_presentation,
-};
+use crate::engines::analyze_training::shared::{SingleIntervalAnalysis, sport_presentation};
 use crate::engines::interval_analysis::{
     IntervalOutputKind, preferred_interval_output_kind, upstream_segment_windows,
 };
 use crate::engines::interval_segment_metrics::{compute_structured_consistency, enrich_segments};
 use crate::engines::metric_streams::parse_metric_streams;
 
-/// Interval presentation for a single workout: local stream detection
-/// (structured / fartlek / other / insufficient data) with an upstream
-/// fallback warning, else the upstream interval reference rows plus
-/// segment enrichment. No-op unless the mode shows the interval section.
+/// Render the single selected source and its limitations.
 pub(super) fn append_interval_section(
     content: &mut Vec<ContentBlock>,
-    mode: SingleAnalysisMode,
     fetched: &FetchedAnalysisData,
+    analysis: &SingleIntervalAnalysis,
 ) {
-    if !mode.show_interval_section() {
-        return;
-    }
-    let intervals = fetched
-        .intervals
-        .as_ref()
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .filter(|items| !items.is_empty());
-
-    let local_detection = if fetched.streams_state == SourceFetchState::Available
-        && let Some(streams) = fetched.streams.as_ref()
-    {
-        build_local_raw_stream(streams).map(|raw| interval_detection::detect_intervals(&raw))
-    } else {
-        None
-    };
-
-    if let Some(detection) = local_detection {
-        append_local_detection(content, fetched, &detection);
-    } else if let Some(intervals) = intervals {
-        append_upstream_reference(content, fetched, intervals);
-    } else {
-        append_interval_unavailable(content);
+    match analysis {
+        SingleIntervalAnalysis::Local(detection) => {
+            append_local_detection(content, fetched, detection)
+        }
+        SingleIntervalAnalysis::Upstream { intervals, reason } => {
+            content.push(ContentBlock::markdown(format!(
+                "Interval source: Intervals.icu reference. Local detection unavailable because {reason}. Reference rows do not establish completed repetitions."
+            )));
+            append_upstream_reference(content, fetched, intervals);
+        }
+        SingleIntervalAnalysis::Unavailable(reason) => {
+            content.push(ContentBlock::markdown(format!(
+                "Interval Analysis\n  Interval detection unavailable: {reason}. No usable Intervals.icu reference rows."
+            )));
+        }
     }
 }
 
@@ -71,10 +57,18 @@ pub(super) fn append_local_detection(
         }
         interval_detection::SessionKind::Other => {
             append_other_interval_header(content, rationale);
+            append_observed_surges(content, fetched, detection);
         }
         interval_detection::SessionKind::InsufficientData => {
             append_insufficient_interval_header(content, rationale);
         }
+    }
+
+    content.push(ContentBlock::markdown(
+        "Interval source: local stream detection.".to_string(),
+    ));
+    for note in detection.reasons.iter().skip(1) {
+        content.push(ContentBlock::markdown(note.clone()));
     }
 
     if upstream_failed {
@@ -157,7 +151,14 @@ pub(super) fn append_fartlek_session(
     rationale: &str,
 ) {
     append_fartlek_interval_header(content, rationale);
+    append_observed_surges(content, fetched, detection);
+}
 
+fn append_observed_surges(
+    content: &mut Vec<ContentBlock>,
+    fetched: &FetchedAnalysisData,
+    detection: &IntervalDetectionResult,
+) {
     let metric_streams = fetched.streams.as_ref().and_then(parse_metric_streams);
 
     if let (Some(streams), Some(series)) =

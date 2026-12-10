@@ -216,21 +216,19 @@ pub(crate) fn append_upstream_reference_section(
     ));
 }
 
-pub(crate) fn append_interval_unavailable(content: &mut Vec<ContentBlock>) {
-    content.push(ContentBlock::markdown(
-        "Interval Analysis\n  Interval detection unavailable: stream data not available for local detection."
-            .to_string(),
-    ));
-}
-
 pub(crate) fn append_segment_report(
     content: &mut Vec<ContentBlock>,
     report: &SegmentSeriesReport,
     presentation: SportPresentation,
 ) {
-    content.push(ContentBlock::markdown(
-        "Metrics require ≥80% time coverage per signal; lower-coverage values are shown as n/a.",
-    ));
+    let pace_note = if presentation == SportPresentation::Pace {
+        " Pace is calculated from recorded speed, not treadmill settings."
+    } else {
+        ""
+    };
+    content.push(ContentBlock::markdown(format!(
+        "Start is elapsed time from activity start. Metrics require ≥80% time coverage per signal; lower-coverage values are shown as n/a.{pace_note}"
+    )));
     for table in build_segment_tables(report, presentation) {
         content.push(ContentBlock::markdown(table.title));
         content.push(ContentBlock::table(table.headers, table.rows));
