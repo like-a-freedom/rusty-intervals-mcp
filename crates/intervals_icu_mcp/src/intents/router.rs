@@ -371,7 +371,7 @@ mod tests {
                 if input.get("hold").and_then(Value::as_bool) == Some(true) {
                     self.arrived.add_permits(1);
                     let permit = self.release.acquire().await.unwrap();
-                    drop(permit);
+                    permit.forget();
                 }
                 Ok(IntentOutput::markdown("handled"))
             }
@@ -412,6 +412,8 @@ mod tests {
             .unwrap();
 
         let mut active = JoinSet::new();
+        // Accumulate in-flight operations without racing SQLite writers. The
+        // quota applies to active handlers, regardless of reservation order.
         for index in 0..ACTIVE_PER_TENANT_LIMIT {
             let router = router.clone();
             active.spawn(async move {
@@ -425,16 +427,13 @@ mod tests {
                     )
                     .await
             });
-        }
-        tokio::select! {
-            arrivals = tokio::time::timeout(
-                std::time::Duration::from_secs(30),
-                arrived.acquire_many(ACTIVE_PER_TENANT_LIMIT as u32),
-            ) => {
-                arrivals.expect("all tenant A mutations should reach the handler").unwrap().forget();
-            }
-            early = active.join_next() => {
-                panic!("tenant A mutation completed before release: {early:?}");
+            tokio::select! {
+                arrival = tokio::time::timeout(std::time::Duration::from_secs(30), arrived.acquire()) => {
+                    arrival.expect("tenant A mutation should reach the handler").unwrap().forget();
+                }
+                early = active.join_next() => {
+                    panic!("tenant A mutation completed before release: {early:?}");
+                }
             }
         }
 
@@ -494,9 +493,9 @@ mod tests {
         assert_eq!(replay.content, completed.content);
         assert_eq!(calls.load(Ordering::SeqCst), ACTIVE_PER_TENANT_LIMIT + 3);
 
-        release.add_permits(ACTIVE_PER_TENANT_LIMIT);
-        while let Some(task) = active.join_next().await {
-            assert!(task.unwrap().is_ok());
+        for _ in 0..ACTIVE_PER_TENANT_LIMIT {
+            release.add_permits(1);
+            assert!(active.join_next().await.unwrap().unwrap().is_ok());
         }
     }
 
