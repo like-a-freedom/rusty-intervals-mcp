@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- Single-workout `analyze_training` calls in `streams` mode can pass `stream_start_s` and `stream_end_s` together for up to 200 time-aligned observations. Omitting both bounds keeps the compact stream summary.
+
+### Changed
+- Discover activity stream URI templates through `resources/templates/list`. Existing concrete activity stream URIs still return single-signal JSON arrays through `resources/read`.
+
+### Fixed
+- Isolated missing measurements no longer erase otherwise detectable workout intervals. The interval report identifies the source of the boundaries and the workout grade states what evidence it used.
+- Activity stream resources accept both supported upstream stream formats and return the JSON payload in the resource's `text` field.
+
 ## [3.0.1] - 2026-12-05
 
 ### Added
