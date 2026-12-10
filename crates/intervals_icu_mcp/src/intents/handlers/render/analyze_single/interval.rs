@@ -208,14 +208,24 @@ pub(super) fn append_upstream_reference(
     intervals: &[Value],
 ) {
     // Keep the upstream reference separate from metrics derived from aligned streams.
+    // Older clients also use the indexed power backfill from complete sample slices.
     let output_kind = preferred_interval_output_kind(intervals, fetched.streams.as_ref());
     let output_header = match output_kind {
         IntervalOutputKind::Power => "Avg Power",
         IntervalOutputKind::Pace => "Avg Pace",
     };
 
-    let interval_rows = build_interval_analysis_rows(intervals, None, output_kind);
+    let power_samples = fetched
+        .streams
+        .as_ref()
+        .filter(|_| matches!(output_kind, IntervalOutputKind::Power));
+    let interval_rows = build_interval_analysis_rows(intervals, power_samples, output_kind);
     append_upstream_reference_section(content, output_header, interval_rows);
+    if power_samples.is_some() {
+        content.push(ContentBlock::markdown(
+            "Reference power can include sample averages over upstream indices. Elapsed-time metrics appear in the segment report when coverage permits.",
+        ));
+    }
 
     if let Some(streams) = fetched.streams.as_ref().and_then(parse_metric_streams) {
         let presentation = sport_presentation(fetched.workout_detail.as_ref());

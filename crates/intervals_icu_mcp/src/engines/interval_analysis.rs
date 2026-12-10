@@ -262,7 +262,12 @@ pub fn derive_interval_output(
                 let start_index = interval.get("start_index").and_then(Value::as_u64)? as usize;
                 let end_index = interval.get("end_index").and_then(Value::as_u64)? as usize;
                 let watts_stream = stream_series(streams, &["watts", "power"])?;
-                average_stream_slice(watts_stream, start_index, end_index)
+                let samples = watts_stream.get(start_index..end_index)?;
+                if samples.len() < 2 {
+                    return None;
+                }
+                let total = samples.iter().map(Value::as_f64).sum::<Option<f64>>()?;
+                Some(total / samples.len() as f64)
             });
             power.map(IntervalOutputValue::Power)
         }
