@@ -21,8 +21,14 @@ use crate::domains::interval_segment::MetricStreams;
 /// or non-finite. Per-signal samples are aligned with the time axis and
 /// filtered through a per-stream validity predicate.
 pub fn parse_metric_streams(streams: &Value) -> Option<MetricStreams> {
+    parse_aligned_streams(streams, 2)
+}
+
+/// Parse aligned measurements, allowing callers that inspect rather than
+/// analyze samples to accept a single recorded timestamp.
+pub(crate) fn parse_aligned_streams(streams: &Value, min_samples: usize) -> Option<MetricStreams> {
     let time_s = numeric_series(streams, &["time", "time_s"])?;
-    if time_s.len() < 2
+    if time_s.len() < min_samples
         || time_s
             .array_windows::<2>()
             .any(|pair| !pair[0].is_finite() || !pair[1].is_finite() || pair[1] <= pair[0])
