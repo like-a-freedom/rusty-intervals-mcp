@@ -8,7 +8,8 @@ A high-performance **Rust MCP server for Intervals.icu** designed around one ide
 ![Rust](https://img.shields.io/badge/rust-stable-orange.svg)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 
-> **Public contract:** 9 high-level intents + 1 resource  
+> **Public contract:** 9 high-level intents, 1 concrete resource, and 3 activity stream templates
+>
 > **Internal execution layer:** dynamic OpenAPI runtime that stays aligned with Intervals.icu  
 > **Design goal:** respect the agent's context window and return decision-ready coaching context
 
@@ -171,11 +172,25 @@ The public MCP contract is intentionally small and stable.
 | `analyze_race` | Post-race analysis and follow-up guidance | ❌ | “How did my 50K go?” |
 | `track_progress` | Detect plateaus, surface TID drift, and rank coaching hypotheses | ❌ | “Why have I stopped improving?” |
 
-### Resource
+### Resources
 
 | Resource | Purpose |
 |---|---|
 | `intervals-icu://athlete/profile` | Ongoing athlete context including profile and fitness-related information |
+
+Use `resources/templates/list` to discover the activity stream templates. Replace
+`{activity_id}` with the recorded activity ID and use `resources/read` on the resulting URI.
+
+| URI template | Signal |
+|---|---|
+| `activity://{activity_id}/streams/power` | Recorded power in watts |
+| `activity://{activity_id}/streams/hr` | Recorded heart rate in beats per minute |
+| `activity://{activity_id}/streams/pace` | Recorded speed in meters per second |
+
+A stream read returns one JSON numeric array in `contents[0].text` and the
+requested URI in `contents[0].uri`. It omits missing values and returns at most
+200 points. Use the windowed streams view of `analyze_training` for timestamp-aligned
+inspection of several signals.
 
 ### Public contract rules
 

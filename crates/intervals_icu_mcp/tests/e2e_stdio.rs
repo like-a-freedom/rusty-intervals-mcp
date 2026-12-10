@@ -1,5 +1,5 @@
 use rmcp::ServiceExt;
-use rmcp::model::CallToolRequestParams;
+use rmcp::model::{CallToolRequestParams, ReadResourceRequestParams, ResourceContents};
 use rmcp::transport::TokioChildProcess;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -541,4 +541,166 @@ async fn e2e_stdio_lists_tools_and_calls_profile() {
         .await
         .expect("cancel timeout")
         .expect("cancel");
+}
+
+#[tokio::test]
+async fn stdio_discovers_activity_streams_as_templates() {
+    let state = tempfile::tempdir().unwrap();
+    let upstream = MockServer::start().await;
+    for (endpoint, payload) in [
+        (
+            "profile",
+            serde_json::json!({"athlete": {"id": "i111", "name": "Test Athlete"}}),
+        ),
+        ("athlete-summary.json", serde_json::json!({"ctl": 42})),
+        ("sport-settings", serde_json::json!([])),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/athlete/i111/{endpoint}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(payload))
+            .expect(1)
+            .mount(&upstream)
+            .await;
+    }
+    let transport = TokioChildProcess::new(stdio_command(
+        &state.path().join("state.sqlite3"),
+        &upstream.uri(),
+        "i111",
+    ))
+    .unwrap();
+    let service = ().serve(transport).await.unwrap();
+
+    let mut templates = service
+        .list_resource_templates(None)
+        .await
+        .unwrap()
+        .resource_templates;
+    templates.sort_by(|a, b| a.uri_template.cmp(&b.uri_template));
+    assert_eq!(
+        templates
+            .iter()
+            .map(|template| template.uri_template.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "activity://{activity_id}/streams/hr",
+            "activity://{activity_id}/streams/pace",
+            "activity://{activity_id}/streams/power",
+        ]
+    );
+    for template in templates {
+        assert_eq!(template.mime_type.as_deref(), Some("application/json"));
+    }
+
+    let resources = service.list_resources(None).await.unwrap().resources;
+    assert_eq!(resources.len(), 1);
+    let profile_uri = "intervals-icu://athlete/profile";
+    assert_eq!(resources[0].uri, profile_uri);
+    let profile = service
+        .read_resource(ReadResourceRequestParams::new(profile_uri))
+        .await
+        .unwrap();
+    let [ResourceContents::TextResourceContents { uri, text, .. }] = profile.contents.as_slice()
+    else {
+        panic!("expected one text resource, got {profile:?}");
+    };
+    assert_eq!(uri, profile_uri);
+    let payload: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(payload["profile"]["id"], "i111");
+    assert_eq!(payload["fitness"]["ctl"], 42);
+    service.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_reads_single_numeric_stream_from_both_upstream_shapes() {
+    let state = tempfile::tempdir().unwrap();
+    let upstream = MockServer::start().await;
+    let watts = (100..500).collect::<Vec<_>>();
+    for (activity, streams) in [
+        (
+            "i123",
+            serde_json::json!({
+                "watts": watts, "heartrate": [135, null, 152],
+                "velocity_smooth": [2.4, null, 4.0],
+            }),
+        ),
+        (
+            "i124",
+            serde_json::json!([
+                {"type": "velocity_smooth", "data": [2.4, null, 4.0]},
+                {"type": "watts", "data": watts},
+                {"type": "heartrate", "data": [135, null, 152]},
+            ]),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/activity/{activity}/streams")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(streams))
+            .expect(3)
+            .mount(&upstream)
+            .await;
+    }
+
+    let transport = TokioChildProcess::new(stdio_command(
+        &state.path().join("state.sqlite3"),
+        &upstream.uri(),
+        "i111",
+    ))
+    .unwrap();
+    let service = ().serve(transport).await.unwrap();
+    for activity in ["i123", "i124"] {
+        for signal in ["power", "hr", "pace"] {
+            let uri = format!("activity://{activity}/streams/{signal}");
+            let result = service
+                .read_resource(ReadResourceRequestParams::new(&uri))
+                .await
+                .unwrap();
+            let [
+                ResourceContents::TextResourceContents {
+                    uri: returned_uri,
+                    mime_type,
+                    text,
+                    ..
+                },
+            ] = result.contents.as_slice()
+            else {
+                panic!("expected one text resource, got {result:?}");
+            };
+            assert_eq!(returned_uri, &uri);
+            assert_eq!(mime_type.as_deref(), Some("application/json"));
+            let points: Vec<f64> = serde_json::from_str(text).unwrap();
+            match signal {
+                "power" => {
+                    assert_eq!(points.len(), 200);
+                    assert_eq!(points[..3], [100.0, 102.0, 104.0]);
+                    assert_eq!(points[199], 498.0);
+                }
+                "hr" => assert_eq!(points, [135.0, 152.0]),
+                "pace" => assert_eq!(points, [2.4, 4.0]),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    let before_invalid_reads = upstream.received_requests().await.unwrap().len();
+    for uri in [
+        "activity://i123/not-streams/power",
+        "activity://i123/streams/power/extra",
+        "activity://{activity_id}/streams/power",
+        "activity://i123?ignored/streams/power",
+        "activity://../streams/power",
+        "activity://%2e%2e/streams/power",
+    ] {
+        assert!(
+            service
+                .read_resource(ReadResourceRequestParams::new(uri))
+                .await
+                .is_err(),
+            "{uri} must not resolve"
+        );
+    }
+    assert_eq!(
+        upstream.received_requests().await.unwrap().len(),
+        before_invalid_reads
+    );
+    service.cancel().await.unwrap();
 }
