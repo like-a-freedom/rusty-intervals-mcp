@@ -17,7 +17,7 @@ use crate::domains::interval_segment::{
 };
 
 const MIN_COVERAGE_RATIO: f64 = 0.80;
-const MAX_GAP_S: f64 = 10.0;
+pub(crate) const MAX_GAP_S: f64 = 10.0;
 const SMOOTHING_WINDOW_S: f64 = 5.0;
 const MIN_PERCENTILE_WINDOWS: usize = 5;
 

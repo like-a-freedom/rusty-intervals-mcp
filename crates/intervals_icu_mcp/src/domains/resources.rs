@@ -55,8 +55,8 @@ pub async fn build_athlete_profile_text(
 
 const MAX_DOWNSAMPLE_POINTS: usize = 200;
 
-/// Return activity stream descriptors for callers of the legacy Rust API.
-/// For MCP discovery, use resource templates instead.
+/// Return activity stream descriptors for legacy MCP discovery and Rust callers.
+/// MCP clients can also discover them through the resource templates method.
 pub fn activity_stream_resources() -> Vec<Resource> {
     let mut resources = Vec::new();
 

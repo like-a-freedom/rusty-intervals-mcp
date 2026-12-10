@@ -8,7 +8,7 @@ All notable changes to this project will be documented in this file.
 - Single-workout `analyze_training` calls in `streams` mode can pass `stream_start_s` and `stream_end_s` together for up to 200 time-aligned observations. Omitting both bounds keeps the compact stream summary.
 
 ### Changed
-- Discover activity stream URI templates through `resources/templates/list`. Existing concrete activity stream URIs still return single-signal JSON arrays through `resources/read`.
+- Discover activity stream URI templates through `resources/templates/list`. Legacy clients can still discover them through `resources/list` and use the same concrete URIs with `resources/read`.
 
 ### Fixed
 - Isolated missing measurements no longer erase otherwise detectable workout intervals. The interval report identifies the source of the boundaries and the workout grade states what evidence it used.

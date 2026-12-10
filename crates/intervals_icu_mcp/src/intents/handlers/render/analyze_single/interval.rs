@@ -10,7 +10,9 @@ use crate::engines::analyze_training::shared::{SingleIntervalAnalysis, sport_pre
 use crate::engines::interval_analysis::{
     IntervalOutputKind, preferred_interval_output_kind, upstream_segment_windows,
 };
-use crate::engines::interval_segment_metrics::{compute_structured_consistency, enrich_segments};
+use crate::engines::interval_segment_metrics::{
+    MAX_GAP_S, compute_structured_consistency, enrich_segments,
+};
 use crate::engines::metric_streams::parse_metric_streams;
 
 /// Render the single selected source and its limitations.
@@ -205,21 +207,32 @@ pub(super) fn append_upstream_reference(
     fetched: &FetchedAnalysisData,
     intervals: &[Value],
 ) {
-    // Legacy reference rows can summarize upstream array indices without an
-    // elapsed axis. Only the enriched elapsed-time table requires alignment.
+    // Keep the upstream reference separate from metrics derived from aligned streams.
     let output_kind = preferred_interval_output_kind(intervals, fetched.streams.as_ref());
     let output_header = match output_kind {
         IntervalOutputKind::Power => "Avg Power",
         IntervalOutputKind::Pace => "Avg Pace",
     };
 
-    let interval_rows =
-        build_interval_analysis_rows(intervals, fetched.streams.as_ref(), output_kind);
+    let interval_rows = build_interval_analysis_rows(intervals, None, output_kind);
     append_upstream_reference_section(content, output_header, interval_rows);
 
     if let Some(streams) = fetched.streams.as_ref().and_then(parse_metric_streams) {
         let presentation = sport_presentation(fetched.workout_detail.as_ref());
-        let segment_windows = upstream_segment_windows(intervals, &streams.time_s);
+        let mut segment_windows = upstream_segment_windows(intervals, &streams.time_s);
+        let window_count = segment_windows.len();
+        segment_windows.retain(|segment| {
+            let start = streams.time_s.partition_point(|&t| t < segment.range.start);
+            let end = streams.time_s.partition_point(|&t| t <= segment.range.end);
+            !streams.time_s[start..end]
+                .array_windows::<2>()
+                .any(|[left, right]| right - left > MAX_GAP_S)
+        });
+        if segment_windows.len() < window_count {
+            content.push(ContentBlock::markdown(
+                "Upstream segments spanning recording gaps were retained only as reference rows.",
+            ));
+        }
         if !segment_windows.is_empty() {
             let (work, recovery): (Vec<_>, Vec<_>) = segment_windows
                 .into_iter()

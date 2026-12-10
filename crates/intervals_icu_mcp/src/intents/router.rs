@@ -328,9 +328,11 @@ mod tests {
     async fn durable_journal_isolates_active_quotas_by_tenant_and_allows_replay() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::sync::Semaphore;
+        use tokio::task::JoinSet;
 
         struct QuotaHandler {
             calls: Arc<AtomicUsize>,
+            arrived: Arc<Semaphore>,
             release: Arc<Semaphore>,
         }
 
@@ -367,6 +369,7 @@ mod tests {
             ) -> Result<IntentOutput, IntentError> {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 if input.get("hold").and_then(Value::as_bool) == Some(true) {
+                    self.arrived.add_permits(1);
                     let permit = self.release.acquire().await.unwrap();
                     drop(permit);
                 }
@@ -382,10 +385,12 @@ mod tests {
         )
         .unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
+        let arrived = Arc::new(Semaphore::new(0));
         let release = Arc::new(Semaphore::new(0));
         let router = Arc::new(IntentRouter::new(
             vec![Box::new(QuotaHandler {
                 calls: calls.clone(),
+                arrived: arrived.clone(),
                 release: release.clone(),
             })],
             Arc::new(MockIntervalsClient::default()),
@@ -406,10 +411,10 @@ mod tests {
             .await
             .unwrap();
 
-        let mut active = Vec::new();
+        let mut active = JoinSet::new();
         for index in 0..ACTIVE_PER_TENANT_LIMIT {
             let router = router.clone();
-            active.push(tokio::spawn(async move {
+            active.spawn(async move {
                 router
                     .route_with_base_url(
                         "quota_test",
@@ -419,15 +424,19 @@ mod tests {
                         Some("jwt-a"),
                     )
                     .await
-            }));
+            });
         }
-        tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            while calls.load(Ordering::SeqCst) < ACTIVE_PER_TENANT_LIMIT + 1 {
-                tokio::task::yield_now().await;
+        tokio::select! {
+            arrivals = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                arrived.acquire_many(ACTIVE_PER_TENANT_LIMIT as u32),
+            ) => {
+                arrivals.expect("all tenant A mutations should reach the handler").unwrap().forget();
             }
-        })
-        .await
-        .expect("all tenant A mutations should reach the handler");
+            early = active.join_next() => {
+                panic!("tenant A mutation completed before release: {early:?}");
+            }
+        }
 
         let overflow = router
             .route_with_base_url(
@@ -486,8 +495,8 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), ACTIVE_PER_TENANT_LIMIT + 3);
 
         release.add_permits(ACTIVE_PER_TENANT_LIMIT);
-        for task in active {
-            assert!(task.await.unwrap().is_ok());
+        while let Some(task) = active.join_next().await {
+            assert!(task.unwrap().is_ok());
         }
     }
 

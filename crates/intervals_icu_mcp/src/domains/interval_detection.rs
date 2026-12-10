@@ -249,14 +249,32 @@ pub fn detect_intervals(raw: &RawStream) -> IntervalDetectionResult {
             reasons: vec!["no usable speed or power aligned to elapsed timestamps".into()],
         };
     }
-    let (signal, primary) = if let Some(power) = power
+    if let Some(power) = power
         && (!speed_available || signal_spread(&speed) <= f64::EPSILON)
     {
-        ("power", power)
-    } else {
-        ("speed", speed.as_slice())
-    };
+        return detect_from_signal(raw, &normalized, &config, "power", power);
+    }
 
+    let result = detect_from_signal(raw, &normalized, &config, "speed", &speed);
+    if result.work_segments.is_empty()
+        && result.fartlek_series.is_none()
+        && let Some(power) = power
+    {
+        let power_result = detect_from_signal(raw, &normalized, &config, "power", power);
+        if !power_result.work_segments.is_empty() || power_result.fartlek_series.is_some() {
+            return power_result;
+        }
+    }
+    result
+}
+
+fn detect_from_signal(
+    raw: &RawStream,
+    normalized: &NormalizedStream,
+    config: &NormalizationConfig,
+    signal: &str,
+    primary: &[f64],
+) -> IntervalDetectionResult {
     let valid = |v: f64| v.is_finite() && v >= 0.0;
     let max = primary
         .iter()

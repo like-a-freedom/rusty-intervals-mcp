@@ -180,6 +180,7 @@ The public MCP contract is intentionally small and stable.
 
 Use `resources/templates/list` to discover the activity stream templates. Replace
 `{activity_id}` with the recorded activity ID and use `resources/read` on the resulting URI.
+The same descriptors remain available in `resources/list` for existing clients.
 
 | URI template | Signal |
 |---|---|

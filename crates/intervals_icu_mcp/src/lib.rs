@@ -555,9 +555,9 @@ impl ServerHandler for IntervalsMcpHandler {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
         metrics::record_mcp_method_call("resources/list");
-        Ok(ListResourcesResult::with_all_items(vec![
-            domains::resources::athlete_profile_resource(),
-        ]))
+        let mut resources = vec![domains::resources::athlete_profile_resource()];
+        resources.extend(domains::resources::activity_stream_resources());
+        Ok(ListResourcesResult::with_all_items(resources))
     }
 
     async fn list_resource_templates(

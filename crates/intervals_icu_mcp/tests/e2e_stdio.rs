@@ -593,9 +593,19 @@ async fn stdio_discovers_activity_streams_as_templates() {
     }
 
     let resources = service.list_resources(None).await.unwrap().resources;
-    assert_eq!(resources.len(), 1);
     let profile_uri = "intervals-icu://athlete/profile";
-    assert_eq!(resources[0].uri, profile_uri);
+    assert_eq!(
+        resources
+            .iter()
+            .map(|resource| resource.uri.as_str())
+            .collect::<Vec<_>>(),
+        [
+            profile_uri,
+            "activity://{activity_id}/streams/power",
+            "activity://{activity_id}/streams/hr",
+            "activity://{activity_id}/streams/pace",
+        ]
+    );
     let profile = service
         .read_resource(ReadResourceRequestParams::new(profile_uri))
         .await
@@ -881,6 +891,26 @@ async fn stdio_classifies_structured_and_non_structured_efforts_from_recorded_ev
     let mcp = WorkoutMcp::start().await;
     let (time, speed, heart_rate) = four_repeat_stream();
 
+    {
+        let sparse_speed: Vec<_> = time
+            .iter()
+            .zip(&speed)
+            .map(|(&second, &value)| if second % 20 == 0 { value } else { None })
+            .collect();
+        let power: Vec<_> = speed
+            .iter()
+            .map(|&v| if v == Some(4.0) { 300 } else { 110 })
+            .collect();
+        let _mount =
+            stream_mock(json!({"time": time, "velocity_smooth": sparse_speed, "watts": power}))
+                .expect(1)
+                .mount_as_scoped(&mcp.upstream)
+                .await;
+        let analysis = mcp.analyze().await;
+        assert_four_repeats(&analysis);
+        assert!(analysis_narrative(&analysis).contains("Boundaries use recorded power"));
+    }
+
     let weak_speed: Vec<_> = speed
         .iter()
         .map(|&speed| if speed == Some(4.0) { 4.0 } else { 3.2 })
@@ -1033,6 +1063,31 @@ async fn stdio_classifies_structured_and_non_structured_efforts_from_recorded_ev
 async fn stdio_qualifies_grade_and_interval_fallback_when_evidence_is_unusable() {
     let mcp = WorkoutMcp::start().await;
     let (time, speed, heart_rate) = four_repeat_stream();
+
+    {
+        let _intervals = Mock::given(method("GET"))
+            .and(path("/api/v1/activity/i123/intervals"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"type": "RECOVERY", "start_index": 1, "end_index": 3, "elapsed_time": 182}
+            ])))
+            .with_priority(1)
+            .expect(1)
+            .mount_as_scoped(&mcp.upstream)
+            .await;
+        let _streams = stream_mock(json!({
+            "time": [118, 119, 300, 301], "velocity_smooth": [null, 4.0, null, null],
+            "heartrate": [170, 170, 130, 130]
+        }))
+        .expect(1)
+        .mount_as_scoped(&mcp.upstream)
+        .await;
+        let analysis = mcp.analyze().await;
+        let narrative = analysis_narrative(&analysis);
+        assert!(narrative.contains("Upstream Interval Reference"));
+        assert!(narrative.contains("spanning recording gaps"));
+        assert!(segment_rows(&analysis, "Recoveries").is_empty());
+        assert!(!analysis.to_string().contains("4:10 /km"));
+    }
 
     {
         let mut negative_time = time.clone();
