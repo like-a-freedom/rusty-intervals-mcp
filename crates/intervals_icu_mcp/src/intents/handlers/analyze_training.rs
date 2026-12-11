@@ -40,7 +40,8 @@ impl IntentHandler for AnalyzeTrainingHandler {
          For unmapped raw endpoints use `discover_raw_data`.\n\n\
          Single: `target_type=\"single\"` with `date` or `activity_id` (plus optional `compare_with_plan`, \
          or `stream_start_s`/`stream_end_s` in `streams` mode). Period: `target_type=\"period\"` with \
-         `period_start=\"2025-04-01\"` and `period_end=\"2025-06-30\"` (plus optional `include_plan_context`, `library_folder_id`). \
+         `period_start=\"2025-04-01\"` and `period_end=\"2025-06-30\"` (Do not use start_date/end_date; \
+         optional `include_plan_context`, `library_folder_id`). \
          Depth (`analysis_type`): `summary`, `detailed`, `intervals`, `streams`."
     }
 

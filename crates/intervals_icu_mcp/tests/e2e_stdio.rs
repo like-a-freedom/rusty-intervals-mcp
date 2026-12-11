@@ -2420,10 +2420,10 @@ fn segment_rows<'a>(analysis: &'a serde_json::Value, title: &str) -> &'a [serde_
     analysis["content"]
         .as_array()
         .unwrap()
-        .windows(2)
-        .find(|pair| pair[0]["markdown"] == title)
-        .and_then(|pair| pair[1]["rows"].as_array())
-        .map_or(&[], Vec::as_slice)
+        .array_windows::<2>()
+        .find(|[first, _]| first["markdown"] == title)
+        .and_then(|[_, second]| second["rows"].as_array())
+        .map_or_default(Vec::as_slice)
 }
 
 #[tokio::test]

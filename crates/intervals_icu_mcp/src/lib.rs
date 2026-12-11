@@ -619,12 +619,12 @@ impl ServerHandler for IntervalsMcpHandler {
 
     fn get_info(&self) -> ServerConfig {
         let instructions = if read_only_query_enabled() {
-            "Intervals.icu MCP server: use the 9 curated coaching tools for all standard analysis, \
+            "Intervals.icu MCP server: use the 9 high-level intents for all standard analysis, \
              recovery, planning, and mutations, plus `intervals-icu://athlete/profile` and \
              `activity://{activity_id}/streams/{power|hr|pace}` resources. Use `discover_raw_data` \
              and `query_raw_data` only for unmapped read-only (GET) JSON endpoints or fields."
         } else {
-            "Intervals.icu MCP server: provides 9 curated coaching tools plus \
+            "Intervals.icu MCP server: provides 9 high-level intents plus \
              `intervals-icu://athlete/profile` and `activity://{activity_id}/streams/{power|hr|pace}` resources."
         };
         ServerConfig::new(

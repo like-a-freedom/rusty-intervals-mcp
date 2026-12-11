@@ -12,7 +12,9 @@ pub(in crate::intents::handlers) fn append_assignment(
     let message = match assignment {
         PlanAssignment::Assigned { plan_id, name, start_date } => {
             let label = name.as_ref().map_or_else(|| format!("Plan {plan_id}"), ToString::to_string);
-            let start = start_date.as_ref().map_or_else(String::new, |date| format!(", start date {date}"));
+            let start = start_date
+                .as_ref()
+                .map_or_default(|date| format!(", start date {date}"));
             format!("Current assigned plan: {label}{start}. This does not establish the workout planned for a specific day. Check the dated calendar event for that.")
         }
         PlanAssignment::NotAssigned => "No current training plan is assigned. Calendar workouts may still exist.".into(),

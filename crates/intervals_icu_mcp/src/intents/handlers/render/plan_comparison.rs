@@ -134,7 +134,7 @@ pub(in crate::intents::handlers) fn append(
         let selection = event_id
             .as_ref()
             .filter(|_| *athlete_selected)
-            .map_or_else(String::new, |id| format!(", and planned_event_id {id}"));
+            .map_or_default(|id| format!(", and planned_event_id {id}"));
         output.next_actions.push(format!(
             "If the calendar is reachable again, repeat analyze_training with target_type 'single', activity_id {}, analysis_type '{analysis_type}', compare_with_plan true{selection}.",
             json!(activity_id),

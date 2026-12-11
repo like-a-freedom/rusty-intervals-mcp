@@ -674,8 +674,8 @@ async fn stream_window_preserves_shared_timestamps_for_both_upstream_shapes() {
         assert_eq!(rows.first().unwrap(), &json!([0.0, 2.4, 132.0]));
         assert_eq!(rows.last().unwrap(), &json!([2423.0, 2.4, 132.0]));
         assert!(
-            rows.windows(2)
-                .all(|pair| pair[0][0].as_f64() < pair[1][0].as_f64())
+            rows.array_windows::<2>()
+                .all(|[a, b]| a[0].as_f64() < b[0].as_f64())
         );
         for row in rows {
             let t = row[0].as_f64().unwrap() as i32;

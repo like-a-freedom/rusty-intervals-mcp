@@ -216,7 +216,7 @@ pub(crate) fn compare(
             local
                 .fartlek_series
                 .as_ref()
-                .map_or(&[][..], |v| v.effort_segments.as_slice()),
+                .map_or_default(|v| v.effort_segments.as_slice()),
             Some(BoundarySource::LocalObserved),
         ),
         _ => (&[][..], None),
