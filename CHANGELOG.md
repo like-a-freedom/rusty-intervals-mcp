@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-11
+
 ### Added
 - Select a single workout or stream window by activity ID. Opt in to calendar comparison for a completed workout, with an explicit event choice when a local date has several candidates.
 - Read the current plan assignment and a scoped workout-folder preview through period analysis. Planning reports show the assignment separately from dated workouts.
