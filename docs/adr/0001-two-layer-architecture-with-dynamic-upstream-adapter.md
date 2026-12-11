@@ -2,9 +2,11 @@
 
 | Field | Value |
 |---|---|
-| **Status** | Accepted |
+| **Status** | Accepted (Amended by [ADR-0013](0013-read-only-dynamic-query-seam.md)) |
 | **Date** | 2026-07-25 |
 | **Deciders** | Architecture review |
+
+> **Amendment note ([ADR-0013](0013-read-only-dynamic-query-seam.md)):** The two-layer architecture, strangler-fig adapter, and the rule that all writes and core coaching workflows stay inside the nine curated intents remain in force. ADR-0013 amends the strict "no `operationId` ever visible" rule by introducing a bounded, strictly `GET`-only **read-only query seam** (`discover_raw_data` and `query_raw_data`) for long-tail read coverage.
 
 ## Context
 

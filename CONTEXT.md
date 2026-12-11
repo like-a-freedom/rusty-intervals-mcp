@@ -14,12 +14,11 @@ multi-tenant) share one execution pipeline.
 
 | Layer | Role | Stability |
 |---|---|---|
-| **Intent layer** (`intents/`) | Public MCP contract: nine curated coaching tools (`plan_training`, `analyze_training`, `modify_training`, `compare_periods`, `assess_recovery`, `manage_profile`, `manage_gear`, `analyze_race`, `track_progress`). `IntentRouter` is the only source of `rmcp::model::Tool` definitions. | Stable. Curated. Survives upstream API drift. |
-| **Dynamic upstream adapter** (`dynamic/`) | Private capability catalogue: fetches, parses, caches the live OpenAPI spec from `/api/v1/docs`, exposes operation metadata, and dispatches HTTP calls for the intent layer. | Adapts. Reflects current upstream shape. Not visible to MCP clients. |
+| **Intent layer** (`intents/`) | Primary public MCP contract: nine curated coaching tools (`plan_training`, `analyze_training`, `modify_training`, `compare_periods`, `assess_recovery`, `manage_profile`, `manage_gear`, `analyze_race`, `track_progress`) handling all deterministic coaching analytics and all writes. `IntentRouter` owns intent tool definitions and dispatch. | Stable. Curated. Survives upstream API drift. |
+| **Read-only query seam** (`dynamic/` read surface) | Secondary public MCP contract: two strictly read-only JSON tools (`discover_raw_data`, `query_raw_data`) exposing long-tail upstream `GET` operations and raw fields when the nine intents are insufficient. Enabled by default; can be disabled via `MCP_READ_ONLY_QUERY_ENABLED=false`. | Bounded. Read-only. Redacted and size-capped. |
+| **Dynamic upstream adapter** (`dynamic/`) | Internal capability catalogue: fetches, parses, caches the live OpenAPI spec from `/api/v1/docs` (with build-time fallback), exposes operation metadata, and dispatches HTTP calls for both the intent layer and the read-only query seam. | Adapts. Reflects current upstream shape. Write operations are never exposed directly to MCP clients. |
 
-The two layers connect via an `IntervalsClient` adapter: the typed trait stays
-as the intent-side contract; the dynamic runtime is the wire-side transport.
-See ADR-0001.
+The intent layer and dynamic adapter connect via an `IntervalsClient` adapter: the typed trait stays as the intent-side contract; the dynamic runtime is the wire-side transport. See [ADR-0001](docs/adr/0001-two-layer-architecture-with-dynamic-upstream-adapter.md) and [ADR-0013](docs/adr/0013-read-only-dynamic-query-seam.md).
 
 ## Vocabulary
 
@@ -28,11 +27,20 @@ See ADR-0001.
 - **Intent** — a coaching capability exposed to the LLM host. Has a curated
   name, input schema, output schema, and handler. Never derived from an
   upstream operation id.
-- **Capability boundary** — the public MCP surface. Crossed only by
-  `tools/list` and `tools/call`. Enforced by `IntentRouter`.
+- **Capability boundary** — the public MCP surface crossed by `tools/list` and
+  `tools/call`. Consists of the nine curated intents (owned by `IntentRouter`)
+  plus the two read-only query seam tools (`discover_raw_data`,
+  `query_raw_data`, when enabled). All mutating capabilities remain exclusively
+  inside curated intents.
+- **Read-only query seam** — the bounded, `GET`-only MCP surface
+  (`discover_raw_data`, `query_raw_data`) that lets agents discover and fetch
+  unmapped Intervals.icu JSON read operations and raw fields with projection,
+  pagination, secret redaction, and response size limits. Never executes writes
+  or file downloads. See [ADR-0013](docs/adr/0013-read-only-dynamic-query-seam.md).
 - **Upstream operation** — a single HTTP operation in the Intervals.icu API,
-  identified by its OpenAPI `operationId`. Private. May be invoked by the
-  intent layer through the dynamic adapter.
+  identified by its OpenAPI `operationId`. Write and binary operations stay
+  private; eligible JSON `GET` operations may be discovered and queried through
+  the read-only query seam.
 - **Dynamic adapter** — the private component that turns an upstream operation
   id into an actual HTTP call. Lives behind `IntervalsClient`, never in front.
 - **Strangler fig** — the migration pattern: typed `IntervalsClient` methods
