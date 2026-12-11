@@ -1064,3 +1064,60 @@ async fn test_execute_suggestions_includes_nutrition_when_missing() {
     let output = result.unwrap();
     assert!(output.suggestions.iter().any(|s| s.contains("nutrition")));
 }
+
+#[tokio::test]
+async fn test_execute_explicit_historical_race_date_removes_60_day_cap() {
+    let target = chrono::Utc::now().date_naive() - chrono::Duration::days(180);
+    let date = target.format("%Y-%m-%d").to_string();
+    let mock = make_minimal_client("race-180", &format!("{date}T07:00:00"), "Autumn Marathon");
+    let calls = mock.activity_calls.clone();
+    let client = Arc::new(mock);
+
+    let output = AnalyzeRaceHandler::new()
+        .execute(json!({"date": date}), client, None)
+        .await
+        .unwrap();
+
+    assert_eq!(calls.lock().unwrap().as_slice(), &[(None, Some(187))]);
+    let content_str = format!("{:?}", output.content);
+    assert!(content_str.contains("Autumn Marathon"), "{content_str}");
+}
+
+#[tokio::test]
+async fn test_execute_last_race_searches_365_day_window() {
+    let race_date = (chrono::Utc::now().date_naive() - chrono::Duration::days(240))
+        .format("%Y-%m-%d")
+        .to_string();
+    let mock = make_minimal_client("race-240", &format!("{race_date}T08:00:00"), "Spring 10K");
+    let calls = mock.activity_calls.clone();
+    let client = Arc::new(mock);
+
+    let output = AnalyzeRaceHandler::new()
+        .execute(json!({"date": "last_race"}), client, None)
+        .await
+        .unwrap();
+
+    assert_eq!(calls.lock().unwrap().as_slice(), &[(Some(500), Some(365))]);
+    let content_str = format!("{:?}", output.content);
+    assert!(content_str.contains("Spring 10K"), "{content_str}");
+}
+
+#[tokio::test]
+async fn test_execute_description_search_without_date_uses_365_day_window() {
+    let mock = make_minimal_client("race-desc", "2026-04-10T08:00:00", "City Half Marathon");
+    let calls = mock.activity_calls.clone();
+    let client = Arc::new(mock);
+
+    let output = AnalyzeRaceHandler::new()
+        .execute(
+            json!({"description_contains": "Half Marathon"}),
+            client,
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(calls.lock().unwrap().as_slice(), &[(Some(500), Some(365))]);
+    let content_str = format!("{:?}", output.content);
+    assert!(content_str.contains("City Half Marathon"), "{content_str}");
+}

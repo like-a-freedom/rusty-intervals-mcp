@@ -1,7 +1,6 @@
 use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput};
 use async_trait::async_trait;
-#[cfg(test)]
-use chrono::NaiveDate;
+use chrono::{NaiveDate, Utc};
 use intervals_icu_client::IntervalsClient;
 use serde_json::{Value, json};
 /// Analyze Race Intent Handler
@@ -103,8 +102,9 @@ impl IntentHandler for AnalyzeRaceHandler {
             .and_then(Value::as_bool)
             .unwrap_or(true);
 
+        let (limit, days_back) = race_lookback_params(date, Utc::now().date_naive())?;
         let activities = client
-            .get_recent_activities(Some(50), Some(60))
+            .get_recent_activities(limit, days_back)
             .await
             .map_err(|error| IntentError::api(format!("Failed to fetch activities: {error}")))?;
         let race = selection::select_race(&activities, date, description_filter)?;
@@ -159,6 +159,26 @@ impl IntentHandler for AnalyzeRaceHandler {
 impl Default for AnalyzeRaceHandler {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn race_lookback_params(
+    date: Option<&str>,
+    today: NaiveDate,
+) -> Result<(Option<u32>, Option<i32>), IntentError> {
+    match date {
+        Some(raw) if raw != "last_race" => {
+            let target_date = selection::parse_requested_date(raw)?;
+            let days = (today - target_date).num_days().max(0);
+            let days_back = i32::try_from(days)
+                .ok()
+                .and_then(|d| d.checked_add(7))
+                .ok_or_else(|| {
+                    IntentError::validation(format!("Race date '{raw}' is too far in the past"))
+                })?;
+            Ok((None, Some(days_back)))
+        }
+        _ => Ok((Some(500), Some(365))),
     }
 }
 
