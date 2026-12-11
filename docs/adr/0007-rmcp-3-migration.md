@@ -1,6 +1,6 @@
 # ADR-0007: Upgrade `rmcp` from 2.x to 3.1
 
-- **Status**: Accepted
+- **Status**: Accepted (Amended by [ADR-0014](0014-native-rmcp-and-mcp-spec-alignment.md))
 - **Date**: 2026-08-02
 - **Authors**: rusty_intervals_mcp maintainers
 
