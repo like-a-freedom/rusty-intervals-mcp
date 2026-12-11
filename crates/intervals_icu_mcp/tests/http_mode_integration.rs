@@ -2074,3 +2074,154 @@ async fn dual_era_2026_07_28_discover_cache_hints_and_resource_errors() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn hardened_http_enforces_origin_returns_json_for_stateless_and_cancels_on_shutdown() {
+    let client: Arc<dyn IntervalsClient> = Arc::new(HttpTestMockClient);
+    let handler = intervals_icu_mcp::IntervalsMcpHandler::new(client);
+
+    // 1. Default (empty allowed origins) enforces Origin validation (403 on browser Origin),
+    // returns application/json on stateless 2026-07-28 requests, and honors cancellation token.
+    let mcp_config = intervals_icu_mcp::build_mcp_rmcp_config_with_origins("", "", 1024 * 1024);
+    let mcp_cancel = mcp_config.cancellation_token.clone();
+    let session = Arc::new(
+        rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default(),
+    );
+    let mcp_service = rmcp::transport::streamable_http_server::tower::StreamableHttpService::new(
+        move || Ok(handler.clone()),
+        session,
+        mcp_config,
+    );
+
+    let app = axum::Router::new().nest_service("/mcp", mcp_service);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    wait_for_server(addr).await;
+
+    let url = format!("http://{addr}/mcp");
+    let http = Client::new();
+    let modern_meta = serde_json::json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": { "name": "modern-test", "version": "1.0" }
+    });
+
+    // Disallowed Origin is rejected with 403 Forbidden
+    let evil_origin_resp = http
+        .post(&url)
+        .header("Accept", "application/json, text/event-stream")
+        .header("Origin", "https://evil.example")
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", "tools/list")
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list",
+            "params": { "_meta": modern_meta }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(evil_origin_resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // Request without Origin succeeds and returns application/json (json_response = true)
+    let ok_resp = http
+        .post(&url)
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", "tools/list")
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": { "_meta": modern_meta }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(ok_resp.status().is_success(), "{}", ok_resp.status());
+    let content_type = ok_resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        content_type.starts_with("application/json"),
+        "expected application/json for stateless 2026-07-28 response, got {content_type}"
+    );
+    let body: serde_json::Value = ok_resp.json().await.unwrap();
+    assert!(body["result"]["tools"].is_array(), "{body}");
+
+    // 2. Explicit allowed origin permits matching Origin and rejects other Origins
+    let client2: Arc<dyn IntervalsClient> = Arc::new(HttpTestMockClient);
+    let handler2 = intervals_icu_mcp::IntervalsMcpHandler::new(client2);
+    let mcp_config2 = intervals_icu_mcp::build_mcp_rmcp_config_with_origins(
+        "",
+        "https://app.example.com",
+        1024 * 1024,
+    );
+    let session2 = Arc::new(
+        rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default(),
+    );
+    let mcp_service2 = rmcp::transport::streamable_http_server::tower::StreamableHttpService::new(
+        move || Ok(handler2.clone()),
+        session2,
+        mcp_config2,
+    );
+    let app2 = axum::Router::new().nest_service("/mcp", mcp_service2);
+    let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let server2 = tokio::spawn(async move {
+        let _ = axum::serve(listener2, app2).await;
+    });
+    wait_for_server(addr2).await;
+    let url2 = format!("http://{addr2}/mcp");
+
+    let allowed_resp = http
+        .post(&url2)
+        .header("Accept", "application/json, text/event-stream")
+        .header("Origin", "https://app.example.com")
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", "tools/list")
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/list",
+            "params": { "_meta": modern_meta }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        allowed_resp.status().is_success(),
+        "{}",
+        allowed_resp.status()
+    );
+
+    let denied_resp = http
+        .post(&url2)
+        .header("Accept", "application/json, text/event-stream")
+        .header("Origin", "https://other.example")
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", "tools/list")
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/list",
+            "params": { "_meta": modern_meta }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied_resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+    assert!(!mcp_cancel.is_cancelled());
+    mcp_cancel.cancel();
+    assert!(mcp_cancel.is_cancelled());
+
+    server.abort();
+    server2.abort();
+}

@@ -64,7 +64,8 @@ mod observability;
 
 pub use http_middleware::{ClientIp, RequestId};
 pub use http_server::{
-    apply_public_base_path, build_mcp_rmcp_config, normalize_base_path, run_http_server,
+    apply_public_base_path, build_mcp_rmcp_config, build_mcp_rmcp_config_with_origins,
+    normalize_base_path, run_http_server,
 };
 pub use observability::init_tracing;
 

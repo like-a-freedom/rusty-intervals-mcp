@@ -15,7 +15,10 @@ use crate::token_registry;
 
 /// Resolve once a shutdown signal arrives, recording the signal time so the
 /// caller can measure how long draining in-flight requests took.
-async fn shutdown_signal(signal_at: Arc<std::sync::OnceLock<std::time::Instant>>) {
+async fn shutdown_signal(
+    signal_at: Arc<std::sync::OnceLock<std::time::Instant>>,
+    on_shutdown: impl FnOnce() + Send + 'static,
+) {
     #[cfg(unix)]
     let reason = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
         Ok(mut sigterm) => tokio::select! {
@@ -33,6 +36,7 @@ async fn shutdown_signal(signal_at: Arc<std::sync::OnceLock<std::time::Instant>>
         "ctrl_c"
     };
     let _ = signal_at.set(std::time::Instant::now());
+    on_shutdown();
     tracing::info!(
         signal = reason,
         "shutdown signal received, draining in-flight requests"
@@ -62,6 +66,7 @@ struct HttpServerConfig {
     cookie_secure: bool,
     base_path: String,
     allowed_hosts: String,
+    allowed_origins: String,
 }
 
 impl HttpServerConfig {
@@ -92,6 +97,7 @@ impl HttpServerConfig {
             cookie_secure: get("MCP_COOKIE_SECURE").is_none_or(|v| v != "false" && v != "0"),
             base_path: normalize_base_path(&get("MCP_PUBLIC_BASE_PATH").unwrap_or_default()),
             allowed_hosts: get("MCP_ALLOWED_HOSTS").unwrap_or_default(),
+            allowed_origins: get("MCP_ALLOWED_ORIGINS").unwrap_or_default(),
         }
     }
 
@@ -133,7 +139,7 @@ pub async fn run_http_server(
 
     let handler = IntervalsMcpHandler::new_multi_tenant_with_journal(operation_journal)?;
 
-    let app = build_app(handler, app_state, &config, max_body_size);
+    let (app, mcp_shutdown) = build_app_with_shutdown(handler, app_state, &config, max_body_size);
 
     // Configuration summary as one auditable event (values only, never secrets).
     tracing::info!(
@@ -152,7 +158,12 @@ pub async fn run_http_server(
     let listener = bind_listener(address, config.idle_timeout)?;
     let signal_at: Arc<std::sync::OnceLock<std::time::Instant>> =
         Arc::new(std::sync::OnceLock::new());
-    serve_with_shutdown(listener, app, shutdown_signal(Arc::clone(&signal_at))).await?;
+    serve_with_shutdown(
+        listener,
+        app,
+        shutdown_signal(Arc::clone(&signal_at), mcp_shutdown),
+    )
+    .await?;
 
     let drain_ms = signal_at
         .get()
@@ -164,12 +175,22 @@ pub async fn run_http_server(
 
 /// Assemble the complete application router: root redirect, auth, operator UI,
 /// MCP endpoint, health, and metrics, mounted under the public base path.
+#[cfg(test)]
 fn build_app(
     handler: IntervalsMcpHandler,
     app_state: Arc<auth::AppState>,
     config: &HttpServerConfig,
     max_body_size: usize,
 ) -> axum::Router {
+    build_app_with_shutdown(handler, app_state, config, max_body_size).0
+}
+
+fn build_app_with_shutdown(
+    handler: IntervalsMcpHandler,
+    app_state: Arc<auth::AppState>,
+    config: &HttpServerConfig,
+    max_body_size: usize,
+) -> (axum::Router, Box<dyn FnOnce() + Send + 'static>) {
     let request_timeout = config.request_timeout;
     if !config.base_path.is_empty() {
         tracing::info!(
@@ -219,7 +240,12 @@ fn build_app(
         rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default(),
     ));
 
-    let mcp_rmcp_config = build_mcp_rmcp_config(&config.allowed_hosts);
+    let mcp_rmcp_config = build_mcp_rmcp_config_with_origins(
+        &config.allowed_hosts,
+        &config.allowed_origins,
+        max_body_size,
+    );
+    let mcp_shutdown = mcp_rmcp_config.cancellation_token.clone();
     let mcp_service = rmcp::transport::streamable_http_server::tower::StreamableHttpService::new(
         move || Ok(handler.clone()),
         session,
@@ -274,7 +300,10 @@ fn build_app(
         .layer(axum::middleware::from_fn(metrics::metrics_middleware))
         .layer(axum::middleware::from_fn(request_id_middleware));
 
-    apply_public_base_path(app, &config.base_path)
+    (
+        apply_public_base_path(app, &config.base_path),
+        Box::new(move || mcp_shutdown.cancel()),
+    )
 }
 
 /// Create a TCP listener on `address` with keepalive to prevent idle
@@ -312,22 +341,59 @@ async fn serve_with_shutdown(
     .await
 }
 
+/// Build the rmcp `StreamableHttpServerConfig`, applying allowed hosts,
+/// allowed origins, `json_response: true`, and `max_request_body_bytes`.
+///
+/// - When `allowed_hosts_input` is empty, uses the rmcp default
+///   (`localhost`, `127.0.0.1`, `::1`) for DNS-rebinding protection.
+/// - When `allowed_origins_input` is empty, calls `enforce_origin_validation()`
+///   so any request bearing an `Origin` header is rejected with `403 Forbidden`,
+///   while non-browser MCP clients without `Origin` continue to pass.
+/// - When `allowed_origins_input` is non-empty, parses comma-separated origins
+///   (with whitespace trimming) into `with_allowed_origins(...)`.
+pub fn build_mcp_rmcp_config_with_origins(
+    allowed_hosts_input: &str,
+    allowed_origins_input: &str,
+    max_body_size: usize,
+) -> rmcp::transport::streamable_http_server::tower::StreamableHttpServerConfig {
+    let mut cfg =
+        rmcp::transport::streamable_http_server::tower::StreamableHttpServerConfig::default()
+            .with_json_response(true)
+            .with_max_request_body_bytes(max_body_size);
+
+    let hosts: Vec<String> = allowed_hosts_input
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    if !hosts.is_empty() {
+        cfg = cfg.with_allowed_hosts(hosts);
+    }
+
+    let origins: Vec<String> = allowed_origins_input
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    if origins.is_empty() {
+        cfg = cfg.enforce_origin_validation();
+    } else {
+        cfg = cfg.with_allowed_origins(origins);
+    }
+
+    cfg
+}
+
 /// Build the rmcp `StreamableHttpServerConfig`, applying allowed hosts from env.
 ///
-/// When `allowed_hosts_input` is empty, uses the rmcp default (localhost, 127.0.0.1, ::1)
-/// for DNS-rebinding protection. When non-empty, parses comma-separated hostnames
-/// (with whitespace trimming) and sets them as the only allowed `Host` header values.
-///
-/// This function is separate so it can be unit-tested without env mocks.
+/// Backward-compatible wrapper around [`build_mcp_rmcp_config_with_origins`]
+/// using default Origin enforcement and 1 MiB body cap.
 pub fn build_mcp_rmcp_config(
     allowed_hosts_input: &str,
 ) -> rmcp::transport::streamable_http_server::tower::StreamableHttpServerConfig {
-    if allowed_hosts_input.is_empty() {
-        rmcp::transport::streamable_http_server::tower::StreamableHttpServerConfig::default()
-    } else {
-        rmcp::transport::streamable_http_server::tower::StreamableHttpServerConfig::default()
-            .with_allowed_hosts(allowed_hosts_input.split(',').map(|s| s.trim().to_string()))
-    }
+    build_mcp_rmcp_config_with_origins(allowed_hosts_input, "", 1024 * 1024)
 }
 
 /// Normalize a public base path from configuration.
@@ -702,6 +768,7 @@ mod tests {
         assert!(config.cookie_secure);
         assert_eq!(config.base_path, "");
         assert_eq!(config.allowed_hosts, "");
+        assert_eq!(config.allowed_origins, "");
     }
 
     #[test]
@@ -716,6 +783,10 @@ mod tests {
             ("MCP_COOKIE_SECURE", "false"),
             ("MCP_PUBLIC_BASE_PATH", "/intervals/"),
             ("MCP_ALLOWED_HOSTS", "a.example, b.example"),
+            (
+                "MCP_ALLOWED_ORIGINS",
+                "https://app.example.com, http://localhost:*",
+            ),
         ]);
         assert_eq!(config.jwt_ttl_seconds, 120);
         assert_eq!(config.request_timeout, std::time::Duration::from_secs(5));
@@ -726,6 +797,33 @@ mod tests {
         assert!(!config.cookie_secure);
         assert_eq!(config.base_path, "/intervals");
         assert_eq!(config.allowed_hosts, "a.example, b.example");
+        assert_eq!(
+            config.allowed_origins,
+            "https://app.example.com, http://localhost:*"
+        );
+    }
+
+    #[test]
+    fn build_mcp_rmcp_config_with_origins_enforces_security_and_body_cap() {
+        let cfg = super::build_mcp_rmcp_config_with_origins("", "", 256 * 1024);
+        assert!(cfg.json_response);
+        assert_eq!(cfg.max_request_body_bytes, 256 * 1024);
+        assert!(cfg.allowed_origins.is_empty());
+
+        let cfg_with_origins = super::build_mcp_rmcp_config_with_origins(
+            "api.example.com",
+            "https://app.example.com, https://admin.example.com",
+            512 * 1024,
+        );
+        assert!(cfg_with_origins.json_response);
+        assert_eq!(cfg_with_origins.max_request_body_bytes, 512 * 1024);
+        assert_eq!(
+            cfg_with_origins.allowed_origins,
+            vec![
+                "https://app.example.com".to_string(),
+                "https://admin.example.com".to_string(),
+            ]
+        );
     }
 
     #[test]
