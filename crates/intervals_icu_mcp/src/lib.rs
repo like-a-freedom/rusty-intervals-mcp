@@ -18,11 +18,11 @@ use std::sync::{Arc, Mutex};
 
 use rmcp::ErrorData;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, GetPromptRequestParams, GetPromptResponse,
-    GetPromptResult, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult,
-    ListToolsResult, PaginatedRequestParams, Prompt, PromptArgument, PromptMessage,
-    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, ResourceContents, Role,
-    ServerCapabilities, ServerConfig,
+    CallToolRequestParams, CallToolResponse, CompleteRequestParams, CompleteResult, CompletionInfo,
+    GetPromptRequestParams, GetPromptResponse, GetPromptResult, ListPromptsResult,
+    ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+    Prompt, PromptArgument, PromptMessage, ReadResourceRequestParams, ReadResourceResponse,
+    ReadResourceResult, Reference, ResourceContents, Role, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
@@ -730,6 +730,7 @@ impl ServerHandler for IntervalsMcpHandler {
                 .enable_tools()
                 .enable_resources()
                 .enable_prompts()
+                .enable_completions()
                 .build(),
         )
         .with_server_info(server_implementation_info())
@@ -979,6 +980,91 @@ impl ServerHandler for IntervalsMcpHandler {
         Ok(GetPromptResult::new(messages)
             .with_description(rendered.description)
             .into())
+    }
+
+    async fn complete(
+        &self,
+        request: CompleteRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CompleteResult, ErrorData> {
+        metrics::record_mcp_method_call("completion/complete");
+        match request.r#ref {
+            Reference::Prompt(prompt_ref) => {
+                let candidates = intents::prompts::prompt_argument_candidates(
+                    &prompt_ref.name,
+                    &request.argument.name,
+                )
+                .iter()
+                .map(|value| (*value).to_string());
+                let (values, total, has_more) = intents::prompts::filter_completion_values(
+                    candidates,
+                    &request.argument.value,
+                    CompletionInfo::MAX_VALUES,
+                );
+                let info = CompletionInfo::with_pagination(values, Some(total), has_more)
+                    .map_err(|err| ErrorData::internal_error(err, None))?;
+                Ok(CompleteResult::new(info))
+            }
+            Reference::Resource(resource_ref) => {
+                if request.argument.name != "activity_id"
+                    || !resource_ref.uri.starts_with("activity://")
+                {
+                    let info = CompletionInfo::with_all_values(Vec::new())
+                        .map_err(|err| ErrorData::internal_error(err, None))?;
+                    return Ok(CompleteResult::new(info));
+                }
+
+                let client = match self.client_for_extensions(&context.extensions) {
+                    Some(client) => client,
+                    None if Self::request_credentials(&context.extensions).is_some() => {
+                        return Err(ErrorData::internal_error(
+                            "failed to create request client",
+                            None,
+                        ));
+                    }
+                    None => self.client.clone(),
+                };
+
+                let fetch = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    client.get_recent_activities(Some(30), Some(90)),
+                )
+                .await;
+
+                let activities = match fetch {
+                    Ok(Ok(activities)) => activities,
+                    Ok(Err(err)) => {
+                        tracing::debug!(
+                            error = %err,
+                            uri = %resource_ref.uri,
+                            "activity_id completion fetch failed; returning empty suggestions"
+                        );
+                        Vec::new()
+                    }
+                    Err(_) => {
+                        tracing::debug!(
+                            uri = %resource_ref.uri,
+                            "activity_id completion fetch timed out; returning empty suggestions"
+                        );
+                        Vec::new()
+                    }
+                };
+
+                let (values, total, has_more) = intents::prompts::filter_completion_values(
+                    activities.into_iter().map(|activity| activity.id),
+                    &request.argument.value,
+                    CompletionInfo::MAX_VALUES,
+                );
+                let info = CompletionInfo::with_pagination(values, Some(total), has_more)
+                    .map_err(|err| ErrorData::internal_error(err, None))?;
+                Ok(CompleteResult::new(info))
+            }
+            _ => {
+                let info = CompletionInfo::with_all_values(Vec::new())
+                    .map_err(|err| ErrorData::internal_error(err, None))?;
+                Ok(CompleteResult::new(info))
+            }
+        }
     }
 
     async fn list_resources(

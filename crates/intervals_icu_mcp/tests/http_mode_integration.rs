@@ -2239,3 +2239,99 @@ async fn hardened_http_enforces_origin_returns_json_for_stateless_and_cancels_on
     server.abort();
     server2.abort();
 }
+
+#[tokio::test]
+async fn http_completions_are_tenant_isolated_per_athlete() {
+    let upstream = MockServer::start().await;
+    for (athlete, act_id) in [("i111111", "act-alpha-1"), ("i222222", "act-beta-2")] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/athlete/{athlete}/activities")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {
+                    "id": act_id,
+                    "name": "Tenant Run",
+                    "start_date_local": "2026-12-01T07:00:00"
+                }
+            ])))
+            .mount(&upstream)
+            .await;
+    }
+
+    let key = intervals_icu_mcp::auth::MasterKeyConfig::from_hex(&test_master_key_hex()).unwrap();
+    let state = Arc::new(AppState {
+        jwt_manager: Arc::new(JwtManager::from_master_key(&key)),
+        jwt_ttl_seconds: 3600,
+        base_url: upstream.uri(),
+        tokens: TokenRegistry::in_memory(),
+    });
+    let token_a = state
+        .issue_recorded_token("i111111", "test_key_a", 3600)
+        .await
+        .unwrap()
+        .token;
+    let token_b = state
+        .issue_recorded_token("i222222", "test_key_b", 3600)
+        .await
+        .unwrap()
+        .token;
+
+    let handler = intervals_icu_mcp::IntervalsMcpHandler::new_multi_tenant().unwrap();
+    let sessions = Arc::new(
+        rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default(),
+    );
+    let mcp_config = intervals_icu_mcp::build_mcp_rmcp_config("");
+    let service = rmcp::transport::streamable_http_server::tower::StreamableHttpService::new(
+        move || -> Result<_, std::io::Error> { Ok(handler.clone()) },
+        sessions,
+        mcp_config,
+    );
+    let app = axum::Router::new()
+        .nest_service("/mcp", service)
+        .layer(axum::Extension(HttpBaseUrl(upstream.uri())))
+        .layer(axum::middleware::from_fn_with_state(state, auth_middleware));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    wait_for_server(addr).await;
+
+    let http = Client::new();
+    let url = format!("http://{addr}/mcp");
+    let modern_meta = serde_json::json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": { "name": "tenant-test", "version": "1.0" }
+    });
+
+    for (token, expected_id) in [(&token_a, "act-alpha-1"), (&token_b, "act-beta-2")] {
+        let resp = http
+            .post(&url)
+            .bearer_auth(token)
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", "2026-07-28")
+            .header("Mcp-Method", "completion/complete")
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "completion/complete",
+                "params": {
+                    "_meta": modern_meta,
+                    "ref": { "type": "ref/resource", "uri": "activity://{activity_id}/streams/hr" },
+                    "argument": { "name": "activity_id", "value": "act-" }
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        let status = resp.status();
+        let text = resp.text().await.unwrap();
+        assert!(status.is_success(), "{status}: {text}");
+        let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            body["result"]["completion"]["values"],
+            serde_json::json!([expected_id]),
+            "unexpected completion payload: {body}"
+        );
+    }
+
+    server.abort();
+}

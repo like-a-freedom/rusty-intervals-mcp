@@ -2937,3 +2937,81 @@ async fn stdio_exposes_curated_coaching_prompts_and_validates_arguments() {
 
     service.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn stdio_supports_prompt_and_activity_resource_completions() {
+    use rmcp::model::{ArgumentInfo, CompleteRequestParams, Reference};
+
+    let state = tempfile::tempdir().unwrap();
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/activities"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {
+                "id": "act-run-1001",
+                "name": "Morning Run",
+                "start_date_local": "2026-12-01T07:00:00"
+            },
+            {
+                "id": "act-run-1002",
+                "name": "Threshold Intervals",
+                "start_date_local": "2026-12-02T07:00:00"
+            },
+            {
+                "id": "bike-2001",
+                "name": "Endurance Ride",
+                "start_date_local": "2026-12-03T08:00:00"
+            }
+        ])))
+        .mount(&upstream)
+        .await;
+
+    let transport = TokioChildProcess::new(stdio_command(
+        &state.path().join("state.sqlite3"),
+        &upstream.uri(),
+        "i111",
+    ))
+    .unwrap();
+    let service = ().serve(transport).await.unwrap();
+
+    assert!(
+        service
+            .peer_info()
+            .expect("peer info")
+            .capabilities
+            .completions
+            .is_some(),
+        "completions capability must be enabled"
+    );
+
+    // 1. Prompt argument completion
+    let prompt_completion = service
+        .complete(CompleteRequestParams::new(
+            Reference::for_prompt("readiness_check"),
+            ArgumentInfo::new("target_activity", "t"),
+        ))
+        .await
+        .expect("prompt completion");
+    assert_eq!(
+        prompt_completion.completion.values,
+        vec!["tempo", "threshold"]
+    );
+    assert_eq!(prompt_completion.completion.has_more, Some(false));
+
+    // 2. Resource template completion for activity_id
+    let resource_completion = service
+        .complete(CompleteRequestParams::new(
+            Reference::for_resource("activity://{activity_id}/streams/power"),
+            ArgumentInfo::new("activity_id", "ACT-"),
+        ))
+        .await
+        .expect("resource completion");
+    assert_eq!(
+        resource_completion.completion.values,
+        vec!["act-run-1001", "act-run-1002"]
+    );
+    assert_eq!(resource_completion.completion.total, Some(2));
+    assert_eq!(resource_completion.completion.has_more, Some(false));
+
+    service.cancel().await.unwrap();
+}
