@@ -190,6 +190,7 @@ impl Default for AssessRecoveryHandler {
 mod tests {
     use super::*;
     use crate::domains::coach::FitnessMetrics;
+    use crate::intents::ContentBlock;
     use crate::test_support::content_text;
     use crate::test_support::mock::MockIntervalsClient;
     use intervals_icu_client::{ActivitySummary, IntervalsError};
@@ -1673,5 +1674,118 @@ mod tests {
         let content_str = content_text(&output.content);
         assert!(content_str.contains("None detected"));
         assert!(!content_str.contains("Red Flags Detected"));
+    }
+
+    #[tokio::test]
+    async fn test_execute_full_wellness_renders_daily_table_extended_metrics_and_notes() {
+        let handler = AssessRecoveryHandler::new();
+        let client = Arc::new(
+            MockIntervalsClient::builder()
+                .with_fitness_summary(json!({"fitness": 70.0, "fatigue": 60.0, "form": 10.0}))
+                .with_wellness(json!([
+                    {
+                        "id": "2026-05-19",
+                        "sleepSecs": 27000,
+                        "restingHR": 51,
+                        "hrv": 64.0,
+                        "soreness": 2,
+                        "fatigue": 3,
+                        "mood": 4,
+                        "readiness": 7.5,
+                        "weight": 69.5,
+                        "sleepScore": 82,
+                        "injury": 1,
+                        "motivation": 4,
+                        "comments": "Legs a bit heavy"
+                    },
+                    {
+                        "id": "2026-05-20",
+                        "sleepSecs": 28800,
+                        "restingHR": 49,
+                        "hrv": 70.0,
+                        "soreness": 1,
+                        "fatigue": 2,
+                        "mood": 5,
+                        "readiness": 8.5,
+                        "weight": 69.2,
+                        "sleepScore": 88,
+                        "injury": 1,
+                        "motivation": 5,
+                        "comments": ""
+                    }
+                ]))
+                .with_activities(vec![ActivitySummary {
+                    id: "act-1".into(),
+                    name: Some("Easy Run".into()),
+                    start_date_local: "2026-05-20".into(),
+                    ..Default::default()
+                }]),
+        );
+
+        let output = handler.execute(json!({}), client, None).await.unwrap();
+        let content_str = content_text(&output.content);
+
+        assert!(content_str.contains("Soreness"));
+        assert!(content_str.contains("Injury"));
+        assert!(content_str.contains("Motivation"));
+        assert!(content_str.contains("Weight"));
+        assert!(content_str.contains("69.2 kg"));
+        assert!(content_str.contains("Sleep Score"));
+        assert!(content_str.contains("Daily Wellness (Last 7 Days)"));
+        assert!(content_str.contains("2026-05-19"));
+        assert!(content_str.contains("2026-05-20"));
+        assert!(content_str.contains("Wellness Notes"));
+        assert!(content_str.contains("2026-05-19: Legs a bit heavy"));
+    }
+
+    #[tokio::test]
+    async fn test_execute_sparse_wellness_omits_empty_columns_and_empty_notes() {
+        let handler = AssessRecoveryHandler::new();
+        let client = Arc::new(
+            MockIntervalsClient::builder()
+                .with_fitness_summary(json!({"form": 10.0}))
+                .with_wellness(json!([
+                    {
+                        "id": "2026-05-20",
+                        "sleepSecs": 28800,
+                        "restingHR": 50,
+                        "hrv": 66.0,
+                        "comments": "   "
+                    }
+                ]))
+                .with_activities(vec![ActivitySummary {
+                    id: "act-1".into(),
+                    name: Some("Easy Run".into()),
+                    start_date_local: "2026-05-20".into(),
+                    ..Default::default()
+                }]),
+        );
+
+        let output = handler.execute(json!({}), client, None).await.unwrap();
+        let content_str = content_text(&output.content);
+
+        assert!(content_str.contains("Daily Wellness (Last 7 Days)"));
+        assert!(content_str.contains("2026-05-20"));
+        assert!(!content_str.contains("Soreness"));
+        assert!(!content_str.contains("Injury"));
+        assert!(!content_str.contains("Motivation"));
+        assert!(!content_str.contains("Weight"));
+        assert!(!content_str.contains("Sleep Score"));
+        assert!(!content_str.contains("Wellness Notes"));
+
+        let daily_table = output
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Table { headers, .. }
+                    if headers.first().map(String::as_str) == Some("Date") =>
+                {
+                    Some(headers)
+                }
+                _ => None,
+            })
+            .next()
+            .expect("expected daily wellness table");
+        assert_eq!(daily_table, &vec!["Date", "Sleep", "RHR", "HRV"]);
     }
 }

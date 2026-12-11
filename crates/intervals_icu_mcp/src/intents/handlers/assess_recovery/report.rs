@@ -20,6 +20,7 @@ pub(super) fn render_recovery_report(input: &RecoveryRenderInput<'_>) -> Vec<Con
     let fitness = context.metrics.fitness.clone().unwrap_or_default();
 
     let mut content = render_recovery_summary(input, &wellness, &fitness);
+    content.extend(render_daily_wellness(&wellness));
     content.extend(render_personal_baselines(&wellness));
     content.push(render_ade_assessment(context));
     content.extend(render_red_flags(input.include_red_flags, input.red_flags));
@@ -67,6 +68,20 @@ fn render_recovery_summary(
         ));
     }
 
+    content
+}
+
+fn render_daily_wellness(wellness: &crate::domains::coach::WellnessMetrics) -> Vec<ContentBlock> {
+    let mut content = Vec::new();
+    if let Some((headers, rows)) = super::recovery_rows::build_daily_wellness_table(wellness) {
+        content.push(ContentBlock::markdown(
+            "Daily Wellness (Last 7 Days)".to_string(),
+        ));
+        content.push(ContentBlock::table(headers, rows));
+    }
+    if let Some(notes) = super::recovery_rows::build_wellness_notes(wellness) {
+        content.push(ContentBlock::markdown(notes));
+    }
     content
 }
 

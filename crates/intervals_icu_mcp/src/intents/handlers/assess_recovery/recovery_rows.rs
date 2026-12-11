@@ -6,7 +6,7 @@
 //! thresholds from [`crate::engines::coach_guidance`] for the status icons.
 
 use crate::content::date::NA;
-use crate::domains::coach::{FitnessMetrics, WellnessMetrics};
+use crate::domains::coach::{DailyWellnessEntry, FitnessMetrics, WellnessMetrics};
 
 /// Render a maybe-missing metric: `None` becomes `n/a` instead of a fabricated
 /// zero (e.g. `0.0 hrs` sleep reads as measured, not missing).
@@ -186,5 +186,201 @@ pub(super) fn build_recovery_metric_rows(
         ]);
     }
 
+    if let Some(sleep_score) = wellness.sleep_score {
+        rows.push(vec![
+            "Sleep Score".into(),
+            format!("{:.0}", sleep_score),
+            "".into(),
+        ]);
+    }
+    if let Some(soreness) = wellness.soreness {
+        rows.push(vec![
+            "Soreness".into(),
+            format!("{:.1}", soreness),
+            "".into(),
+        ]);
+    }
+    if let Some(injury) = wellness.injury {
+        rows.push(vec!["Injury".into(), format!("{:.1}", injury), "".into()]);
+    }
+    if let Some(motivation) = wellness.motivation {
+        rows.push(vec![
+            "Motivation".into(),
+            format!("{:.1}", motivation),
+            "".into(),
+        ]);
+    }
+    if let Some(weight) = positive(wellness.weight) {
+        rows.push(vec![
+            "Weight".into(),
+            format!("{:.1} kg", weight),
+            "".into(),
+        ]);
+    }
+
     rows
+}
+
+struct DailyWellnessColumn {
+    header: &'static str,
+    is_present: fn(&DailyWellnessEntry) -> bool,
+    format_cell: fn(&DailyWellnessEntry) -> String,
+}
+
+const DAILY_WELLNESS_COLUMNS: &[DailyWellnessColumn] = &[
+    DailyWellnessColumn {
+        header: "Sleep",
+        is_present: |e| e.sleep_hours.is_some(),
+        format_cell: |e| {
+            e.sleep_hours
+                .map(|v| format!("{v:.1}h"))
+                .unwrap_or_else(|| NA.to_string())
+        },
+    },
+    DailyWellnessColumn {
+        header: "RHR",
+        is_present: |e| e.resting_hr.is_some(),
+        format_cell: |e| {
+            e.resting_hr
+                .map(|v| format!("{v:.0}"))
+                .unwrap_or_else(|| NA.to_string())
+        },
+    },
+    DailyWellnessColumn {
+        header: "HRV",
+        is_present: |e| e.hrv.is_some(),
+        format_cell: |e| {
+            e.hrv
+                .map(|v| format!("{v:.0}"))
+                .unwrap_or_else(|| NA.to_string())
+        },
+    },
+    DailyWellnessColumn {
+        header: "Sleep Score",
+        is_present: |e| e.sleep_score.is_some(),
+        format_cell: |e| {
+            e.sleep_score
+                .map(|v| format!("{v:.0}"))
+                .unwrap_or_else(|| NA.to_string())
+        },
+    },
+    DailyWellnessColumn {
+        header: "Soreness",
+        is_present: |e| e.soreness.is_some(),
+        format_cell: |e| {
+            e.soreness
+                .map(|v| format!("{v:.0}"))
+                .unwrap_or_else(|| NA.to_string())
+        },
+    },
+    DailyWellnessColumn {
+        header: "Fatigue",
+        is_present: |e| e.fatigue.is_some(),
+        format_cell: |e| {
+            e.fatigue
+                .map(|v| format!("{v:.0}"))
+                .unwrap_or_else(|| NA.to_string())
+        },
+    },
+    DailyWellnessColumn {
+        header: "Mood",
+        is_present: |e| e.mood.is_some(),
+        format_cell: |e| {
+            e.mood
+                .map(|v| format!("{v:.0}"))
+                .unwrap_or_else(|| NA.to_string())
+        },
+    },
+    DailyWellnessColumn {
+        header: "Motivation",
+        is_present: |e| e.motivation.is_some(),
+        format_cell: |e| {
+            e.motivation
+                .map(|v| format!("{v:.0}"))
+                .unwrap_or_else(|| NA.to_string())
+        },
+    },
+    DailyWellnessColumn {
+        header: "Injury",
+        is_present: |e| e.injury.is_some(),
+        format_cell: |e| {
+            e.injury
+                .map(|v| format!("{v:.0}"))
+                .unwrap_or_else(|| NA.to_string())
+        },
+    },
+    DailyWellnessColumn {
+        header: "Readiness",
+        is_present: |e| e.readiness.is_some(),
+        format_cell: |e| {
+            e.readiness
+                .map(|v| format!("{v:.1}"))
+                .unwrap_or_else(|| NA.to_string())
+        },
+    },
+    DailyWellnessColumn {
+        header: "Weight",
+        is_present: |e| e.weight.is_some(),
+        format_cell: |e| {
+            e.weight
+                .map(|v| format!("{v:.1}"))
+                .unwrap_or_else(|| NA.to_string())
+        },
+    },
+];
+
+/// Build the compact 7-day daily wellness table, omitting columns that have no
+/// populated values across the recent entries.
+pub(super) fn build_daily_wellness_table(
+    wellness: &WellnessMetrics,
+) -> Option<(Vec<String>, Vec<Vec<String>>)> {
+    if wellness.daily_entries.is_empty() {
+        return None;
+    }
+
+    let active_columns = DAILY_WELLNESS_COLUMNS
+        .iter()
+        .filter(|col| wellness.daily_entries.iter().any(col.is_present))
+        .collect::<Vec<_>>();
+
+    if active_columns.is_empty() {
+        return None;
+    }
+
+    let mut headers = vec!["Date".to_string()];
+    headers.extend(active_columns.iter().map(|col| col.header.to_string()));
+
+    let rows = wellness
+        .daily_entries
+        .iter()
+        .map(|entry| {
+            let mut row = vec![entry.date.as_deref().unwrap_or(NA).to_string()];
+            row.extend(active_columns.iter().map(|col| (col.format_cell)(entry)));
+            row
+        })
+        .collect();
+
+    Some((headers, rows))
+}
+
+/// Build an optional date-prefixed wellness notes block when non-empty comments exist.
+pub(super) fn build_wellness_notes(wellness: &WellnessMetrics) -> Option<String> {
+    let lines = wellness
+        .daily_entries
+        .iter()
+        .filter_map(|entry| {
+            let comment = entry.comments.as_deref()?.trim();
+            if comment.is_empty() {
+                return None;
+            }
+            let date = entry.date.as_deref().unwrap_or(NA);
+            Some(format!("  {date}: {comment}"))
+        })
+        .collect::<Vec<_>>();
+
+    if lines.is_empty() {
+        return None;
+    }
+
+    Some(format!("Wellness Notes\n{}", lines.join("\n")))
 }

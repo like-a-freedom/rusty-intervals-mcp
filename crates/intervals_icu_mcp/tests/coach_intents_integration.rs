@@ -1758,6 +1758,7 @@ fn with_full_period_analysis_client() -> MockIntervalsClient {
 
     MockIntervalsClient {
         activities: vec![
+            MockIntervalsClient::activity("pa-prev", "Prev Ride", "2026-03-15"),
             MockIntervalsClient::activity("pa-1", "Week 1 Ride", "2026-04-01"),
             MockIntervalsClient::activity("pa-2", "Week 4 Ride", "2026-04-28"),
         ],
@@ -1765,6 +1766,26 @@ fn with_full_period_analysis_client() -> MockIntervalsClient {
         wellness: Some(json!([
             {"type": "Ride", "eftp": 260.0, "wPrime": 20000.0, "pMax": 850.0}
         ])),
+        power_curves: Some(json!({
+            "secs": [60, 300, 1200, 3600],
+            "curves": [
+                {
+                    "id": "pa-prev",
+                    "start_date_local": "2026-03-15",
+                    "watts": [480, 365, 310, 270]
+                },
+                {
+                    "id": "pa-1",
+                    "start_date_local": "2026-04-01",
+                    "watts": [500, 380, 320, 280]
+                },
+                {
+                    "id": "pa-2",
+                    "start_date_local": "2026-04-28",
+                    "watts": [510, 390, 325, 285]
+                }
+            ]
+        })),
         activity_details_map: details_map,
         ..MockIntervalsClient::default()
     }
@@ -1966,6 +1987,7 @@ async fn period_analysis_shows_adaptation_state() {
 
     let client = Arc::new(MockIntervalsClient {
         activities: vec![
+            MockIntervalsClient::activity("adapt-prev", "Prev Ride", "2026-03-15"),
             MockIntervalsClient::activity("adapt-1", "Week 1 Ride", "2026-04-01"),
             MockIntervalsClient::activity("adapt-2", "Week 4 Ride", "2026-04-28"),
         ],
@@ -1973,6 +1995,26 @@ async fn period_analysis_shows_adaptation_state() {
         wellness: Some(json!([
             {"type": "Ride", "eftp": 260.0, "wPrime": 20000.0, "pMax": 850.0}
         ])),
+        power_curves: Some(json!({
+            "secs": [60, 300, 1200, 3600],
+            "curves": [
+                {
+                    "id": "adapt-prev",
+                    "start_date_local": "2026-03-15",
+                    "watts": [820, 485, 255, 238]
+                },
+                {
+                    "id": "adapt-1",
+                    "start_date_local": "2026-04-01",
+                    "watts": [850, 500, 265, 245]
+                },
+                {
+                    "id": "adapt-2",
+                    "start_date_local": "2026-04-28",
+                    "watts": [860, 510, 270, 250]
+                }
+            ]
+        })),
         activity_details_map: details_map,
         ..MockIntervalsClient::default()
     });

@@ -185,6 +185,8 @@ pub mod mock {
 
     pub const ACTIVITY_MESSAGES_KEY: &str = "__activity_messages";
 
+    pub type PowerCurveCallLog = Arc<Mutex<Vec<(Option<i32>, String)>>>;
+
     #[derive(Default)]
     pub struct MockIntervalsClient {
         pub activities: Vec<ActivitySummary>,
@@ -215,7 +217,7 @@ pub mod mock {
         pub upcoming_workouts_calls: Arc<AtomicUsize>,
         pub power_curves: Option<Value>,
         pub power_curves_error: Option<String>,
-        pub power_curves_calls: Arc<Mutex<Vec<(Option<i32>, String)>>>,
+        pub power_curves_calls: PowerCurveCallLog,
         /// Injectable error for `get_activity_messages`.
         pub activity_messages_error: Option<IntervalsError>,
         /// Observations shared with the test. `Arc` so the test can keep its own

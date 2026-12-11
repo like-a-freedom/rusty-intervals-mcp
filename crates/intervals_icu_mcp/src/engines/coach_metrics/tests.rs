@@ -1459,3 +1459,73 @@ fn period_etvs_returns_none_when_no_activity_has_zone_data() {
     let refs = activities.iter().collect::<Vec<_>>();
     assert!(aggregate_period_etvs(&refs, &HashMap::new()).is_none());
 }
+
+#[test]
+fn parse_wellness_metrics_extracts_extended_fields_and_daily_entries() {
+    let mut entries = Vec::new();
+    for day in 1..=9 {
+        entries.push(json!({
+            "id": format!("2026-04-{day:02}"),
+            "sleepSecs": 28800,
+            "restingHR": 50,
+            "hrv": 65.0,
+            "soreness": if day >= 3 { 2 } else { 4 },
+            "fatigue": 3,
+            "mood": 4,
+            "readiness": 7.5,
+            "weight": 68.0 + (day as f64 * 0.1),
+            "sleepScore": 84.0,
+            "injury": 1,
+            "motivation": 4,
+            "comments": if day == 9 { "Feeling sharp" } else { "" }
+        }));
+    }
+    let payload = Value::Array(entries);
+    let metrics = parse_wellness_metrics(Some(&payload)).unwrap();
+
+    assert_eq!(metrics.soreness, Some(2.0));
+    assert_eq!(metrics.injury, Some(1.0));
+    assert_eq!(metrics.motivation, Some(4.0));
+    assert_eq!(metrics.sleep_score, Some(84.0));
+    assert!((metrics.weight.unwrap() - 68.9).abs() < 1e-6);
+
+    assert_eq!(metrics.daily_entries.len(), 7);
+    assert_eq!(metrics.daily_entries[0].date.as_deref(), Some("2026-04-03"));
+    assert_eq!(metrics.daily_entries[6].date.as_deref(), Some("2026-04-09"));
+    assert_eq!(metrics.daily_entries[6].sleep_hours, Some(8.0));
+    assert_eq!(metrics.daily_entries[6].resting_hr, Some(50.0));
+    assert_eq!(metrics.daily_entries[6].hrv, Some(65.0));
+    assert_eq!(metrics.daily_entries[6].soreness, Some(2.0));
+    assert_eq!(metrics.daily_entries[6].fatigue, Some(3.0));
+    assert_eq!(metrics.daily_entries[6].mood, Some(4.0));
+    assert_eq!(metrics.daily_entries[6].readiness, Some(7.5));
+    assert_eq!(metrics.daily_entries[6].sleep_score, Some(84.0));
+    assert_eq!(metrics.daily_entries[6].injury, Some(1.0));
+    assert_eq!(metrics.daily_entries[6].motivation, Some(4.0));
+    assert_eq!(
+        metrics.daily_entries[6].comments.as_deref(),
+        Some("Feeling sharp")
+    );
+    assert_eq!(metrics.daily_entries[0].comments, None);
+}
+
+#[test]
+fn parse_wellness_metrics_handles_sparse_extended_fields_and_empty_comments() {
+    let payload = json!([
+        {"id": "2026-04-01", "sleep_hours": 7.5, "resting_hr": 52.0, "hrv": 60.0, "comments": "   "},
+        {"id": "2026-04-02", "soreness": 3.0, "weight": 70.2, "comments": ""}
+    ]);
+    let metrics = parse_wellness_metrics(Some(&payload)).unwrap();
+
+    assert_eq!(metrics.wellness_days_count, 2);
+    assert_eq!(metrics.soreness, Some(3.0));
+    assert_eq!(metrics.weight, Some(70.2));
+    assert!(metrics.injury.is_none());
+    assert!(metrics.motivation.is_none());
+    assert!(metrics.sleep_score.is_none());
+    assert_eq!(metrics.daily_entries.len(), 2);
+    assert_eq!(metrics.daily_entries[0].comments, None);
+    assert_eq!(metrics.daily_entries[1].comments, None);
+    assert_eq!(metrics.daily_entries[1].soreness, Some(3.0));
+    assert_eq!(metrics.daily_entries[1].weight, Some(70.2));
+}

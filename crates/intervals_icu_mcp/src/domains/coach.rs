@@ -149,6 +149,23 @@ pub struct FitnessMetrics {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct DailyWellnessEntry {
+    pub date: Option<String>,
+    pub sleep_hours: Option<f64>,
+    pub resting_hr: Option<f64>,
+    pub hrv: Option<f64>,
+    pub soreness: Option<f64>,
+    pub fatigue: Option<f64>,
+    pub mood: Option<f64>,
+    pub readiness: Option<f64>,
+    pub weight: Option<f64>,
+    pub sleep_score: Option<f64>,
+    pub injury: Option<f64>,
+    pub motivation: Option<f64>,
+    pub comments: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct WellnessMetrics {
     pub avg_sleep_hours: Option<f64>,
     pub avg_resting_hr: Option<f64>,
@@ -170,6 +187,18 @@ pub struct WellnessMetrics {
     pub recovery_quality_index: Option<f64>,
     pub hrv_personal_baseline: Option<PersonalBaselineDeviation>,
     pub resting_hr_personal_baseline: Option<PersonalBaselineDeviation>,
+    #[serde(default)]
+    pub soreness: Option<f64>,
+    #[serde(default)]
+    pub injury: Option<f64>,
+    #[serde(default)]
+    pub motivation: Option<f64>,
+    #[serde(default)]
+    pub weight: Option<f64>,
+    #[serde(default)]
+    pub sleep_score: Option<f64>,
+    #[serde(default)]
+    pub daily_entries: Vec<DailyWellnessEntry>,
 }
 
 impl WellnessMetrics {

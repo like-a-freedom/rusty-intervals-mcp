@@ -1,5 +1,5 @@
 use crate::domains::baseline::{BaselineTransform, compute_personal_baseline};
-use crate::domains::coach::{FitnessMetrics, WellnessMetrics};
+use crate::domains::coach::{DailyWellnessEntry, FitnessMetrics, WellnessMetrics};
 use crate::domains::progress::LnRmssdRollup;
 use crate::engines::coach_metrics_constants::*;
 use crate::engines::shared::parse_activity_date;
@@ -121,6 +121,18 @@ pub fn parse_wellness_metrics(payload: Option<&Value>) -> Option<WellnessMetrics
     let rhr_observations =
         extract_wellness_observations(entries, RESTING_HR_KEYS, is_plausible_resting_hr);
 
+    let soreness = average(&non_negative_numbers(recent_entries, SORENESS_KEYS));
+    let injury = average(&non_negative_numbers(recent_entries, INJURY_KEYS));
+    let motivation = average(&non_negative_numbers(recent_entries, MOTIVATION_KEYS));
+    let weight = plausible_numbers(recent_entries, WEIGHT_KEYS, |value| value > 0.0)
+        .last()
+        .copied();
+    let sleep_score = average(&non_negative_numbers(recent_entries, SLEEP_SCORE_KEYS));
+    let daily_entries = recent_entries
+        .iter()
+        .filter_map(parse_daily_wellness_entry)
+        .collect::<Vec<_>>();
+
     Some(WellnessMetrics {
         avg_sleep_hours,
         avg_resting_hr,
@@ -154,6 +166,12 @@ pub fn parse_wellness_metrics(payload: Option<&Value>) -> Option<WellnessMetrics
             &rhr_observations,
             BaselineTransform::RawBpm,
         ),
+        soreness,
+        injury,
+        motivation,
+        weight,
+        sleep_score,
+        daily_entries,
     })
 }
 
@@ -197,10 +215,67 @@ fn entry_has_wellness_data(obj: &serde_json::Map<String, Value>) -> bool {
         MOOD_KEYS,
         STRESS_KEYS,
         FATIGUE_KEYS,
+        SORENESS_KEYS,
+        INJURY_KEYS,
+        MOTIVATION_KEYS,
+        WEIGHT_KEYS,
+        SLEEP_SCORE_KEYS,
     ];
     ALL_WELLNESS_KEYS
         .iter()
         .any(|keys| get_number(obj, keys).is_some())
+}
+
+fn parse_daily_wellness_entry(entry: &Value) -> Option<DailyWellnessEntry> {
+    let obj = entry.as_object()?;
+    let date = entry_date_str(obj).map(str::to_string);
+    let sleep_hours = sleep_hours_from_entry(obj);
+    let resting_hr =
+        get_number(obj, RESTING_HR_KEYS).filter(|value| is_plausible_resting_hr(*value));
+    let hrv = get_number(obj, HRV_KEYS).filter(|value| is_plausible_hrv(*value));
+    let soreness = get_number(obj, SORENESS_KEYS).filter(|value| *value >= 0.0);
+    let fatigue = get_number(obj, FATIGUE_KEYS).filter(|value| *value >= 0.0);
+    let mood = get_number(obj, MOOD_KEYS).filter(|value| *value >= 0.0);
+    let readiness = get_number(obj, READINESS_KEYS).filter(|value| *value >= 0.0);
+    let weight = get_number(obj, WEIGHT_KEYS).filter(|value| *value > 0.0);
+    let sleep_score = get_number(obj, SLEEP_SCORE_KEYS).filter(|value| *value >= 0.0);
+    let injury = get_number(obj, INJURY_KEYS).filter(|value| *value >= 0.0);
+    let motivation = get_number(obj, MOTIVATION_KEYS).filter(|value| *value >= 0.0);
+    let comments = obj
+        .get("comments")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|comment| !comment.is_empty())
+        .map(str::to_string);
+
+    let has_any = sleep_hours.is_some()
+        || resting_hr.is_some()
+        || hrv.is_some()
+        || soreness.is_some()
+        || fatigue.is_some()
+        || mood.is_some()
+        || readiness.is_some()
+        || weight.is_some()
+        || sleep_score.is_some()
+        || injury.is_some()
+        || motivation.is_some()
+        || comments.is_some();
+
+    has_any.then_some(DailyWellnessEntry {
+        date,
+        sleep_hours,
+        resting_hr,
+        hrv,
+        soreness,
+        fatigue,
+        mood,
+        readiness,
+        weight,
+        sleep_score,
+        injury,
+        motivation,
+        comments,
+    })
 }
 
 /// CTL/fitness value for one wellness day across both key families
