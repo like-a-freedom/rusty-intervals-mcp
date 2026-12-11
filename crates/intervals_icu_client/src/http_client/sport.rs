@@ -63,7 +63,7 @@ impl ReqwestIntervalsClient {
     pub(crate) async fn fetch_workouts_in_folder(
         &self,
         folder_id: i32,
-    ) -> Result<FolderWorkoutListing> {
+    ) -> Result<Vec<crate::domains::workout::WorkoutItem>> {
         let url = self.api_url(&[
             "athlete",
             &self.athlete_id,
@@ -71,16 +71,8 @@ impl ReqwestIntervalsClient {
             &folder_id.to_string(),
             "workouts",
         ]);
-        match self
-            .execute_json(self.request(reqwest::Method::GET, &url))
+        self.execute_json(self.request(reqwest::Method::GET, &url))
             .await
-        {
-            Ok(workouts) => FolderWorkoutListing::scoped(folder_id, workouts),
-            Err(error) if FolderWorkoutListing::can_try_legacy(&error) => {
-                self.fetch_legacy_folder_workouts(folder_id).await
-            }
-            Err(error) => Err(error),
-        }
     }
 
     pub(crate) async fn fetch_legacy_folder_workouts(

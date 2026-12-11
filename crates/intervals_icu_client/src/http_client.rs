@@ -988,15 +988,15 @@ impl crate::IntervalsClient for ReqwestIntervalsClient {
         // Legacy callers may use this method as an unscoped library read.
         // The MCP only uses the explicitly scoped numeric listing below.
         match crate::utils::parse_workout_folder_id(folder_id) {
-            Ok(id) => Ok(self.fetch_workouts_in_folder(id).await?.workouts),
+            Ok(id) => Ok(self.get_folder_workout_listing(id).await?.workouts),
             Err(_) => self.fetch_workout_library().await,
         }
     }
 
-    async fn get_folder_workout_listing(
+    async fn get_scoped_folder_workouts(
         &self,
         folder_id: i32,
-    ) -> Result<crate::domains::workout::FolderWorkoutListing> {
+    ) -> Result<Vec<crate::domains::workout::WorkoutItem>> {
         self.fetch_workouts_in_folder(folder_id).await
     }
 

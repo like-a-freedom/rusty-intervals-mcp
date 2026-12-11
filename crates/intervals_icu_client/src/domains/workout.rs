@@ -85,7 +85,7 @@ impl FolderWorkoutListing {
     }
 
     /// Only fall back when a scoped route or resource is missing, never on auth or transport errors.
-    pub fn can_try_legacy(error: &crate::IntervalsError) -> bool {
+    pub(crate) fn can_try_legacy(error: &crate::IntervalsError) -> bool {
         error.is_not_found()
             || matches!(error, crate::IntervalsError::Api(error) if matches!(error.status, 405 | 501))
     }
@@ -111,7 +111,9 @@ impl FolderWorkoutListing {
         for row in &rows {
             if id(&row["id"]) == Some(folder_id) {
                 if let Some(children) = row["children"].as_array() {
-                    verified_empty |= children.is_empty();
+                    verified_empty |= children.is_empty()
+                        && (row["num_workouts"].is_null()
+                            || row["num_workouts"].as_u64() == Some(0));
                     for child in children {
                         if child["folder_id"].is_null()
                             || id(&child["folder_id"]) == Some(folder_id)
@@ -267,6 +269,21 @@ pub struct SportSetting {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn legacy_folder_only_reports_empty_when_supported_by_its_listing() {
+        let incomplete =
+            serde_json::json!({"id":42,"name":"Folder","children":[],"num_workouts":3});
+        assert!(
+            FolderWorkoutListing::from_legacy(42, vec![incomplete])
+                .unwrap_err()
+                .is_not_found()
+        );
+        let empty = serde_json::json!({"id":42,"name":"Folder","children":[],"num_workouts":0});
+        let listing = FolderWorkoutListing::from_legacy(42, vec![empty]).unwrap();
+        assert_eq!(listing.source, FolderWorkoutSource::LegacyLibrary);
+        assert!(listing.workouts.is_empty());
+    }
 
     #[test]
     fn deserialize_workout_item_minimal() {

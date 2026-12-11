@@ -51,7 +51,8 @@ impl IntentHandler for AnalyzeTrainingHandler {
          For a single workout call target_type=\"single\" with date or activity_id. \
          Use compare_with_plan for calendar targets and recorded effort evidence. \
          For a date range call target_type=\"period\" with period_start=\"2025-04-01\" \
-         and period_end=\"2025-06-30\". Add include_plan_context to read the current \
+         and period_end=\"2025-06-30\". Do not use start_date/end_date. \
+         Add include_plan_context to read the current \
          plan assignment or library_folder_id to inspect a workout folder.
 
          analysis_type controls depth: summary (basic metrics), detailed (+execution \
@@ -98,13 +99,13 @@ impl IntentHandler for AnalyzeTrainingHandler {
                 },
                 "include_plan_context": {
                     "type": "boolean",
-                    "description": "Include the athlete's current plan assignment, not a dated workout. Only for period analysis."
+                    "description": "Current assignment, not a dated workout. Only for period analysis. Returns assigned, not_assigned (confirmed), or unavailable (unknown)."
                 },
                 "library_folder_id": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 2147483647,
-                    "description": "Include a preview of workouts from this library folder. Only for period analysis. Does not publish workouts to the calendar."
+                    "description": "Preview one library folder in period analysis. Available can mean empty. Unavailable means contents could not be verified."
                 },
                 "description_contains": {
                     "type": "string",

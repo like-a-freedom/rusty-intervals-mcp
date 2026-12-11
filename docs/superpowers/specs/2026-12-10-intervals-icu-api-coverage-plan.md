@@ -1,6 +1,6 @@
 # Intervals.icu API coverage plan
 
-- **Status** · First slice implemented locally. Later API coverage remains proposed.
+- **Status** · First slice and plan assignment/library follow-up implemented locally. Later evidence coverage remains proposed.
 - **Compared revision** · `v3.1.0` (`a84b759`)
 - **Upstream snapshot** · 2026-12-10 UTC, OpenAPI 3.0.1, API v1.0.0, SHA-256 `c4dbc0027541c726d91223c7a72781cbbcb4aeb4b437ca7841449305f9bc560c`. [Official OpenAPI](https://intervals.icu/api/v1/docs)
 
@@ -83,6 +83,6 @@ The public MCP replay discovers activity candidates, selects the recording by ID
 ## Plan assignment and library follow-up
 
 - Read the current assignment through period `analyze_training` with `include_plan_context: true`. Keep it out of ordinary reads to avoid changing their fetch budget. Return `assigned`, `not_assigned`, or `unavailable`. Show the assignment as current context even for historical periods. A current assignment does not identify a prescription on a past date.
-- Show the same assignment evidence in `plan_training` reports. Do not copy or apply its workouts, bypass conflict detection, or change the journal or write workflow.
+- Show the same assignment evidence in `plan_training` reports. Read it only after the journaled calendar result and refresh it on replay without repeating the mutation. Do not copy or apply assigned workouts or bypass conflict detection.
 - Accept `library_folder_id` as a period-only read in `analyze_training`. Return a bounded workout summary and identify the source as a scoped folder read or a filtered legacy library. Never substitute workouts from another folder or equate an inaccessible folder with an empty one.
 - Verify through the existing public MCP replay seam with a synthetic upstream. Cover opt-in and default calls, missing and inaccessible assignments, two different folders, an empty folder, a scoped read unavailable on an older upstream, and no calendar writes during inspection.

@@ -34,6 +34,17 @@ impl PlanTrainingHandler {
         Self::parse_plan_inputs(input).map(|_| ())
     }
 
+    pub(crate) async fn add_live_context(output: &mut IntentOutput, client: &dyn IntervalsClient) {
+        use crate::engines::analysis_fetch::{PlanAssignment, fetch_plan_assignment};
+        use std::time::Duration;
+
+        let assignment =
+            tokio::time::timeout(Duration::from_secs(2), fetch_plan_assignment(client))
+                .await
+                .unwrap_or(PlanAssignment::Unavailable);
+        super::render::plan_context::append_assignment(output, &assignment);
+    }
+
     /// Parse and validate the JSON input for the plan_training intent.
     ///
     /// Extracts the required `period_start` / `period_end` strings, parses
@@ -172,19 +183,12 @@ impl IntentHandler for PlanTrainingHandler {
         _cache: Option<&IdempotencyCache>,
     ) -> Result<IntentOutput, IntentError> {
         let inputs = Self::parse_plan_inputs(&input)?;
-        let (context, assignment) = tokio::try_join!(
-            context::load_planning_context(client.as_ref(), &inputs),
-            async {
-                Ok(crate::engines::analysis_fetch::fetch_plan_assignment(client.as_ref()).await)
-            },
-        )?;
+        let context = context::load_planning_context(client.as_ref(), &inputs).await?;
 
         if let Some(conflicts) =
             schedule::detect_schedule_conflicts(&context, inputs.start_date, inputs.end_date)
         {
-            let mut output = report::render_conflict_output(&conflicts);
-            super::render::plan_context::append_assignment(&mut output, &assignment);
-            return Ok(output);
+            return Ok(report::render_conflict_output(&conflicts));
         }
 
         let race_anchors =
@@ -214,15 +218,13 @@ impl IntentHandler for PlanTrainingHandler {
         let suggestions = report::build_plan_suggestions(&inputs, &context, &phases);
         let next_actions = report::build_plan_next_actions(created.count);
 
-        let mut output = IntentOutput::new(content)
+        Ok(IntentOutput::new(content)
             .with_suggestions(suggestions)
             .with_next_actions(next_actions)
             .with_metadata(OutputMetadata {
                 events_created: Some(created.count),
                 ..Default::default()
-            });
-        super::render::plan_context::append_assignment(&mut output, &assignment);
-        Ok(output)
+            }))
     }
 
     fn requires_idempotency_token(&self) -> bool {

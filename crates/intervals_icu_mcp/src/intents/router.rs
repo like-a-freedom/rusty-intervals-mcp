@@ -68,7 +68,7 @@ impl IntentRouter {
 
         let threshold_update = name == "manage_profile"
             && input.get("action").and_then(Value::as_str) == Some("update_thresholds");
-        let result = if handler.requires_idempotency_token() || threshold_update {
+        let mut result = if handler.requires_idempotency_token() || threshold_update {
             if let Some(token) = handler.extract_idempotency_token(&input) {
                 let dry_run = input
                     .get("dry_run")
@@ -119,6 +119,15 @@ impl IntentRouter {
         } else {
             handler.execute(input, self.client.clone(), None).await
         };
+
+        // Live assignment evidence must never delay dispatch or completion of
+        // the journaled calendar mutation. Replays fetch current context only.
+        if name == "plan_training"
+            && let Ok(output) = &mut result
+        {
+            super::handlers::PlanTrainingHandler::add_live_context(output, self.client.as_ref())
+                .await;
+        }
 
         let duration = start.elapsed().as_secs_f64();
         let success = result.is_ok();

@@ -580,26 +580,27 @@ impl IntervalsClient for DynamicClientAdapter {
         }
     }
 
-    async fn get_folder_workout_listing(
+    async fn get_scoped_folder_workouts(
+        &self,
+        folder_id: i32,
+    ) -> Result<Vec<domains::workout::WorkoutItem>> {
+        let args = JsonObject::from_iter([("folderId".into(), Value::from(folder_id))]);
+        if let Some(workouts) = self
+            .try_dispatch_dynamic("listFolderWorkouts", Some(&args))
+            .await?
+        {
+            return Ok(workouts);
+        }
+        self.fallback.get_scoped_folder_workouts(folder_id).await
+    }
+
+    async fn get_legacy_folder_workout_listing(
         &self,
         folder_id: i32,
     ) -> Result<domains::workout::FolderWorkoutListing> {
-        use domains::workout::FolderWorkoutListing;
-
-        let args = JsonObject::from_iter([("folderId".into(), Value::from(folder_id))]);
-        match self
-            .try_dispatch_dynamic("listFolderWorkouts", Some(&args))
+        self.fallback
+            .get_legacy_folder_workout_listing(folder_id)
             .await
-        {
-            Ok(Some(workouts)) => FolderWorkoutListing::scoped(folder_id, workouts),
-            Ok(None) => self.fallback.get_folder_workout_listing(folder_id).await,
-            Err(error) if FolderWorkoutListing::can_try_legacy(&error) => {
-                self.fallback
-                    .get_legacy_folder_workout_listing(folder_id)
-                    .await
-            }
-            Err(error) => Err(error),
-        }
     }
 
     async fn create_folder(&self, folder: &serde_json::Value) -> Result<domains::workout::Folder> {

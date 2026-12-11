@@ -214,8 +214,9 @@ neither is fetched by default. Assignment is distinct from a dated calendar even
 A folder preview shows at most 20 workouts and identifies whether it used the
 scoped route or a filtered legacy library. Unavailable is distinct from empty.
 
-`plan_training` shows assignment context alongside the existing calendar checks.
-It does not copy an assigned plan's workouts.
+`plan_training` shows current assignment context after recording its calendar
+result. Replays can refresh that read-only context without repeating the calendar
+operation. The tool does not copy an assigned plan's workouts.
 
 Threshold updates through `manage_profile` use the operation journal. If the
 upstream contract cannot verify historical application, a request to apply to

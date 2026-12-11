@@ -329,13 +329,30 @@ pub trait IntervalsClient: Send + Sync + 'static {
     /// List workouts with explicit evidence of which folder matched.
     async fn get_folder_workout_listing(
         &self,
-        _folder_id: i32,
+        folder_id: i32,
     ) -> Result<domains::workout::FolderWorkoutListing> {
+        use domains::workout::FolderWorkoutListing;
+
+        match self.get_scoped_folder_workouts(folder_id).await {
+            Ok(workouts) => FolderWorkoutListing::scoped(folder_id, workouts),
+            Err(error) if FolderWorkoutListing::can_try_legacy(&error) => {
+                self.get_legacy_folder_workout_listing(folder_id).await
+            }
+            Err(error) => Err(error),
+        }
+    }
+    /// Fetch workouts from the documented folder-scoped route.
+    #[doc(hidden)]
+    async fn get_scoped_folder_workouts(
+        &self,
+        _folder_id: i32,
+    ) -> Result<Vec<domains::workout::WorkoutItem>> {
         Err(IntervalsError::Config(ConfigError::Unsupported {
-            method: "get_folder_workout_listing",
+            method: "get_scoped_folder_workouts",
         }))
     }
     /// Read verified folder contents on an upstream without a scoped route.
+    #[doc(hidden)]
     async fn get_legacy_folder_workout_listing(
         &self,
         _folder_id: i32,

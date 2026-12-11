@@ -15,6 +15,53 @@ use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
+async fn training_context_dispatch_keeps_the_athlete_and_folder_paths_distinct() {
+    let spec = serde_json::from_str(include_str!(
+        "fixtures/intervals-icu-workout-openapi-2026-12-10.json"
+    ))
+    .unwrap();
+    let registry = intervals_icu_mcp::dynamic::parse_openapi_spec(
+        &spec,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    let mock = MockServer::start().await;
+    for (name, route, args, data) in [
+        (
+            "getAthleteTrainingPlan",
+            "/api/v1/athlete/i111/training-plan",
+            None,
+            json!({"training_plan_id":42}),
+        ),
+        (
+            "listFolderWorkouts",
+            "/api/v1/athlete/i111/folders/42/workouts",
+            Some(JsonObject::from_iter([("folderId".into(), json!(42))])),
+            json!([{"id":7,"name":"Easy","folder_id":42}]),
+        ),
+    ] {
+        let _mount = Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&data))
+            .expect(1)
+            .mount_as_scoped(&mock)
+            .await;
+        let result = intervals_icu_mcp::dynamic::dispatch_operation(
+            &reqwest::Client::new(),
+            &mock.uri(),
+            "i111",
+            "test-key",
+            registry.operation(name).unwrap(),
+            args.as_ref(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.structured_content.unwrap(), data);
+    }
+}
+
+#[tokio::test]
 async fn historical_events_dispatch_as_json_with_local_date_bounds() {
     let spec = serde_json::from_str(include_str!(
         "fixtures/intervals-icu-workout-openapi-2026-12-10.json"

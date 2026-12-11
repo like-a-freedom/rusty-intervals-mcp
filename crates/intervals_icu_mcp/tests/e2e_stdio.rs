@@ -66,12 +66,11 @@ async fn stdio_reads_assigned_plan_as_opt_in_context_without_calendar_writes() {
             .is_null()
     );
     assert!(
-        !upstream
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .any(|r| r.url.path().ends_with("/training-plan"))
+        !upstream.received_requests().await.unwrap().iter().any(|r| r
+            .url
+            .path()
+            .ends_with("/training-plan")
+            || r.url.path().contains("/folders"))
     );
 
     for (response, expected) in [
@@ -118,7 +117,12 @@ async fn stdio_reads_only_the_requested_folder_and_reports_legacy_source() {
         let mut command =
             stdio_command(&state.path().join("state.sqlite3"), &upstream.uri(), "i111");
         if dynamic {
-            enable_dynamic_workout_fixture(&mut command, state.path());
+            let spec = include_str!("fixtures/intervals-icu-workout-openapi-2026-12-10.json")
+                .replace(
+                    "/api/v1/athlete/{id}/folders/{folderId}/workouts",
+                    "/api/v1/athlete/{id}/contract-probe/folders/{folderId}/workouts",
+                );
+            configure_dynamic_spec(&mut command, state.path(), &spec);
         }
         let service = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
         let tools = service.list_all_tools().await.unwrap();
@@ -156,9 +160,10 @@ async fn stdio_reads_only_the_requested_folder_and_reports_legacy_source() {
                 ),
             ),
         ] {
+            let prefix = if dynamic { "/contract-probe" } else { "" };
             Mock::given(method("GET"))
                 .and(path(format!(
-                    "/api/v1/athlete/i111/folders/{folder_id}/workouts"
+                    "/api/v1/athlete/i111{prefix}/folders/{folder_id}/workouts"
                 )))
                 .respond_with(response)
                 .expect(1)
@@ -169,6 +174,7 @@ async fn stdio_reads_only_the_requested_folder_and_reports_legacy_source() {
             .and(path("/api/v1/athlete/i111/folders"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
                 {"id":45,"name":"Old folder","type":"FOLDER","children":[{"id":303,"name":"Legacy workout","type":"Ride"}]},
+                {"id":47,"name":"Incomplete legacy folder","type":"FOLDER","children":[],"num_workouts":3},
                 {"id":304,"name":"Unrelated","type":"Run","folder_id":42}
             ])))
             .expect(2)
@@ -258,12 +264,16 @@ async fn stdio_reads_only_the_requested_folder_and_reports_legacy_source() {
 }
 
 fn enable_dynamic_workout_fixture(command: &mut Command, state_dir: &std::path::Path) {
-    let spec = state_dir.join("openapi.json");
-    std::fs::write(
-        &spec,
+    configure_dynamic_spec(
+        command,
+        state_dir,
         include_str!("fixtures/intervals-icu-workout-openapi-2026-12-10.json"),
-    )
-    .unwrap();
+    );
+}
+
+fn configure_dynamic_spec(command: &mut Command, state_dir: &std::path::Path, document: &str) {
+    let spec = state_dir.join("openapi.json");
+    std::fs::write(&spec, document).unwrap();
     command.env("INTERVALS_ICU_OPENAPI_SPEC", spec);
     command.env("INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED", "1");
 }
@@ -278,7 +288,7 @@ async fn stdio_plan_training_reports_assignment_even_when_calendar_conflict_prev
             json!({"athlete":{"id":"i111","name":"Test Athlete"}}),
         ),
         (
-            "training-plan",
+            "contract-probe/training-plan",
             json!({"training_plan_id":42,"training_plan":{"id":42,"name":"Winter base"}}),
         ),
         (
@@ -293,7 +303,12 @@ async fn stdio_plan_training_reports_assignment_even_when_calendar_conflict_prev
             .await;
     }
     let mut command = stdio_command(&state.path().join("state.sqlite3"), &upstream.uri(), "i111");
-    enable_dynamic_workout_fixture(&mut command, state.path());
+    // The alternate fixture route proves the opt-in adapter actually dispatched.
+    let spec = include_str!("fixtures/intervals-icu-workout-openapi-2026-12-10.json").replace(
+        "/api/v1/athlete/{id}/training-plan",
+        "/api/v1/athlete/{id}/contract-probe/training-plan",
+    );
+    configure_dynamic_spec(&mut command, state.path(), &spec);
     let service = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
     let input = json!({
         "period_start":"2026-12-07","period_end":"2026-12-13",
@@ -326,9 +341,96 @@ async fn stdio_plan_training_reports_assignment_even_when_calendar_conflict_prev
         replay["metadata"]["plan_assignment"],
         report["metadata"]["plan_assignment"]
     );
+    let after_replay = upstream.received_requests().await.unwrap();
+    assert_eq!(after_replay.len(), original.len() + 1);
     assert_eq!(
-        upstream.received_requests().await.unwrap().len(),
-        original.len()
+        after_replay.last().unwrap().url.path(),
+        "/api/v1/athlete/i111/contract-probe/training-plan"
+    );
+    service.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_journals_plan_writes_before_reading_optional_assignment_context() {
+    let state = tempfile::tempdir().unwrap();
+    let upstream = MockServer::start().await;
+    for (endpoint, body) in [
+        (
+            "profile",
+            json!({"athlete":{"id":"i111","name":"Test Athlete"}}),
+        ),
+        ("events", json!([])),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/athlete/i111/{endpoint}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&upstream)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/api/v1/athlete/i111/events/bulk"))
+        .respond_with(|request: &wiremock::Request| {
+            let mut rows: Vec<serde_json::Value> = serde_json::from_slice(&request.body).unwrap();
+            for (index, row) in rows.iter_mut().enumerate() {
+                row["id"] = json!(101 + index);
+            }
+            ResponseTemplate::new(200).set_body_json(rows)
+        })
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/training-plan"))
+        .respond_with(ResponseTemplate::new(403))
+        .expect(2)
+        .mount(&upstream)
+        .await;
+    let service = ()
+        .serve(
+            TokioChildProcess::new(stdio_command(
+                &state.path().join("state.sqlite3"),
+                &upstream.uri(),
+                "i111",
+            ))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let input = json!({
+        "period_start":"2026-12-07","period_end":"2026-12-13",
+        "adaptive":false,"idempotency_token":"planning-with-context-failure"
+    });
+    for _ in 0..2 {
+        let report = service
+            .call_tool(
+                CallToolRequestParams::new("plan_training")
+                    .with_arguments(input.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(report["metadata"]["events_created"], 4);
+        assert_eq!(
+            report["metadata"]["plan_assignment"]["status"],
+            "unavailable"
+        );
+    }
+    let requests = upstream.received_requests().await.unwrap();
+    let receipts: Vec<_> = requests
+        .iter()
+        .filter_map(|r| {
+            let route = r.url.path();
+            (route.ends_with("/events/bulk") || route.ends_with("/training-plan")).then_some(route)
+        })
+        .collect();
+    assert_eq!(
+        receipts,
+        [
+            "/api/v1/athlete/i111/events/bulk",
+            "/api/v1/athlete/i111/training-plan",
+            "/api/v1/athlete/i111/training-plan",
+        ]
     );
     service.cancel().await.unwrap();
 }

@@ -22,6 +22,8 @@ fn workout_contract_keeps_scope_parameters_private() {
         ("getActivities", "athleteId", &["ids"][..]),
         ("showEvent", "id", &["eventId"][..]),
         ("listEvents", "id", &["oldest", "newest", "format"][..]),
+        ("getAthleteTrainingPlan", "id", &[][..]),
+        ("listFolderWorkouts", "id", &["folderId"][..]),
     ] {
         let operation = registry.operation(name).unwrap();
         assert_eq!(operation.method, reqwest::Method::GET);
