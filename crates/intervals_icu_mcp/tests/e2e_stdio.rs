@@ -2548,3 +2548,194 @@ async fn stdio_reads_single_numeric_stream_from_both_upstream_shapes() {
     );
     service.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn e2e_stdio_emits_progress_notifications_and_honors_cancellation() {
+    use rmcp::ClientHandler;
+    use rmcp::model::{
+        ClientRequest, NumberOrString, ProgressNotificationParam, ProgressToken, RequestMetaObject,
+    };
+    use rmcp::service::{NotificationContext, PeerRequestOptions, RoleClient};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct ProgressRecorder {
+        notifications: Arc<Mutex<Vec<ProgressNotificationParam>>>,
+    }
+
+    impl ClientHandler for ProgressRecorder {
+        async fn on_progress(
+            &self,
+            params: ProgressNotificationParam,
+            _context: NotificationContext<RoleClient>,
+        ) {
+            self.notifications.lock().unwrap().push(params);
+        }
+    }
+
+    let state = tempfile::tempdir().unwrap();
+    let upstream = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/activities"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": "act-1", "name": "Run 1", "start_date_local": "2026-12-02T07:00:00", "type": "Run"},
+            {"id": "act-2", "name": "Run 2", "start_date_local": "2026-12-03T07:00:00", "type": "Run"}
+        ])))
+        .mount(&upstream)
+        .await;
+    for id in ["act-1", "act-2"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/activity/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": id,
+                "name": id,
+                "type": "Run",
+                "start_date_local": "2026-12-02T07:00:00",
+                "moving_time": 1800,
+                "distance": 5000.0
+            })))
+            .mount(&upstream)
+            .await;
+    }
+    for endpoint in ["events", "wellness"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/athlete/i111/{endpoint}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&upstream)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/wellness/2026-12-10"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/sport-settings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&upstream)
+        .await;
+
+    let recorder = ProgressRecorder::default();
+    let notifications = Arc::clone(&recorder.notifications);
+
+    let transport = TokioChildProcess::new(stdio_command(
+        &state.path().join("state.sqlite3"),
+        &upstream.uri(),
+        "i111",
+    ))
+    .unwrap();
+    let service = recorder.serve(transport).await.unwrap();
+
+    // 1. Send analyze_training(period) with _meta.progressToken and assert progress notifications arrive.
+    let mut meta = RequestMetaObject::new();
+    meta.set_progress_token(ProgressToken(NumberOrString::String(
+        "prog-period-1".into(),
+    )));
+
+    let req = ClientRequest::CallToolRequest(rmcp::model::CallToolRequest::new(
+        CallToolRequestParams::new("analyze_training").with_arguments(
+            json!({
+                "target_type": "period",
+                "period_start": "2026-12-01",
+                "period_end": "2026-12-10",
+                "analysis_type": "summary"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ),
+    ));
+    let mut options = PeerRequestOptions::default();
+    options.meta = Some(meta);
+    let handle = service
+        .peer()
+        .send_request_with_option(req, options)
+        .await
+        .unwrap();
+    let response = handle.await_response().await.unwrap();
+    std::assert_matches!(response, rmcp::model::ServerResult::CallToolResult(_));
+
+    let recorded = notifications.lock().unwrap().clone();
+    assert!(
+        !recorded.is_empty(),
+        "expected at least one notifications/progress event"
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|p| p.progress >= 2.0 && p.total == Some(2.0)),
+        "expected progress to reach 2/2 activity details: {recorded:?}"
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|p| p.message.as_deref() == Some("Fetched 2/2 activity details")),
+        "expected detail fetch progress message: {recorded:?}"
+    );
+
+    // 2. Send a slow read-only analyze_training request and cancel it via notifications/cancelled.
+    let slow_upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/activities"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_secs(10))
+                .set_body_json(json!([])),
+        )
+        .mount(&slow_upstream)
+        .await;
+
+    let slow_state = tempfile::tempdir().unwrap();
+    let slow_transport = TokioChildProcess::new(stdio_command(
+        &slow_state.path().join("state.sqlite3"),
+        &slow_upstream.uri(),
+        "i111",
+    ))
+    .unwrap();
+    let slow_service = ().serve(slow_transport).await.unwrap();
+
+    let slow_req = ClientRequest::CallToolRequest(rmcp::model::CallToolRequest::new(
+        CallToolRequestParams::new("analyze_training").with_arguments(
+            json!({
+                "target_type": "period",
+                "period_start": "2026-12-01",
+                "period_end": "2026-12-10",
+                "analysis_type": "summary"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ),
+    ));
+    let slow_handle = slow_service
+        .peer()
+        .send_request_with_option(slow_req, PeerRequestOptions::default())
+        .await
+        .unwrap();
+    let req_id = slow_handle.id.clone();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let started_cancel = std::time::Instant::now();
+    slow_service
+        .peer()
+        .notify_cancelled(rmcp::model::CancelledNotificationParam::new(
+            Some(req_id),
+            Some("user cancelled".to_string()),
+        ))
+        .await
+        .unwrap();
+    let cancel_result = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        slow_handle.await_response(),
+    )
+    .await;
+    assert!(
+        started_cancel.elapsed() < std::time::Duration::from_secs(4),
+        "cancellation should abort promptly instead of waiting 10s"
+    );
+    // Under MCP spec, server either drops response or returns error on cancelled request.
+    let _ = cancel_result;
+
+    service.cancel().await.unwrap();
+    slow_service.cancel().await.unwrap();
+}

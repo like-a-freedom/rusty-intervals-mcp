@@ -618,6 +618,67 @@ fn server_implementation_info() -> rmcp::model::Implementation {
         .with_website_url("https://github.com/like-a-freedom/rusty-intervals-mcp")
 }
 
+struct RmcpProgressReporter {
+    peer: rmcp::service::Peer<RoleServer>,
+    token: rmcp::model::ProgressToken,
+}
+
+impl content::ProgressReporter for RmcpProgressReporter {
+    fn report<'a>(
+        &'a self,
+        progress: f64,
+        total: Option<f64>,
+        message: Option<&'a str>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        let peer = self.peer.clone();
+        let token = self.token.clone();
+        let message = message.map(ToOwned::to_owned);
+        Box::pin(async move {
+            let mut params = rmcp::model::ProgressNotificationParam::new(token, progress);
+            if let Some(total) = total {
+                params = params.with_total(total);
+            }
+            if let Some(message) = message {
+                params = params.with_message(message);
+            }
+            if let Err(err) = peer.notify_progress(params).await {
+                tracing::debug!(error = %err, "failed to deliver MCP progress notification");
+            }
+        })
+    }
+}
+
+/// Bridge rmcp's `RequestContext` (`ct` cancellation token and optional
+/// `_meta.progressToken`) into the protocol-agnostic `ExecutionContext` port.
+fn execution_context_from_request(
+    context: &RequestContext<RoleServer>,
+) -> (content::ExecutionContext, tokio::task::JoinHandle<()>) {
+    let cancel = content::CancellationSignal::new();
+    let cancel_bridge = cancel.clone();
+    let ct = context.ct.clone();
+    if ct.is_cancelled() {
+        cancel.cancel();
+    }
+    let bridge_task = tokio::spawn(async move {
+        ct.cancelled().await;
+        cancel_bridge.cancel();
+    });
+
+    let progress: std::sync::Arc<dyn content::ProgressReporter> =
+        match context.meta.get_progress_token() {
+            Some(token) => std::sync::Arc::new(RmcpProgressReporter {
+                peer: context.peer.clone(),
+                token,
+            }),
+            None => std::sync::Arc::new(content::NoopProgressReporter),
+        };
+
+    (
+        content::ExecutionContext::new(cancel, progress),
+        bridge_task,
+    )
+}
+
 impl ServerHandler for IntervalsMcpHandler {
     async fn initialize(
         &self,
@@ -706,8 +767,13 @@ impl ServerHandler for IntervalsMcpHandler {
         if read_only_query_enabled()
             && matches!(intent_name, "discover_raw_data" | "query_raw_data")
         {
-            return self
-                .call_raw_query_tool(
+            return tokio::select! {
+                biased;
+                () = context.ct.cancelled() => Err(ErrorData::internal_error(
+                    format!("Request cancelled: raw query '{intent_name}'"),
+                    None,
+                )),
+                res = self.call_raw_query_tool(
                     intent_name,
                     args,
                     &context,
@@ -716,8 +782,8 @@ impl ServerHandler for IntervalsMcpHandler {
                     &client_name,
                     &client_version,
                     started,
-                )
-                .await;
+                ) => res,
+            };
         }
 
         let client_for_request = self.client_for_extensions(&context.extensions);
@@ -727,6 +793,8 @@ impl ServerHandler for IntervalsMcpHandler {
                 None,
             ));
         }
+
+        let (exec_ctx, cancel_bridge_task) = execution_context_from_request(&context);
 
         // Route through the curated intent layer. Individual dynamic OpenAPI operations
         // are private implementation capabilities, never MCP tool names.
@@ -743,21 +811,23 @@ impl ServerHandler for IntervalsMcpHandler {
                 let owner = Self::request_parts(&context.extensions)
                     .and_then(|parts| parts.extensions.get::<auth::IdempotencyOwner>())
                     .ok_or_else(|| {
+                        cancel_bridge_task.abort();
                         ErrorData::internal_error("missing authenticated identity", None)
                     })?;
                 router
-                    .route_with_base_url(
+                    .route_with_context(
                         intent_name,
                         serde_json::Value::Object(args.clone()),
                         athlete_id.as_deref(),
                         Some(&base_url),
                         Some(&owner.0),
+                        &exec_ctx,
                     )
                     .await
             }
             None => {
                 self.intent_router
-                    .route_with_base_url(
+                    .route_with_context(
                         intent_name,
                         serde_json::Value::Object(args.clone()),
                         athlete_id.as_deref(),
@@ -765,10 +835,12 @@ impl ServerHandler for IntervalsMcpHandler {
                             .as_ref()
                             .map(|scope| scope.base_url.as_str()),
                         None,
+                        &exec_ctx,
                     )
                     .await
             }
         };
+        cancel_bridge_task.abort();
 
         // Business audit event: who ran which tool, from which client, with
         // what outcome, latency and response budget.

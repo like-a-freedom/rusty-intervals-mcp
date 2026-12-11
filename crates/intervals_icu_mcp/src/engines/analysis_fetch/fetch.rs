@@ -13,6 +13,7 @@ use super::{
     ACTIVITY_MESSAGES_UNAVAILABLE_WARNING, FetchedAnalysisData, PeriodFetchRequest,
     RaceFetchRequest, RecoveryFetchRequest, SingleWorkoutFetchRequest, SourceFetchState,
 };
+use crate::content::ExecutionContext;
 use crate::engines::dedupe::dedupe_and_sort_events;
 use crate::engines::fetch_error::FetchError;
 use crate::engines::shared::parse_activity_date;
@@ -98,13 +99,33 @@ pub async fn fetch_period_data(
     client: &dyn IntervalsClient,
     request: &PeriodFetchRequest,
 ) -> Result<FetchedAnalysisData, FetchError> {
+    fetch_period_data_with_context(client, request, &ExecutionContext::noop()).await
+}
+
+pub async fn fetch_period_data_with_context(
+    client: &dyn IntervalsClient,
+    request: &PeriodFetchRequest,
+    ctx: &ExecutionContext,
+) -> Result<FetchedAnalysisData, FetchError> {
+    if ctx.is_cancelled() {
+        return Err(FetchError::Cancelled(
+            "period fetch cancelled before start".to_string(),
+        ));
+    }
     let (required_start, required_end) = required_activity_window(request);
     let today = chrono::Utc::now().date_naive();
     let days_back = activity_lookback_days(required_start, today)?;
+    ctx.report_progress(0.0, None, Some("Fetching activities for period"))
+        .await;
     let mut activities = client
         .get_recent_activities(None, Some(days_back))
         .await
         .map_err(|error| FetchError::ClientError(format!("Failed to fetch activities: {error}")))?;
+    if ctx.is_cancelled() {
+        return Err(FetchError::Cancelled(
+            "period fetch cancelled after listing activities".to_string(),
+        ));
+    }
 
     activities.retain(|activity| {
         parse_activity_date(&activity.start_date_local)
@@ -165,8 +186,14 @@ pub async fn fetch_period_data(
 
     if request.include_activity_details {
         let requested_detail_count = fetched.activities.len();
+        let total = Some(requested_detail_count as f64);
         let mut failed_detail_count = 0usize;
-        for activity in &fetched.activities {
+        for (idx, activity) in fetched.activities.iter().enumerate() {
+            if ctx.is_cancelled() {
+                return Err(FetchError::Cancelled(format!(
+                    "period fetch cancelled after {idx} of {requested_detail_count} activity details"
+                )));
+            }
             match client.get_activity_details(&activity.id).await {
                 Ok(details) => {
                     fetched
@@ -175,6 +202,16 @@ pub async fn fetch_period_data(
                 }
                 Err(_) => failed_detail_count += 1,
             }
+            ctx.report_progress(
+                (idx + 1) as f64,
+                total,
+                Some(&format!(
+                    "Fetched {}/{} activity details",
+                    idx + 1,
+                    requested_detail_count
+                )),
+            )
+            .await;
         }
         if failed_detail_count > 0 {
             fetched.fetch_warnings.push(format!(

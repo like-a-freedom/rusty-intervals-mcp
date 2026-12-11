@@ -3,10 +3,11 @@ use intervals_icu_client::IntervalsClient;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+use crate::content::ExecutionContext;
 use crate::engines::analysis_fetch::{fetch_activity_streams, fetch_plan_assignment};
 use crate::engines::analyze_training::single::{SingleActivityResolution, resolve_single_activity};
 use crate::engines::analyze_training::stream_window::StreamWindow;
-use crate::engines::analyze_training::{analyze_period, analyze_single};
+use crate::engines::analyze_training::{analyze_period_with_context, analyze_single};
 use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput};
 
 pub struct AnalyzeTrainingHandler;
@@ -208,7 +209,18 @@ impl IntentHandler for AnalyzeTrainingHandler {
         &self,
         input: Value,
         client: Arc<dyn IntervalsClient>,
+        cache: Option<&IdempotencyCache>,
+    ) -> Result<IntentOutput, IntentError> {
+        self.execute_with_context(input, client, cache, &ExecutionContext::noop())
+            .await
+    }
+
+    async fn execute_with_context(
+        &self,
+        input: Value,
+        client: Arc<dyn IntervalsClient>,
         _cache: Option<&IdempotencyCache>,
+        ctx: &ExecutionContext,
     ) -> Result<IntentOutput, IntentError> {
         let target_type = input
             .get("target_type")
@@ -298,7 +310,7 @@ impl IntentHandler for AnalyzeTrainingHandler {
                 .await
                 .map(super::render::analyze_report),
             "period" => {
-                let report = analyze_period(&input, client.as_ref()).await?;
+                let report = analyze_period_with_context(&input, client.as_ref(), ctx).await?;
                 let mut output = super::render::analyze_report(report);
                 let (assignment, folder) = tokio::join!(
                     async {

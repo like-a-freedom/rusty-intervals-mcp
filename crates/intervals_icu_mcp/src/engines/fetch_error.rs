@@ -17,6 +17,8 @@ pub enum FetchError {
     InvalidDateRange(String),
     /// An upstream API or I/O error occurred.
     ClientError(String),
+    /// Cooperative cancellation was triggered before completion.
+    Cancelled(String),
 }
 
 impl fmt::Display for FetchError {
@@ -27,6 +29,9 @@ impl fmt::Display for FetchError {
             }
             Self::ClientError(msg) => {
                 write!(f, "client error: {msg}")
+            }
+            Self::Cancelled(msg) => {
+                write!(f, "cancelled: {msg}")
             }
         }
     }

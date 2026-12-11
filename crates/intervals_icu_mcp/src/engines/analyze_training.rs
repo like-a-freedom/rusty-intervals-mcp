@@ -10,6 +10,6 @@ pub(crate) mod stream_window;
 
 pub(crate) mod engine;
 
-pub use engine::{analyze_period, analyze_single, compare_periods};
+pub use engine::{analyze_period_with_context, analyze_single, compare_periods};
 
 pub use shared::AnalyzeReport;

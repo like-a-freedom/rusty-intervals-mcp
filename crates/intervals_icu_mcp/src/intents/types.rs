@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
-pub use crate::content::{ContentBlock, IntentError, OutputMetadata};
+pub use crate::content::{ContentBlock, ExecutionContext, IntentError, OutputMetadata};
 
 /// Output from intent execution
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -186,6 +186,15 @@ pub trait IntentHandler: Send + Sync {
         client: Arc<dyn IntervalsClient>,
         idempotency_cache: Option<&IdempotencyCache>,
     ) -> Result<IntentOutput, IntentError>;
+    async fn execute_with_context(
+        &self,
+        input: Value,
+        client: Arc<dyn IntervalsClient>,
+        idempotency_cache: Option<&IdempotencyCache>,
+        _ctx: &ExecutionContext,
+    ) -> Result<IntentOutput, IntentError> {
+        self.execute(input, client, idempotency_cache).await
+    }
     fn requires_idempotency_token(&self) -> bool {
         false
     }
@@ -377,6 +386,9 @@ pub fn intent_error_to_error_data(error: &IntentError) -> rmcp::ErrorData {
             } else {
                 rmcp::ErrorData::internal_error("API request failed. Please try again.", None)
             }
+        }
+        IntentError::Cancelled(msg) => {
+            rmcp::ErrorData::internal_error(format!("Request cancelled: {msg}"), None)
         }
         IntentError::InternalError(msg) => {
             rmcp::ErrorData::internal_error(format!("Something went wrong: {msg}"), None)

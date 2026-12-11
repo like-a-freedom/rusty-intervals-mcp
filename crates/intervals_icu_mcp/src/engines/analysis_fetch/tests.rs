@@ -700,6 +700,81 @@ async fn fetch_period_data_degrades_gracefully_when_upcoming_workouts_are_rate_l
     assert_eq!(fetched.activities.len(), 1);
 }
 
+#[tokio::test]
+async fn fetch_period_data_with_context_stops_on_cancellation_and_reports_progress() {
+    use crate::content::{CancellationSignal, ExecutionContext, ProgressReporter};
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+
+    type ProgressLog = Vec<(f64, Option<f64>)>;
+
+    struct CancelAfterFirstProgress {
+        cancel: CancellationSignal,
+        events: Arc<Mutex<ProgressLog>>,
+    }
+
+    impl ProgressReporter for CancelAfterFirstProgress {
+        fn report<'a>(
+            &'a self,
+            progress: f64,
+            total: Option<f64>,
+            _message: Option<&'a str>,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+            let events = Arc::clone(&self.events);
+            let cancel = self.cancel.clone();
+            Box::pin(async move {
+                events.lock().unwrap().push((progress, total));
+                if progress >= 1.0 {
+                    cancel.cancel();
+                }
+            })
+        }
+    }
+
+    let today = chrono::Utc::now().date_naive();
+    let date_str = today.to_string();
+    let client = MockIntervalsClient::builder().with_activities(vec![
+        activity("a1", &date_str),
+        activity("a2", &date_str),
+        activity("a3", &date_str),
+    ]);
+
+    let request = PeriodFetchRequest {
+        window: AnalysisWindow::new(today - Duration::days(2), today),
+        include_activity_details: true,
+        include_comparison_window: false,
+        include_endurance_evidence: false,
+        include_power_curves: false,
+    };
+
+    let cancel = CancellationSignal::new();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let ctx = ExecutionContext::new(
+        cancel.clone(),
+        Arc::new(CancelAfterFirstProgress {
+            cancel,
+            events: Arc::clone(&events),
+        }),
+    );
+
+    let err = fetch_period_data_with_context(&client as &dyn IntervalsClient, &request, &ctx)
+        .await
+        .expect_err("cancelled period fetch must abort remaining detail requests");
+
+    std::assert_matches!(
+        err,
+        crate::engines::fetch_error::FetchError::Cancelled(_),
+        "unexpected: {err}"
+    );
+    assert_eq!(
+        client.requested_activity_detail_ids().len(),
+        1,
+        "should stop after first detail once cancelled"
+    );
+    assert!(!events.lock().unwrap().is_empty());
+}
+
 // ── Request/response type tests ───────────────────────────────────────
 
 #[test]

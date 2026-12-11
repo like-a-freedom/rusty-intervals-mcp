@@ -1,7 +1,8 @@
 use super::idempotency::IdempotencyMiddleware;
 use super::journal::scoped_operation_token;
 use super::types::{
-    IntentError, IntentHandler, IntentOutput, ToolDefinition, standard_output_schema,
+    ExecutionContext, IntentError, IntentHandler, IntentOutput, ToolDefinition,
+    standard_output_schema,
 };
 use crate::metrics;
 use intervals_icu_client::IntervalsClient;
@@ -53,6 +54,26 @@ impl IntentRouter {
         base_url: Option<&str>,
         owner: Option<&str>,
     ) -> Result<IntentOutput, IntentError> {
+        self.route_with_context(
+            name,
+            input,
+            athlete_id,
+            base_url,
+            owner,
+            &ExecutionContext::noop(),
+        )
+        .await
+    }
+
+    pub(crate) async fn route_with_context(
+        &self,
+        name: &str,
+        input: Value,
+        athlete_id: Option<&str>,
+        base_url: Option<&str>,
+        owner: Option<&str>,
+        ctx: &ExecutionContext,
+    ) -> Result<IntentOutput, IntentError> {
         let start = std::time::Instant::now();
         info!(
             tool = name,
@@ -66,9 +87,18 @@ impl IntentRouter {
             .get(name)
             .ok_or_else(|| IntentError::UnknownIntent(name.to_string()))?;
 
+        // Pre-flight cancellation check before reserving any idempotency journal
+        // entry or dispatching upstream calls.
+        if ctx.is_cancelled() {
+            return Err(IntentError::cancelled(format!(
+                "intent '{name}' cancelled before execution"
+            )));
+        }
+
         let threshold_update = name == "manage_profile"
             && input.get("action").and_then(Value::as_str) == Some("update_thresholds");
-        let mut result = if handler.requires_idempotency_token() || threshold_update {
+        let is_mutating_journaled = handler.requires_idempotency_token() || threshold_update;
+        let mut result = if is_mutating_journaled {
             if let Some(token) = handler.extract_idempotency_token(&input) {
                 let dry_run = input
                     .get("dry_run")
@@ -76,7 +106,13 @@ impl IntentRouter {
                     .unwrap_or(false);
 
                 if dry_run {
-                    handler.execute(input, self.client.clone(), None).await
+                    tokio::select! {
+                        biased;
+                        () = ctx.cancel.cancelled() => Err(IntentError::cancelled(format!(
+                            "dry-run intent '{name}' cancelled"
+                        ))),
+                        res = handler.execute_with_context(input, self.client.clone(), None, ctx) => res,
+                    }
                 } else {
                     let validation = match name {
                         "plan_training" => {
@@ -92,7 +128,14 @@ impl IntentRouter {
                     };
                     if let Err(error) = validation {
                         Err(error)
+                    } else if ctx.is_cancelled() {
+                        Err(IntentError::cancelled(format!(
+                            "mutating intent '{name}' cancelled before journal reservation"
+                        )))
                     } else {
+                        // Once we enter the journaled write path, do NOT cancel mid-flight:
+                        // ADR-0012 / ADR-0014 requires the OperationJournal entry to reach a
+                        // terminal state so retries cannot duplicate mutations.
                         let request_fingerprint = fingerprint_request(name, &input);
                         let base_url = base_url.map(|url| url.trim_end_matches('/'));
                         let tenant_scope = serde_json::json!([base_url, athlete_id]).to_string();
@@ -106,7 +149,12 @@ impl IntentRouter {
                                 Some(&tenant_scope),
                                 || async {
                                     handler
-                                        .execute(input.clone(), self.client.clone(), None)
+                                        .execute_with_context(
+                                            input.clone(),
+                                            self.client.clone(),
+                                            None,
+                                            ctx,
+                                        )
                                         .await
                                 },
                             )
@@ -117,7 +165,13 @@ impl IntentRouter {
                 Err(IntentError::validation("Idempotency token required"))
             }
         } else {
-            handler.execute(input, self.client.clone(), None).await
+            tokio::select! {
+                biased;
+                () = ctx.cancel.cancelled() => Err(IntentError::cancelled(format!(
+                    "read-only intent '{name}' cancelled"
+                ))),
+                res = handler.execute_with_context(input, self.client.clone(), None, ctx) => res,
+            }
         };
 
         // Live assignment evidence must never delay dispatch or completion of
@@ -1756,5 +1810,161 @@ mod tests {
             "must not repeat an action with an unknown outcome"
         );
         TRY_COUNT.store(0, Ordering::SeqCst);
+    }
+
+    #[tokio::test]
+    async fn mutating_intent_pre_flight_cancel_skips_journal_and_upstream() {
+        use crate::content::{CancellationSignal, ExecutionContext, NoopProgressReporter};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct TrackingMutationHandler {
+            calls: Arc<AtomicUsize>,
+        }
+
+        #[async_trait::async_trait]
+        impl IntentHandler for TrackingMutationHandler {
+            fn name(&self) -> &'static str {
+                "track_mutation"
+            }
+            fn description(&self) -> &'static str {
+                "mutation"
+            }
+            fn input_schema(&self) -> Value {
+                json!({})
+            }
+            fn requires_idempotency_token(&self) -> bool {
+                true
+            }
+            async fn execute(
+                &self,
+                _input: Value,
+                _client: Arc<dyn IntervalsClient>,
+                _idempotency_cache: Option<&IdempotencyCache>,
+            ) -> Result<IntentOutput, IntentError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(IntentOutput::markdown("mutated"))
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handlers = vec![Box::new(TrackingMutationHandler {
+            calls: Arc::clone(&calls),
+        }) as Box<dyn IntentHandler>];
+        let client = Arc::new(MockIntervalsClient::default());
+        let idempotency = Arc::new(IdempotencyMiddleware::new());
+        let router = IntentRouter::new(handlers, client, idempotency);
+
+        let cancel = CancellationSignal::new();
+        cancel.cancel();
+        let ctx = ExecutionContext::new(cancel, Arc::new(NoopProgressReporter));
+
+        let err = router
+            .route_with_context(
+                "track_mutation",
+                json!({"idempotency_token": "tok-preflight-1"}),
+                None,
+                None,
+                None,
+                &ctx,
+            )
+            .await
+            .expect_err("pre-flight cancelled mutation must fail");
+        std::assert_matches!(err, IntentError::Cancelled(_), "{err:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        // Because pre-flight cancellation never reserved the journal entry,
+        // a subsequent non-cancelled call with the same token succeeds cleanly.
+        let ok = router
+            .route_with_context(
+                "track_mutation",
+                json!({"idempotency_token": "tok-preflight-1"}),
+                None,
+                None,
+                None,
+                &ExecutionContext::noop(),
+            )
+            .await;
+        assert!(ok.is_ok(), "{ok:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn mutating_intent_mid_flight_cancel_still_completes_journal() {
+        use crate::content::{CancellationSignal, ExecutionContext, NoopProgressReporter};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct MidFlightCancelMutationHandler {
+            calls: Arc<AtomicUsize>,
+            cancel: CancellationSignal,
+        }
+
+        #[async_trait::async_trait]
+        impl IntentHandler for MidFlightCancelMutationHandler {
+            fn name(&self) -> &'static str {
+                "mid_flight_mutation"
+            }
+            fn description(&self) -> &'static str {
+                "mutation"
+            }
+            fn input_schema(&self) -> Value {
+                json!({})
+            }
+            fn requires_idempotency_token(&self) -> bool {
+                true
+            }
+            async fn execute(
+                &self,
+                _input: Value,
+                _client: Arc<dyn IntervalsClient>,
+                _idempotency_cache: Option<&IdempotencyCache>,
+            ) -> Result<IntentOutput, IntentError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                // Simulate client cancelling after upstream dispatch already started.
+                self.cancel.cancel();
+                tokio::task::yield_now().await;
+                Ok(IntentOutput::markdown("mutated"))
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let cancel = CancellationSignal::new();
+        let handlers = vec![Box::new(MidFlightCancelMutationHandler {
+            calls: Arc::clone(&calls),
+            cancel: cancel.clone(),
+        }) as Box<dyn IntentHandler>];
+        let client = Arc::new(MockIntervalsClient::default());
+        let idempotency = Arc::new(IdempotencyMiddleware::new());
+        let router = IntentRouter::new(handlers, client, idempotency);
+
+        let ctx = ExecutionContext::new(cancel, Arc::new(NoopProgressReporter));
+        let res = router
+            .route_with_context(
+                "mid_flight_mutation",
+                json!({"idempotency_token": "tok-midflight-1"}),
+                None,
+                None,
+                None,
+                &ctx,
+            )
+            .await;
+        assert!(
+            res.is_ok(),
+            "in-flight journaled mutation must finish: {res:?}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Replaying the same token returns the journaled result without re-executing upstream.
+        let replay = router
+            .route_with_context(
+                "mid_flight_mutation",
+                json!({"idempotency_token": "tok-midflight-1"}),
+                None,
+                None,
+                None,
+                &ExecutionContext::noop(),
+            )
+            .await;
+        assert!(replay.is_ok(), "{replay:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

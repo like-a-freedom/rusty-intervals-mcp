@@ -1,7 +1,11 @@
+pub mod execution;
+
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub use execution::{CancellationSignal, ExecutionContext, NoopProgressReporter, ProgressReporter};
 
 /// Content block for rich text output — used by both engine reports and MCP transport.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44,6 +48,8 @@ pub enum IntentError {
     IdempotencyConflict(String),
     #[error("API client error: {0}")]
     ApiClientError(String),
+    #[error("Request cancelled: {0}")]
+    Cancelled(String),
 
     #[error("Internal error: {0}")]
     InternalError(String),
@@ -55,6 +61,9 @@ impl IntentError {
     }
     pub fn api(msg: impl Into<String>) -> Self {
         Self::ApiClientError(msg.into())
+    }
+    pub fn cancelled(msg: impl Into<String>) -> Self {
+        Self::Cancelled(msg.into())
     }
     pub fn internal(msg: impl Into<String>) -> Self {
         Self::InternalError(msg.into())
@@ -77,6 +86,7 @@ impl IntentError {
             Self::ValidationError(_) => "validation",
             Self::IdempotencyConflict(_) => "idempotency_conflict",
             Self::ApiClientError(_) => "upstream",
+            Self::Cancelled(_) => "cancelled",
 
             Self::InternalError(_) => "internal",
         }

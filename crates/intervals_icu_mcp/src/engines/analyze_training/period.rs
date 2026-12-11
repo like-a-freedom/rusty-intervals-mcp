@@ -2,13 +2,15 @@ use intervals_icu_client::IntervalsClient;
 use serde_json::Value;
 
 use super::shared::*;
-use crate::content::IntentError;
 use crate::content::date::{filter_activities_by_range, filter_events_by_range};
+use crate::content::{ExecutionContext, IntentError};
 #[cfg(test)]
 use crate::domains::coach::AnalysisWindow;
 use crate::domains::coach::{AnalysisKind, CoachContext};
 use crate::engines::analysis_audit::build_data_audit;
-use crate::engines::analysis_fetch::{PeriodFetchRequest, fetch_period_data};
+use crate::engines::analysis_fetch::{
+    PeriodFetchRequest, fetch_period_data, fetch_period_data_with_context,
+};
 use crate::engines::coach_metrics::{
     aggregate_period_etvs, build_trend_snapshot, compute_load_management_metrics,
 };
@@ -139,10 +141,14 @@ pub(crate) async fn fetch_period_stats(
     })
 }
 
-pub async fn analyze_period(
+pub async fn analyze_period_with_context(
     input: &Value,
     client: &dyn IntervalsClient,
+    ctx: &ExecutionContext,
 ) -> Result<AnalyzeReport, IntentError> {
+    if ctx.is_cancelled() {
+        return Err(IntentError::cancelled("analyze_training period cancelled"));
+    }
     let request = request::parse_period_request(input)?;
     let window = request.window.clone();
     let previous_window = request.previous_window.clone();
@@ -151,7 +157,7 @@ pub async fn analyze_period(
         .await
         .ok();
 
-    let fetched = fetch_period_data(
+    let fetched = fetch_period_data_with_context(
         client,
         &PeriodFetchRequest {
             window: window.clone(),
@@ -160,9 +166,13 @@ pub async fn analyze_period(
             include_endurance_evidence: request.analysis_type != "summary",
             include_power_curves: request.analysis_type != "summary",
         },
+        ctx,
     )
     .await
-    .map_err(|error| IntentError::api(error.to_string()))?;
+    .map_err(|error| match error {
+        crate::engines::fetch_error::FetchError::Cancelled(msg) => IntentError::cancelled(msg),
+        other => IntentError::api(other.to_string()),
+    })?;
     let fitness_context = crate::engines::fitness_context::FitnessContext::load(client).await;
 
     let period =

@@ -47,8 +47,9 @@ pub(crate) use plan::{PlanAssignment, fetch_plan_assignment, fetch_plan_match};
 pub(crate) use workout_evidence::{SubmaxStatus, WorkoutEvidence, fetch_workout_evidence};
 
 pub use fetch::{
-    fetch_calendar_events_between, fetch_period_data, fetch_race_data, fetch_recovery_data,
-    fetch_single_workout_data, fetch_single_workout_data_with_detail,
+    fetch_calendar_events_between, fetch_period_data, fetch_period_data_with_context,
+    fetch_race_data, fetch_recovery_data, fetch_single_workout_data,
+    fetch_single_workout_data_with_detail,
 };
 
 #[cfg(test)]
