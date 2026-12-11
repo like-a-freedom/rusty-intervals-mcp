@@ -7,6 +7,7 @@ use chrono::Utc;
 use intervals_icu_client::{ActivitySummary, IntervalsClient};
 use serde_json::Value;
 
+use crate::content::ExecutionContext;
 use crate::domains::coach::AnalysisWindow;
 use crate::engines::progress_tracking::{
     MAX_WELLNESS_DAYS_FALLBACK, MIN_DAYS_FOR_PLATEAU, build_progress_report_with_ctl_fallback,
@@ -45,7 +46,6 @@ impl TrackProgressHandler {
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
-#[allow(dead_code)]
 struct TrackProgressInput {
     /// Trailing window length in weeks (4..=24, default 12).
     #[schemars(range(min = 4, max = 24))]
@@ -103,26 +103,45 @@ impl IntentHandler for TrackProgressHandler {
         &self,
         input: Value,
         client: Arc<dyn IntervalsClient>,
-        _idempotency_cache: Option<&IdempotencyCache>,
+        idempotency_cache: Option<&IdempotencyCache>,
     ) -> Result<IntentOutput, IntentError> {
-        let period_weeks = input
-            .get("period_weeks")
-            .and_then(Value::as_u64)
-            .unwrap_or(DEFAULT_PERIOD_WEEKS as u64) as i64;
+        self.execute_with_context(input, client, idempotency_cache, &ExecutionContext::noop())
+            .await
+    }
+
+    async fn execute_with_context(
+        &self,
+        input: Value,
+        client: Arc<dyn IntervalsClient>,
+        _idempotency_cache: Option<&IdempotencyCache>,
+        ctx: &ExecutionContext,
+    ) -> Result<IntentOutput, IntentError> {
+        if ctx.is_cancelled() {
+            return Err(IntentError::cancelled(
+                "track_progress cancelled before start",
+            ));
+        }
+        let parsed: TrackProgressInput = serde_json::from_value(input)
+            .map_err(|e| IntentError::validation(format!("Invalid track_progress input: {e}")))?;
+        let period_weeks = parsed.period_weeks;
         if !(MIN_PERIOD_WEEKS..=MAX_PERIOD_WEEKS).contains(&period_weeks) {
             return Err(IntentError::validation(format!(
                 "period_weeks must be in [{MIN_PERIOD_WEEKS}, {MAX_PERIOD_WEEKS}], got {period_weeks}"
             )));
         }
-        let hypothesis_mode = input
-            .get("hypothesis_mode")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        let hypothesis_mode = parsed.hypothesis_mode;
 
         let period_days = (period_weeks * 7) as i32;
         let end_date = Utc::now().date_naive();
         let start_date = end_date - Duration::days((period_days as i64) - 1);
         let window = AnalysisWindow::new(start_date, end_date);
+
+        ctx.report_progress(
+            0.0,
+            Some(3.0),
+            Some("Fetching wellness and activity history"),
+        )
+        .await;
 
         // Fetch wellness with the requested window, then auto-expand to the API maximum
         // if the initial window is too short for plateau detection. The user-supplied
@@ -139,6 +158,11 @@ impl IntentHandler for TrackProgressHandler {
             && period_days < max_days
             && period_weeks < MAX_PERIOD_WEEKS
         {
+            if ctx.is_cancelled() {
+                return Err(IntentError::cancelled(
+                    "track_progress cancelled before expanded wellness fetch",
+                ));
+            }
             tracing::debug!(
                 requested_days = period_days,
                 available_ctl_points = initial_ctl_points,
@@ -151,6 +175,11 @@ impl IntentHandler for TrackProgressHandler {
             })?;
         }
 
+        if ctx.is_cancelled() {
+            return Err(IntentError::cancelled(
+                "track_progress cancelled before activity fetch",
+            ));
+        }
         let activity_history_days = (period_days + ACTIVITY_FETCH_BUFFER_DAYS)
             .max(MAX_WELLNESS_DAYS_FALLBACK + CTL_WARMUP_DAYS);
         let activities = client
@@ -158,17 +187,26 @@ impl IntentHandler for TrackProgressHandler {
             .await
             .map_err(|error| IntentError::api(format!("Failed to fetch activities: {error}")))?;
 
+        ctx.report_progress(1.0, Some(3.0), Some("Sampling activity zone distributions"))
+            .await;
         let tid_sample = Self::select_tid_sample(
             &activities,
             (period_weeks as usize * TID_SAMPLE_PER_WEEK).min(TID_SAMPLE_MAX),
         );
         let mut activity_details = HashMap::new();
         for activity in tid_sample {
+            if ctx.is_cancelled() {
+                return Err(IntentError::cancelled(
+                    "track_progress cancelled during activity detail fetch",
+                ));
+            }
             if let Ok(detail) = client.get_activity_details(&activity.id).await {
                 activity_details.insert(activity.id.clone(), detail);
             }
         }
 
+        ctx.report_progress(2.0, Some(3.0), Some("Building progress report"))
+            .await;
         let ctl_window = AnalysisWindow::new(
             end_date - Duration::days(i64::from(activity_history_days - 1)),
             end_date,
@@ -187,6 +225,8 @@ impl IntentHandler for TrackProgressHandler {
             crate::engines::fitness_context::FitnessContext::load(client.as_ref()).await;
 
         let content = render_progress_report(&report, hypothesis_mode, fitness_context.metrics());
+        ctx.report_progress(3.0, Some(3.0), Some("Completed progress tracking"))
+            .await;
 
         Ok(IntentOutput::new(content)
             .with_suggestions(report.recommendations.clone())

@@ -28,6 +28,7 @@ impl PlannedActivity {
     ///
     /// Defaults to [`PlannedActivity::Easy`] for `None`, empty string, or any
     /// unrecognised value.
+    #[cfg(test)]
     pub(super) fn parse(value: Option<&str>) -> Self {
         match value.unwrap_or("easy") {
             "intensity" => Self::Intensity,

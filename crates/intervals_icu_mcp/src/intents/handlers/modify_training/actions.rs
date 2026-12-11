@@ -8,6 +8,7 @@
 //! (notably `find_matching_events`, `fetch_events_*`,
 //! `event_matches_description`, and `parse_duration_to_seconds`).
 
+use crate::content::ExecutionContext;
 use crate::content::date::{parse_date, validate_date_range};
 use crate::domains::events::{validate_and_prepare_event, validation_error_to_string};
 use crate::domains::workout_validator::{format_duration_short, validate_workout_description};
@@ -46,13 +47,14 @@ impl super::ModifyTrainingHandler {
         }
     }
 
-    pub(super) async fn modify_training(
+    pub(super) async fn modify_training_with_context(
         &self,
         input: &Value,
         client: &dyn IntervalsClient,
         dry_run: bool,
+        ctx: &ExecutionContext,
     ) -> Result<IntentOutput, IntentError> {
-        modify::modify_training(self, input, client, dry_run).await
+        modify::modify_training_with_context(self, input, client, dry_run, ctx).await
     }
 
     pub(super) fn prepare_create_event(
@@ -202,11 +204,12 @@ impl super::ModifyTrainingHandler {
             }))
     }
 
-    pub(super) async fn delete_training(
+    pub(super) async fn delete_training_with_context(
         &self,
         input: &Value,
         client: &dyn IntervalsClient,
         dry_run: bool,
+        ctx: &ExecutionContext,
     ) -> Result<IntentOutput, IntentError> {
         let desc_filter = input
             .get("target_description_contains")
@@ -221,6 +224,14 @@ impl super::ModifyTrainingHandler {
         let count = matching.len();
 
         if !dry_run {
+            if count > 1 {
+                ctx.report_progress(
+                    0.0,
+                    Some(count as f64),
+                    Some(&format!("Deleting {count} matching calendar events")),
+                )
+                .await;
+            }
             let ids = modify::matched_event_ids(&matching)?;
             match ids.as_slice() {
                 [] => (),
@@ -243,6 +254,14 @@ impl super::ModifyTrainingHandler {
                         .await
                         .map_err(|_| IntentError::mutation_outcome_unknown(0, count, 0))?;
                 }
+            }
+            if count > 1 {
+                ctx.report_progress(
+                    count as f64,
+                    Some(count as f64),
+                    Some(&format!("Deleted {count} calendar events")),
+                )
+                .await;
             }
         }
 

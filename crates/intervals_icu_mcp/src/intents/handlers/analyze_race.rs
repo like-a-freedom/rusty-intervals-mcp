@@ -44,6 +44,7 @@ enum RaceAnalysisMode {
 }
 
 impl RaceAnalysisMode {
+    #[cfg(test)]
     fn parse(value: Option<&str>) -> Self {
         match value.unwrap_or("performance") {
             "strategy" => Self::Strategy,
@@ -55,15 +56,23 @@ impl RaceAnalysisMode {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
 enum RaceAnalysisTypeInput {
     Performance,
     Strategy,
     Recovery,
 }
 
+impl From<RaceAnalysisTypeInput> for RaceAnalysisMode {
+    fn from(value: RaceAnalysisTypeInput) -> Self {
+        match value {
+            RaceAnalysisTypeInput::Performance => Self::Performance,
+            RaceAnalysisTypeInput::Strategy => Self::Strategy,
+            RaceAnalysisTypeInput::Recovery => Self::Recovery,
+        }
+    }
+}
+
 #[derive(serde::Deserialize, schemars::JsonSchema)]
-#[allow(dead_code)]
 struct AnalyzeRaceInput {
     /// Race date (YYYY-MM-DD) or 'last_race'. Preferred canonical field.
     date: Option<String>,
@@ -118,29 +127,56 @@ impl IntentHandler for AnalyzeRaceHandler {
         &self,
         input: Value,
         client: Arc<dyn IntervalsClient>,
-        _cache: Option<&IdempotencyCache>,
+        cache: Option<&IdempotencyCache>,
     ) -> Result<IntentOutput, IntentError> {
-        let date = input
-            .get("date")
-            .and_then(Value::as_str)
-            .or_else(|| input.get("target_date").and_then(Value::as_str));
-        let description_filter = input.get("description_contains").and_then(Value::as_str);
-        let mode = RaceAnalysisMode::parse(input.get("analysis_type").and_then(Value::as_str));
-        let compare = input
-            .get("compare_to_planned")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        self.execute_with_context(
+            input,
+            client,
+            cache,
+            &crate::content::ExecutionContext::noop(),
+        )
+        .await
+    }
 
+    async fn execute_with_context(
+        &self,
+        input: Value,
+        client: Arc<dyn IntervalsClient>,
+        _cache: Option<&IdempotencyCache>,
+        ctx: &crate::content::ExecutionContext,
+    ) -> Result<IntentOutput, IntentError> {
+        if ctx.is_cancelled() {
+            return Err(IntentError::cancelled(
+                "analyze_race cancelled before start",
+            ));
+        }
+        let parsed: AnalyzeRaceInput = serde_json::from_value(input)
+            .map_err(|e| IntentError::validation(format!("Invalid analyze_race input: {e}")))?;
+        let date_owned = parsed.date.or(parsed.target_date);
+        let date = date_owned.as_deref();
+        let description_filter = parsed.description_contains.as_deref();
+        let mode = RaceAnalysisMode::from(parsed.analysis_type);
+        let compare = parsed.compare_to_planned;
+
+        ctx.report_progress(0.0, Some(3.0), Some("Searching for race activity"))
+            .await;
         let (limit, days_back) = race_lookback_params(date, Utc::now().date_naive())?;
         let activities = client
             .get_recent_activities(limit, days_back)
             .await
             .map_err(|error| IntentError::api(format!("Failed to fetch activities: {error}")))?;
+        if ctx.is_cancelled() {
+            return Err(IntentError::cancelled(
+                "analyze_race cancelled after activity search",
+            ));
+        }
         let race = selection::select_race(&activities, date, description_filter)?;
         let Some(race) = race else {
             return Ok(report::render_no_race_output(description_filter));
         };
 
+        ctx.report_progress(1.0, Some(3.0), Some("Fetching race streams and intervals"))
+            .await;
         let mut fetched = fetch_race_data(
             client.as_ref(),
             &RaceFetchRequest {
@@ -151,10 +187,17 @@ impl IntentHandler for AnalyzeRaceHandler {
         )
         .await
         .map_err(|error| IntentError::api(error.to_string()))?;
+        if ctx.is_cancelled() {
+            return Err(IntentError::cancelled(
+                "analyze_race cancelled after fetching race data",
+            ));
+        }
         fetched.activities = vec![race.clone()];
         let fitness_context = FitnessContext::load(client.as_ref()).await;
         fetched.wellness = client.get_wellness(Some(7)).await.ok();
 
+        ctx.report_progress(2.0, Some(3.0), Some("Analyzing race execution and plan"))
+            .await;
         let analysis = analysis::analyze_race(race, &fetched, &fitness_context);
         let plan = if compare {
             Some(
@@ -170,6 +213,8 @@ impl IntentHandler for AnalyzeRaceHandler {
         } else {
             None
         };
+        ctx.report_progress(3.0, Some(3.0), Some("Completed race analysis"))
+            .await;
 
         Ok(report::render_race_report(&report::RaceReport {
             race,

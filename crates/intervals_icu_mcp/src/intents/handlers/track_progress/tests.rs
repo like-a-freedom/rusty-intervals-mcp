@@ -348,3 +348,65 @@ async fn execute_rejects_period_weeks_out_of_range() {
         "expected validation error for period_weeks=1, got: {result:?}"
     );
 }
+
+#[tokio::test]
+async fn execute_with_context_respects_cancellation_and_reports_progress() {
+    use crate::content::{CancellationSignal, ExecutionContext, ProgressReporter};
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Mutex;
+
+    type ProgressEvent = (f64, Option<f64>, Option<String>);
+    struct RecordingProgress(Arc<Mutex<Vec<ProgressEvent>>>);
+
+    impl ProgressReporter for RecordingProgress {
+        fn report<'a>(
+            &'a self,
+            progress: f64,
+            total: Option<f64>,
+            message: Option<&'a str>,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+            let events = Arc::clone(&self.0);
+            let msg = message.map(ToOwned::to_owned);
+            Box::pin(async move {
+                events.lock().unwrap().push((progress, total, msg));
+            })
+        }
+    }
+
+    let handler = TrackProgressHandler::new();
+    let client = Arc::new(MockIntervalsClient::default());
+
+    let cancel = CancellationSignal::new();
+    cancel.cancel();
+    let cancelled_ctx = ExecutionContext::new(
+        cancel,
+        Arc::new(RecordingProgress(Arc::new(Mutex::new(Vec::new())))),
+    );
+    let err = handler
+        .execute_with_context(
+            json!({"period_weeks": 4}),
+            client.clone(),
+            None,
+            &cancelled_ctx,
+        )
+        .await
+        .expect_err("cancelled ExecutionContext must abort track_progress");
+    std::assert_matches!(err, IntentError::Cancelled(_));
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let active_ctx = ExecutionContext::new(
+        CancellationSignal::new(),
+        Arc::new(RecordingProgress(Arc::clone(&events))),
+    );
+    handler
+        .execute_with_context(
+            json!({"period_weeks": 4, "hypothesis_mode": false}),
+            client,
+            None,
+            &active_ctx,
+        )
+        .await
+        .expect("track_progress should succeed");
+    assert_eq!(events.lock().unwrap().len(), 4);
+}

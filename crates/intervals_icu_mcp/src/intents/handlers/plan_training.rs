@@ -1,3 +1,4 @@
+use crate::content::ExecutionContext;
 use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput, OutputMetadata};
 use async_trait::async_trait;
 use intervals_icu_client::IntervalsClient;
@@ -60,6 +61,7 @@ impl PlanTrainingHandler {
                 "dry_run is not supported by plan_training; no events were created",
             ));
         }
+        let input = crate::intents::schema::decode_input::<PlanTrainingInput>(input.clone())?;
         let period_start = input
             .get("period_start")
             .and_then(Value::as_str)
@@ -140,9 +142,8 @@ impl TrainingFocus {
     }
 }
 
-#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
 enum PlanFocusInput {
     AerobicBase,
     Intensity,
@@ -151,23 +152,27 @@ enum PlanFocusInput {
     Recovery,
 }
 
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-#[allow(dead_code)]
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 struct PlanTrainingInput {
     /// Period start (YYYY-MM-DD or 'next_monday')
     period_start: String,
     /// Period end (YYYY-MM-DD or '12weeks')
     period_end: String,
     /// Period focus
+    #[serde(skip_serializing_if = "Option::is_none")]
     focus: Option<PlanFocusInput>,
     /// Target race (description)
+    #[serde(skip_serializing_if = "Option::is_none")]
     target_race: Option<String>,
     /// Maximum hours per week
+    #[serde(skip_serializing_if = "Option::is_none")]
     max_hours_per_week: Option<f64>,
     /// Adaptive planning based on current state
     #[serde(default = "default_plan_adaptive")]
     adaptive: bool,
     /// Idempotency token (required)
+    #[serde(default)]
+    #[schemars(required)]
     idempotency_token: String,
 }
 
@@ -198,16 +203,29 @@ impl IntentHandler for PlanTrainingHandler {
     }
 
     fn input_schema(&self) -> Value {
-        crate::intents::schema::typed_input_schema::<PlanTrainingInput>()
+        crate::intents::schema::journaled_input_schema::<PlanTrainingInput>()
     }
 
     async fn execute(
         &self,
         input: Value,
         client: Arc<dyn IntervalsClient>,
+        cache: Option<&IdempotencyCache>,
+    ) -> Result<IntentOutput, IntentError> {
+        self.execute_with_context(input, client, cache, &ExecutionContext::noop())
+            .await
+    }
+
+    async fn execute_with_context(
+        &self,
+        input: Value,
+        client: Arc<dyn IntervalsClient>,
         _cache: Option<&IdempotencyCache>,
+        ctx: &ExecutionContext,
     ) -> Result<IntentOutput, IntentError> {
         let inputs = Self::parse_plan_inputs(&input)?;
+        ctx.report_progress(0.0, Some(2.0), Some("Loading athlete planning context"))
+            .await;
         let context = context::load_planning_context(client.as_ref(), &inputs).await?;
 
         if let Some(conflicts) =
@@ -230,18 +248,21 @@ impl IntentHandler for PlanTrainingHandler {
             target_race,
         });
 
-        let created = events::create_planned_workouts(
+        let created = events::create_planned_workouts_with_context(
             client.as_ref(),
             inputs.start_date,
             inputs.end_date,
             inputs.focus,
             inputs.weeks,
+            ctx,
         )
         .await?;
         content.extend(created.content);
 
         let suggestions = report::build_plan_suggestions(&inputs, &context, &phases);
         let next_actions = report::build_plan_next_actions(created.count);
+        ctx.report_progress(2.0, Some(2.0), Some("Completed training plan block"))
+            .await;
 
         Ok(IntentOutput::new(content)
             .with_suggestions(suggestions)
@@ -258,6 +279,10 @@ impl IntentHandler for PlanTrainingHandler {
 
     fn validate_before_write(&self, input: &Value) -> Result<(), IntentError> {
         Self::validate_before_write(input)
+    }
+
+    async fn enrich_output(&self, output: &mut IntentOutput, client: &dyn IntervalsClient) {
+        Self::add_live_context(output, client).await;
     }
 }
 

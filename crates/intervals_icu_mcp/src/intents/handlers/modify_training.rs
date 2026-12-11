@@ -1,3 +1,4 @@
+use crate::content::ExecutionContext;
 use crate::domains::events::normalize_event_start;
 use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput};
 use async_trait::async_trait;
@@ -29,6 +30,8 @@ impl ModifyTrainingHandler {
     }
 
     pub(crate) fn validate_before_write(input: &Value) -> Result<(), IntentError> {
+        let input = crate::intents::schema::decode_input::<ModifyTrainingInput>(input.clone())?;
+        let input = &input;
         let action = input
             .get("action")
             .and_then(Value::as_str)
@@ -205,44 +208,54 @@ impl ModifyTrainingHandler {
     }
 }
 
-#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
 enum ModifyTrainingAction {
     Modify,
     Create,
     Delete,
 }
 
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-#[allow(dead_code)]
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 struct ModifyTrainingInput {
     /// Action to perform
     action: ModifyTrainingAction,
     /// Target workout date (YYYY-MM-DD)
+    #[serde(skip_serializing_if = "Option::is_none")]
     target_date: Option<String>,
     /// Search by description
+    #[serde(skip_serializing_if = "Option::is_none")]
     target_description_contains: Option<String>,
     /// Range start for batch operations
+    #[serde(skip_serializing_if = "Option::is_none")]
     target_date_from: Option<String>,
     /// Range end for batch operations
+    #[serde(skip_serializing_if = "Option::is_none")]
     target_date_to: Option<String>,
     /// New date for modify
+    #[serde(skip_serializing_if = "Option::is_none")]
     new_date: Option<String>,
     /// New name
+    #[serde(skip_serializing_if = "Option::is_none")]
     new_name: Option<String>,
     /// New description
+    #[serde(skip_serializing_if = "Option::is_none")]
     new_description: Option<String>,
     /// New duration (e.g., '1:30')
+    #[serde(skip_serializing_if = "Option::is_none")]
     new_duration: Option<String>,
     /// Calendar event category (usually 'Workout'; other values include RaceA, RaceB, RaceC, Sick, Injured, Note, Holiday, Plan, Target)
+    #[serde(skip_serializing_if = "Option::is_none")]
     new_category: Option<String>,
     /// Workout or sport type for Workout events (e.g., 'Run', 'Ride', 'Swim', 'WeightTraining'). If omitted for category 'Workout', defaults to 'Run'.
+    #[serde(skip_serializing_if = "Option::is_none")]
     new_type: Option<String>,
     /// Preview changes only
     #[serde(default)]
     dry_run: bool,
     /// Idempotency token (required)
+    #[serde(default)]
+    #[schemars(required)]
     idempotency_token: String,
 }
 
@@ -268,15 +281,29 @@ impl IntentHandler for ModifyTrainingHandler {
     }
 
     fn input_schema(&self) -> Value {
-        crate::intents::schema::typed_input_schema::<ModifyTrainingInput>()
+        crate::intents::schema::journaled_input_schema::<ModifyTrainingInput>()
     }
 
     async fn execute(
         &self,
         input: Value,
         client: Arc<dyn IntervalsClient>,
-        _cache: Option<&IdempotencyCache>,
+        cache: Option<&IdempotencyCache>,
     ) -> Result<IntentOutput, IntentError> {
+        self.execute_with_context(input, client, cache, &ExecutionContext::noop())
+            .await
+    }
+
+    async fn execute_with_context(
+        &self,
+        input: Value,
+        client: Arc<dyn IntervalsClient>,
+        _cache: Option<&IdempotencyCache>,
+        ctx: &ExecutionContext,
+    ) -> Result<IntentOutput, IntentError> {
+        let input = crate::intents::schema::decode_input::<ModifyTrainingInput>(input).map_err(
+            |error| IntentError::validation(format!("Invalid action or input: {error}")),
+        )?;
         let action = input
             .get("action")
             .and_then(Value::as_str)
@@ -287,9 +314,15 @@ impl IntentHandler for ModifyTrainingHandler {
             .unwrap_or(false);
 
         match action {
-            "modify" => self.modify_training(&input, client.as_ref(), dry_run).await,
+            "modify" => {
+                self.modify_training_with_context(&input, client.as_ref(), dry_run, ctx)
+                    .await
+            }
             "create" => self.create_training(&input, client.as_ref(), dry_run).await,
-            "delete" => self.delete_training(&input, client.as_ref(), dry_run).await,
+            "delete" => {
+                self.delete_training_with_context(&input, client.as_ref(), dry_run, ctx)
+                    .await
+            }
             _ => Err(IntentError::validation(format!(
                 "Invalid action: {}. Must be 'modify', 'create', or 'delete'",
                 action
@@ -299,6 +332,10 @@ impl IntentHandler for ModifyTrainingHandler {
 
     fn requires_idempotency_token(&self) -> bool {
         true
+    }
+
+    fn is_preview(&self, input: &Value) -> bool {
+        input.get("dry_run").and_then(Value::as_bool) == Some(true)
     }
 
     fn validate_before_write(&self, input: &Value) -> Result<(), IntentError> {

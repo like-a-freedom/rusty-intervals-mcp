@@ -8,12 +8,11 @@ use crate::content::{ExecutionContext, IntentError};
 use crate::domains::coach::AnalysisWindow;
 use crate::domains::coach::{AnalysisKind, CoachContext};
 use crate::engines::analysis_audit::build_data_audit;
-use crate::engines::analysis_fetch::{
-    PeriodFetchRequest, fetch_period_data, fetch_period_data_with_context,
-};
+use crate::engines::analysis_fetch::{PeriodFetchRequest, fetch_period_data_with_context};
 use crate::engines::coach_metrics::{
     aggregate_period_etvs, build_trend_snapshot, compute_load_management_metrics,
 };
+use crate::engines::fetch_error::FetchError;
 #[cfg(test)]
 use intervals_icu_client::EventCategory;
 
@@ -57,15 +56,19 @@ mod recovery_scale_tests {
     }
 }
 
-pub(crate) async fn fetch_period_stats(
+pub(crate) async fn fetch_period_stats_with_context(
     client: &dyn IntervalsClient,
     window: crate::domains::coach::AnalysisWindow,
     workout_type: Option<&str>,
+    ctx: &ExecutionContext,
 ) -> Result<PeriodStats, IntentError> {
+    if ctx.is_cancelled() {
+        return Err(IntentError::cancelled("period stats fetch cancelled"));
+    }
     let start_date = window.start_date;
     let end_date = window.end_date;
 
-    let fetched = fetch_period_data(
+    let fetched = fetch_period_data_with_context(
         client,
         &PeriodFetchRequest {
             window: window.clone(),
@@ -74,9 +77,13 @@ pub(crate) async fn fetch_period_stats(
             include_endurance_evidence: false,
             include_power_curves: false,
         },
+        ctx,
     )
     .await
-    .map_err(|e| IntentError::api(e.to_string()))?;
+    .map_err(|e| match e {
+        FetchError::Cancelled(msg) => IntentError::cancelled(msg),
+        other => IntentError::api(other.to_string()),
+    })?;
 
     let period = filter_activities_by_range(&fetched.activities, &start_date, &end_date);
 
@@ -174,6 +181,13 @@ pub async fn analyze_period_with_context(
         other => IntentError::api(other.to_string()),
     })?;
     let fitness_context = crate::engines::fitness_context::FitnessContext::load(client).await;
+
+    ctx.report_progress(
+        fetched.activities.len() as f64 + 1.0,
+        None,
+        Some("Preparing period analysis report"),
+    )
+    .await;
 
     let period =
         filter_activities_by_range(&fetched.activities, &window.start_date, &window.end_date);
@@ -293,9 +307,14 @@ mod tests {
             event("invalid", "invalid".into()),
         ]);
 
-        let stats = fetch_period_stats(&client, AnalysisWindow::new(start, end), None)
-            .await
-            .expect("period stats");
+        let stats = fetch_period_stats_with_context(
+            &client,
+            AnalysisWindow::new(start, end),
+            None,
+            &ExecutionContext::noop(),
+        )
+        .await
+        .expect("period stats");
         assert_eq!(stats.planned_count, 3);
     }
 }

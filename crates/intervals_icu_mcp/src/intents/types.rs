@@ -204,11 +204,18 @@ pub trait IntentHandler: Send + Sync {
     fn requires_idempotency_for(&self, _input: &Value) -> bool {
         self.requires_idempotency_token()
     }
+    /// True only when this invocation is guaranteed to perform no writes.
+    fn is_preview(&self, _input: &Value) -> bool {
+        false
+    }
     /// Polymorphic OCP hook: local validation run before reserving an
     /// OperationJournal entry for mutating intents.
     fn validate_before_write(&self, _input: &Value) -> Result<(), IntentError> {
         Ok(())
     }
+    /// Polymorphic OCP hook: enrich successful output after core execution
+    /// (for example, attaching read-only live assignment context on replay).
+    async fn enrich_output(&self, _output: &mut IntentOutput, _client: &dyn IntervalsClient) {}
     fn extract_idempotency_token(&self, input: &Value) -> Option<String> {
         input
             .get("idempotency_token")
@@ -419,20 +426,29 @@ pub fn intent_error_to_call_tool_result(
     let IntentError::ApiClientError(msg) = error else {
         return None;
     };
-    let lower = msg.to_ascii_lowercase();
-    let (code, message) = if lower.contains("status 429") || lower.contains("rate limit") {
-        (
-            "rate_limited",
-            "Rate limit exceeded. Please wait and try again.",
-        )
-    } else {
-        ("upstream_error", "API request failed. Please try again.")
-    };
+    let (code, message, retryable) = upstream_error_details(msg);
     Some(rmcp::model::CallToolResult::structured_error(json!({
         "error": code,
         "message": message,
-        "retryable": true
+        "retryable": retryable
     })))
+}
+
+fn upstream_error_details(message: &str) -> (&'static str, &'static str, bool) {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("status 429") || lower.contains("rate limit") {
+        (
+            "rate_limited",
+            "Rate limit exceeded. Please wait and try again.",
+            true,
+        )
+    } else {
+        (
+            "upstream_error",
+            "API request failed. Check the request and upstream availability.",
+            false,
+        )
+    }
 }
 
 /// Byte size of the serialized `structuredContent` payload — the budget an
@@ -459,15 +475,8 @@ pub fn intent_error_to_error_data(error: &IntentError) -> rmcp::ErrorData {
             rmcp::ErrorData::invalid_request("This request has already been processed.", None)
         }
         IntentError::ApiClientError(msg) => {
-            let lower = msg.to_ascii_lowercase();
-            if lower.contains("status 429") || lower.contains("rate limit") {
-                rmcp::ErrorData::internal_error(
-                    "Rate limit exceeded. Please wait and try again.",
-                    None,
-                )
-            } else {
-                rmcp::ErrorData::internal_error("API request failed. Please try again.", None)
-            }
+            let (_, message, _) = upstream_error_details(msg);
+            rmcp::ErrorData::internal_error(message, None)
         }
         IntentError::Cancelled(msg) => {
             rmcp::ErrorData::internal_error(format!("Request cancelled: {msg}"), None)
@@ -1434,7 +1443,7 @@ mod tests {
         assert_eq!(result.is_error, Some(true));
         let structured = result.structured_content.unwrap();
         assert_eq!(structured["error"], "upstream_error");
-        assert_eq!(structured["retryable"], true);
+        assert_eq!(structured["retryable"], false);
         assert!(!structured.to_string().contains("internal-secret"));
 
         // Non-upstream errors remain JSON-RPC ErrorData (return None).

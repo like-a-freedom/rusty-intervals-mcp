@@ -7,12 +7,12 @@ use serde_json::Value;
 use serde_json::json;
 use std::sync::Arc;
 
-use crate::engines::analyze_training::compare_periods;
+use crate::content::ExecutionContext;
+use crate::engines::analyze_training::compare_periods_with_context;
 use crate::intents::schema::typed_input_schema;
 use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput};
 
-#[derive(Deserialize, JsonSchema)]
-#[allow(dead_code)]
+#[derive(Deserialize, serde::Serialize, JsonSchema)]
 struct ComparePeriodsInput {
     /// First period start date (YYYY-MM-DD)
     period_a_start: String,
@@ -74,9 +74,21 @@ impl IntentHandler for ComparePeriodsHandler {
         &self,
         input: Value,
         client: Arc<dyn IntervalsClient>,
-        _cache: Option<&IdempotencyCache>,
+        cache: Option<&IdempotencyCache>,
     ) -> Result<IntentOutput, IntentError> {
-        compare_periods(&input, client.as_ref())
+        self.execute_with_context(input, client, cache, &ExecutionContext::noop())
+            .await
+    }
+
+    async fn execute_with_context(
+        &self,
+        input: Value,
+        client: Arc<dyn IntervalsClient>,
+        _cache: Option<&IdempotencyCache>,
+        ctx: &ExecutionContext,
+    ) -> Result<IntentOutput, IntentError> {
+        let input = crate::intents::schema::decode_input::<ComparePeriodsInput>(input)?;
+        compare_periods_with_context(&input, client.as_ref(), ctx)
             .await
             .map(super::render::analyze_report)
     }

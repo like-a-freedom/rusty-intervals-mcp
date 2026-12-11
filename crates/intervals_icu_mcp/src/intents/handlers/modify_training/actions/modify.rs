@@ -1,3 +1,4 @@
+use crate::content::ExecutionContext;
 use crate::domains::workout_validator::{format_duration_short, validate_workout_description};
 use crate::intents::{ContentBlock, IntentError, IntentOutput, OutputMetadata};
 use intervals_icu_client::{Event, IntervalsClient};
@@ -6,11 +7,12 @@ use serde_json::Value;
 use super::super::ModifyTrainingHandler;
 
 /// Execute the modify action while preserving matching, preview, and mutation order.
-pub(super) async fn modify_training(
+pub(super) async fn modify_training_with_context(
     handler: &ModifyTrainingHandler,
     input: &Value,
     client: &dyn IntervalsClient,
     dry_run: bool,
+    ctx: &ExecutionContext,
 ) -> Result<IntentOutput, IntentError> {
     let description_filter = input
         .get("target_description_contains")
@@ -41,7 +43,7 @@ pub(super) async fn modify_training(
 
     let content = render_preview(input, &matching, &target_label, dry_run);
     if !dry_run {
-        apply_updates(client, &matching, &update_fields).await?;
+        apply_updates(client, &matching, &update_fields, ctx).await?;
     }
 
     let mut suggestions = vec!["Changes ready to apply.".into()];
@@ -209,8 +211,10 @@ async fn apply_updates(
     client: &dyn IntervalsClient,
     matching: &[Event],
     update_fields: &Value,
+    ctx: &ExecutionContext,
 ) -> Result<(), IntentError> {
     let event_ids = matched_event_ids(matching)?;
+    let total = event_ids.len();
     for (index, event_id) in event_ids.into_iter().enumerate() {
         client
             .update_event(event_id, update_fields)
@@ -222,6 +226,14 @@ async fn apply_updates(
                     matching.len() - index - 1,
                 )
             })?;
+        if total > 1 {
+            ctx.report_progress(
+                (index + 1) as f64,
+                Some(total as f64),
+                Some(&format!("Updated {}/{total} events", index + 1)),
+            )
+            .await;
+        }
     }
     Ok(())
 }

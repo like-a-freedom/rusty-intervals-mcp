@@ -15,18 +15,16 @@ impl ManageGearHandler {
     }
 }
 
-#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
 enum ManageGearAction {
     List,
     Add,
     Retire,
 }
 
-#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
 enum GearTypeInput {
     Shoes,
     Bike,
@@ -34,20 +32,24 @@ enum GearTypeInput {
     Other,
 }
 
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-#[allow(dead_code)]
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 struct ManageGearInput {
     /// Action to perform
     action: ManageGearAction,
     /// Gear type
+    #[serde(skip_serializing_if = "Option::is_none")]
     gear_type: Option<GearTypeInput>,
     /// Gear name (for retire)
+    #[serde(skip_serializing_if = "Option::is_none")]
     gear_name: Option<String>,
     /// New gear name (for add)
+    #[serde(skip_serializing_if = "Option::is_none")]
     new_gear_name: Option<String>,
     /// New gear type (for add)
+    #[serde(skip_serializing_if = "Option::is_none")]
     new_gear_type: Option<String>,
     /// Idempotency token (required for add/retire)
+    #[serde(skip_serializing_if = "Option::is_none")]
     idempotency_token: Option<String>,
 }
 
@@ -80,6 +82,7 @@ impl IntentHandler for ManageGearHandler {
         client: Arc<dyn IntervalsClient>,
         _cache: Option<&IdempotencyCache>,
     ) -> Result<IntentOutput, IntentError> {
+        let input = crate::intents::schema::decode_input::<ManageGearInput>(input)?;
         let action = input
             .get("action")
             .and_then(Value::as_str)
@@ -124,6 +127,12 @@ impl IntentHandler for ManageGearHandler {
     }
 
     fn validate_before_write(&self, input: &Value) -> Result<(), IntentError> {
+        if input.get("dry_run").is_some_and(|value| value != false) {
+            return Err(IntentError::validation(
+                "dry_run is not supported by manage_gear",
+            ));
+        }
+        let input = crate::intents::schema::decode_input::<ManageGearInput>(input.clone())?;
         match input.get("action").and_then(Value::as_str) {
             Some("add") => {
                 if input

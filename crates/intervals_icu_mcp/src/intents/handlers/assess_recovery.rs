@@ -6,6 +6,7 @@ use serde_json::Value;
 use serde_json::json;
 use std::sync::Arc;
 
+use crate::content::ExecutionContext;
 use crate::engines::analysis_fetch::RecoveryFetchRequest;
 
 #[cfg(test)]
@@ -80,7 +81,6 @@ impl AssessRecoveryHandler {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
 enum PlannedActivityInput {
     Easy,
     Intensity,
@@ -88,8 +88,18 @@ enum PlannedActivityInput {
     Race,
 }
 
+impl From<PlannedActivityInput> for PlannedActivity {
+    fn from(value: PlannedActivityInput) -> Self {
+        match value {
+            PlannedActivityInput::Easy => Self::Easy,
+            PlannedActivityInput::Intensity => Self::Intensity,
+            PlannedActivityInput::Long => Self::Long,
+            PlannedActivityInput::Race => Self::Race,
+        }
+    }
+}
+
 #[derive(serde::Deserialize, schemars::JsonSchema)]
-#[allow(dead_code)]
 struct AssessRecoveryInput {
     /// Analysis period (days)
     #[serde(default = "default_recovery_period_days")]
@@ -143,22 +153,40 @@ impl IntentHandler for AssessRecoveryHandler {
         &self,
         input: Value,
         client: Arc<dyn IntervalsClient>,
-        _cache: Option<&IdempotencyCache>,
+        cache: Option<&IdempotencyCache>,
     ) -> Result<IntentOutput, IntentError> {
-        let period_days = input
-            .get("period_days")
-            .and_then(Value::as_i64)
-            .unwrap_or(7);
-        let planned_activity =
-            PlannedActivity::parse(input.get("for_activity").and_then(Value::as_str));
-        let include_wellness = input
-            .get("include_wellness")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let include_red_flags = input
-            .get("include_red_flags")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        self.execute_with_context(input, client, cache, &ExecutionContext::noop())
+            .await
+    }
+
+    async fn execute_with_context(
+        &self,
+        input: Value,
+        client: Arc<dyn IntervalsClient>,
+        _cache: Option<&IdempotencyCache>,
+        ctx: &ExecutionContext,
+    ) -> Result<IntentOutput, IntentError> {
+        if ctx.is_cancelled() {
+            return Err(IntentError::cancelled(
+                "assess_recovery cancelled before start",
+            ));
+        }
+        let parsed: AssessRecoveryInput = serde_json::from_value(input)
+            .map_err(|e| IntentError::validation(format!("Invalid assess_recovery input: {e}")))?;
+        let period_days = parsed.period_days;
+        let planned_activity = parsed
+            .for_activity
+            .map(PlannedActivity::from)
+            .unwrap_or(PlannedActivity::Easy);
+        let include_wellness = parsed.include_wellness;
+        let include_red_flags = parsed.include_red_flags;
+
+        ctx.report_progress(
+            0.0,
+            Some(2.0),
+            Some("Fetching recovery and wellness metrics"),
+        )
+        .await;
 
         let request = RecoveryFetchRequest {
             period_days: period_days as i32,
@@ -169,6 +197,18 @@ impl IntentHandler for AssessRecoveryHandler {
             .build_report(client.as_ref(), &request)
             .await
             .map_err(|error| IntentError::api(error.to_string()))?;
+
+        if ctx.is_cancelled() {
+            return Err(IntentError::cancelled(
+                "assess_recovery cancelled after building report",
+            ));
+        }
+        ctx.report_progress(
+            1.0,
+            Some(2.0),
+            Some("Checking upcoming schedule and readiness"),
+        )
+        .await;
 
         let upcoming = client
             .get_upcoming_workouts(Some(7), Some(5), None)
@@ -200,6 +240,8 @@ impl IntentHandler for AssessRecoveryHandler {
             planned_activity,
             &red_flags,
         );
+        ctx.report_progress(2.0, Some(2.0), Some("Completed recovery assessment"))
+            .await;
 
         Ok(IntentOutput::new(content)
             .with_suggestions(suggestions)

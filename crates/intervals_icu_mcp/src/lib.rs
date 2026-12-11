@@ -411,6 +411,19 @@ impl IntervalsMcpHandler {
         })
     }
 
+    fn resolve_request_client(
+        &self,
+        extensions: &rmcp::model::Extensions,
+    ) -> Result<Arc<dyn IntervalsClient>, ErrorData> {
+        match self.client_for_extensions(extensions) {
+            Some(client) => Ok(client),
+            None if Self::request_credentials(extensions).is_some() => Err(
+                ErrorData::internal_error("failed to create request client", None),
+            ),
+            None => Ok(self.client.clone()),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn call_raw_query_tool(
         &self,
@@ -521,6 +534,10 @@ impl IntervalsMcpHandler {
                 }
             }
             "query_raw_data" => {
+                let (exec_ctx, cancel_bridge_task) = execution_context_from_request(context);
+                exec_ctx
+                    .report_progress(0.0, Some(1.0), Some("Querying Intervals.icu raw endpoint"))
+                    .await;
                 let result = dynamic::raw_query::execute_query_raw_data(
                     &runtime,
                     credentials.as_ref(),
@@ -529,6 +546,12 @@ impl IntervalsMcpHandler {
                     Some(args),
                 )
                 .await;
+                cancel_bridge_task.abort();
+                if result.is_ok() {
+                    exec_ctx
+                        .report_progress(1.0, Some(1.0), Some("Raw query completed"))
+                        .await;
+                }
                 let elapsed = started.elapsed();
                 let latency_ms = elapsed.as_millis();
                 match result {
@@ -625,6 +648,21 @@ struct RmcpProgressReporter {
     token: rmcp::model::ProgressToken,
 }
 
+/// Stop the cancellation bridge even when the enclosing request is dropped.
+struct CancellationBridge(tokio::task::JoinHandle<()>);
+
+impl CancellationBridge {
+    fn abort(&self) {
+        self.0.abort();
+    }
+}
+
+impl Drop for CancellationBridge {
+    fn drop(&mut self) {
+        self.abort();
+    }
+}
+
 impl content::ProgressReporter for RmcpProgressReporter {
     fn report<'a>(
         &'a self,
@@ -654,7 +692,7 @@ impl content::ProgressReporter for RmcpProgressReporter {
 /// `_meta.progressToken`) into the protocol-agnostic `ExecutionContext` port.
 fn execution_context_from_request(
     context: &RequestContext<RoleServer>,
-) -> (content::ExecutionContext, tokio::task::JoinHandle<()>) {
+) -> (content::ExecutionContext, CancellationBridge) {
     let cancel = content::CancellationSignal::new();
     let cancel_bridge = cancel.clone();
     let ct = context.ct.clone();
@@ -677,7 +715,7 @@ fn execution_context_from_request(
 
     (
         content::ExecutionContext::new(cancel, progress),
-        bridge_task,
+        CancellationBridge(bridge_task),
     )
 }
 
@@ -1014,16 +1052,7 @@ impl ServerHandler for IntervalsMcpHandler {
                     return Ok(CompleteResult::new(info));
                 }
 
-                let client = match self.client_for_extensions(&context.extensions) {
-                    Some(client) => client,
-                    None if Self::request_credentials(&context.extensions).is_some() => {
-                        return Err(ErrorData::internal_error(
-                            "failed to create request client",
-                            None,
-                        ));
-                    }
-                    None => self.client.clone(),
-                };
+                let client = self.resolve_request_client(&context.extensions)?;
 
                 let fetch = tokio::time::timeout(
                     std::time::Duration::from_secs(2),
@@ -1099,16 +1128,7 @@ impl ServerHandler for IntervalsMcpHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         metrics::record_mcp_method_call("resources/read");
-        let client = match self.client_for_extensions(&context.extensions) {
-            Some(client) => client,
-            None if Self::request_credentials(&context.extensions).is_some() => {
-                return Err(ErrorData::internal_error(
-                    "failed to create request client",
-                    None,
-                ));
-            }
-            None => self.client.clone(),
-        };
+        let client = self.resolve_request_client(&context.extensions)?;
 
         // P4.3 — activity stream resources
         if request.uri.starts_with("activity://") {

@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use chrono::Datelike;
 
 use super::TrainingFocus;
+use crate::content::ExecutionContext;
 use crate::domains::events::validate_and_prepare_event;
 use crate::engines::shared::parse_activity_date;
 use crate::intents::{ContentBlock, IntentError};
@@ -98,12 +99,13 @@ pub(super) fn generate_events(
 }
 
 /// Generate, validate, and create the workout events for one plan.
-pub(super) async fn create_planned_workouts(
+pub(super) async fn create_planned_workouts_with_context(
     client: &dyn IntervalsClient,
     start_date: chrono::NaiveDate,
     end_date: chrono::NaiveDate,
     focus: TrainingFocus,
     weeks: u32,
+    ctx: &ExecutionContext,
 ) -> Result<CreatedWorkouts, IntentError> {
     let events_to_create: Vec<Event> = generate_events(start_date, focus, weeks)
         .into_iter()
@@ -130,6 +132,14 @@ pub(super) async fn create_planned_workouts(
     }
 
     let expected_event_count = validated_events.len();
+    if expected_event_count > 1 {
+        ctx.report_progress(
+            1.0,
+            Some(2.0),
+            Some(&format!("Creating {expected_event_count} planned workouts")),
+        )
+        .await;
+    }
     let created_events = client
         .bulk_create_events(validated_events)
         .await

@@ -14,6 +14,22 @@
 use schemars::{JsonSchema, schema_for};
 use serde_json::{Map, Value};
 
+/// Decode the schema DTO before domain validation, retaining extension fields
+/// used by existing domain parsers and applying the DTO's defaults once.
+pub(crate) fn decode_input<T: serde::de::DeserializeOwned + serde::Serialize>(
+    input: Value,
+) -> Result<Value, crate::content::IntentError> {
+    let parsed: T = serde_json::from_value(input.clone())
+        .map_err(|error| crate::content::IntentError::validation(error.to_string()))?;
+    let normalized = serde_json::to_value(parsed)
+        .map_err(|error| crate::content::IntentError::internal(error.to_string()))?;
+    let mut input = input;
+    if let (Some(original), Value::Object(fields)) = (input.as_object_mut(), normalized) {
+        original.extend(fields);
+    }
+    Ok(input)
+}
+
 /// Generate a normalized JSON Schema object (`Value::Object`) for a `JsonSchema`
 /// input DTO.
 #[must_use]
@@ -43,6 +59,31 @@ pub(crate) fn typed_input_schema<T: JsonSchema>() -> Value {
             .or_insert_with(|| Value::Object(Map::new()));
     }
     value
+}
+
+/// Journaled entry points require a token on the wire. Internal handler calls
+/// may omit it because token enforcement belongs to the router.
+pub(crate) fn journaled_input_schema<T: JsonSchema>() -> Value {
+    let mut schema = typed_input_schema::<T>();
+    if let Some(object) = schema.as_object_mut() {
+        if let Some(token) = object
+            .get_mut("properties")
+            .and_then(|properties| properties.get_mut("idempotency_token"))
+            .and_then(Value::as_object_mut)
+        {
+            token.remove("default");
+        }
+        let required = object
+            .entry("required")
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(required) = required.as_array_mut() {
+            let token = Value::String("idempotency_token".into());
+            if !required.contains(&token) {
+                required.push(token);
+            }
+        }
+    }
+    schema
 }
 
 fn normalize_schema(value: &mut Value, defs: &Map<String, Value>) {

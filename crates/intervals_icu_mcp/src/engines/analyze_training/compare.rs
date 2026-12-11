@@ -2,8 +2,8 @@ use intervals_icu_client::IntervalsClient;
 use serde_json::Value;
 
 use super::shared::*;
-use crate::content::IntentError;
 use crate::content::date::parse_period_range;
+use crate::content::{ExecutionContext, IntentError, NoopProgressReporter};
 use crate::domains::coach::CoachMetrics;
 use crate::engines::analysis::AnalysisEngine;
 use crate::engines::coach_guidance::{build_alerts, build_guidance};
@@ -12,10 +12,22 @@ use crate::engines::coach_metrics::{
 };
 use crate::engines::fitness_context::FitnessContext;
 
-pub async fn compare_periods(
+#[cfg(test)]
+async fn compare_periods(
     input: &Value,
     client: &dyn IntervalsClient,
 ) -> Result<AnalyzeReport, IntentError> {
+    compare_periods_with_context(input, client, &ExecutionContext::noop()).await
+}
+
+pub async fn compare_periods_with_context(
+    input: &Value,
+    client: &dyn IntervalsClient,
+    ctx: &ExecutionContext,
+) -> Result<AnalyzeReport, IntentError> {
+    if ctx.is_cancelled() {
+        return Err(IntentError::cancelled("compare_periods cancelled"));
+    }
     let (a_start_date, a_end_date) = parse_period_range(input, "period_a")?;
     let (b_start_date, b_end_date) = parse_period_range(input, "period_b")?;
 
@@ -45,10 +57,26 @@ pub async fn compare_periods(
     let a_window = crate::domains::coach::AnalysisWindow::new(a_start_date, a_end_date);
     let b_window = crate::domains::coach::AnalysisWindow::new(b_start_date, b_end_date);
 
+    ctx.report_progress(0.0, Some(2.0), Some("Fetching period A and period B data"))
+        .await;
+
+    // The comparison owns progress milestones. Nested concurrent fetches share
+    // cancellation but must not reset the request's progress to zero.
+    let fetch_ctx = ExecutionContext::new(
+        ctx.cancel.clone(),
+        std::sync::Arc::new(NoopProgressReporter),
+    );
     let (a_stats, b_stats) = tokio::try_join!(
-        super::period::fetch_period_stats(client, a_window, workout_type),
-        super::period::fetch_period_stats(client, b_window, workout_type),
+        super::period::fetch_period_stats_with_context(client, a_window, workout_type, &fetch_ctx),
+        super::period::fetch_period_stats_with_context(client, b_window, workout_type, &fetch_ctx),
     )?;
+    if ctx.is_cancelled() {
+        return Err(IntentError::cancelled(
+            "compare_periods cancelled after fetching periods",
+        ));
+    }
+    ctx.report_progress(1.0, Some(2.0), Some("Computing period comparison deltas"))
+        .await;
 
     // Delta convention: "later period relative to earlier period". The Δ
     // column always reports `(later) - (earlier)`, so a positive value means
@@ -110,6 +138,8 @@ pub async fn compare_periods(
     };
     let alerts = build_alerts(&metrics_for_guidance);
     let guidance = build_guidance(&metrics_for_guidance, &alerts);
+    ctx.report_progress(2.0, Some(2.0), Some("Completed period comparison"))
+        .await;
 
     Ok(AnalyzeReport::Comparison(ComparisonReport {
         later_label: later_label.to_owned(),

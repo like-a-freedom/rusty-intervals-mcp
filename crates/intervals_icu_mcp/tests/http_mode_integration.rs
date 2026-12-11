@@ -1264,8 +1264,8 @@ async fn mutation_tools_call_reports_sanitized_progress_and_blocks_replay() {
         response["result"]["structuredContent"],
         json!({
             "error": "upstream_error",
-            "message": "API request failed. Please try again.",
-            "retryable": true
+            "message": "API request failed. Check the request and upstream availability.",
+            "retryable": false
         }),
         "{response}"
     );

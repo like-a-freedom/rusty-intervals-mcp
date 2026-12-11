@@ -78,45 +78,48 @@ impl ManageProfileHandler {
     }
 
     pub(crate) fn validate_before_write(input: &Value) -> Result<(), IntentError> {
-        ThresholdUpdate::parse(input).map(|_| ())
+        let input = crate::intents::schema::decode_input::<ManageProfileInput>(input.clone())?;
+        ThresholdUpdate::parse(&input).map(|_| ())
     }
 }
 
-#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
 enum ManageProfileAction {
     Get,
     UpdateThresholds,
 }
 
-#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
 enum ThresholdSourceInput {
     Manual,
     LabTest,
 }
 
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-#[allow(dead_code)]
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 struct ManageProfileInput {
     /// Action: view or update
     action: ManageProfileAction,
     /// Sections: overview, zones, thresholds, metrics (fitness/load snapshot)
+    #[serde(skip_serializing_if = "Option::is_none")]
     sections: Option<Vec<String>>,
     /// New AeT HR (bpm) for update_thresholds
     #[schemars(range(min = 1))]
+    #[serde(skip_serializing_if = "Option::is_none")]
     new_aet_hr: Option<u32>,
     /// New LT HR (bpm) for update_thresholds
     #[schemars(range(min = 1))]
+    #[serde(skip_serializing_if = "Option::is_none")]
     new_lt_hr: Option<u32>,
     /// Threshold source
+    #[serde(skip_serializing_if = "Option::is_none")]
     thresholds_source: Option<ThresholdSourceInput>,
     /// Apply to historical activities. If unavailable, the request makes no changes. Set false to request a threshold-only update.
     #[serde(default = "default_apply_to_activities")]
     apply_to_activities: bool,
     /// Idempotency token (required for update)
+    #[serde(skip_serializing_if = "Option::is_none")]
     idempotency_token: Option<String>,
 }
 
@@ -164,6 +167,7 @@ impl IntentHandler for ManageProfileHandler {
         client: Arc<dyn IntervalsClient>,
         _cache: Option<&IdempotencyCache>,
     ) -> Result<IntentOutput, IntentError> {
+        let input = crate::intents::schema::decode_input::<ManageProfileInput>(input)?;
         let action = input
             .get("action")
             .and_then(Value::as_str)

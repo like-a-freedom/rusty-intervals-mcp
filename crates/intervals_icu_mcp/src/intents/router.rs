@@ -98,10 +98,7 @@ impl IntentRouter {
         let is_mutating_journaled = handler.requires_idempotency_for(&input);
         let mut result = if is_mutating_journaled {
             if let Some(token) = handler.extract_idempotency_token(&input) {
-                let dry_run = input
-                    .get("dry_run")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+                let dry_run = handler.is_preview(&input);
 
                 if dry_run {
                     tokio::select! {
@@ -161,13 +158,10 @@ impl IntentRouter {
             }
         };
 
-        // Live assignment evidence must never delay dispatch or completion of
-        // the journaled calendar mutation. Replays fetch current context only.
-        if name == "plan_training"
-            && let Ok(output) = &mut result
-        {
-            super::handlers::PlanTrainingHandler::add_live_context(output, self.client.as_ref())
-                .await;
+        // Post-execution enrichment (e.g., attaching read-only live assignment
+        // context on replay without delaying or blocking journaled writes).
+        if let Ok(output) = &mut result {
+            handler.enrich_output(output, self.client.as_ref()).await;
         }
 
         let duration = start.elapsed().as_secs_f64();
@@ -294,6 +288,10 @@ mod tests {
 
         fn requires_idempotency_token(&self) -> bool {
             self.requires_token
+        }
+
+        fn is_preview(&self, input: &Value) -> bool {
+            input.get("dry_run").and_then(Value::as_bool) == Some(true)
         }
 
         fn extract_idempotency_token(&self, input: &Value) -> Option<String> {
@@ -1958,7 +1956,7 @@ mod tests {
         let res = router
             .route_with_context(
                 "mid_flight_mutation",
-                json!({"idempotency_token": "tok-midflight-1"}),
+                json!({"idempotency_token": "tok-midflight-1", "dry_run": true}),
                 None,
                 None,
                 None,
@@ -1975,7 +1973,7 @@ mod tests {
         let replay = router
             .route_with_context(
                 "mid_flight_mutation",
-                json!({"idempotency_token": "tok-midflight-1"}),
+                json!({"idempotency_token": "tok-midflight-1", "dry_run": true}),
                 None,
                 None,
                 None,
@@ -2040,5 +2038,88 @@ mod tests {
             profile_missing_token,
             Err(IntentError::ValidationError(msg)) if msg.contains("Idempotency token required")
         );
+    }
+
+    #[tokio::test]
+    async fn router_invokes_handler_enrich_output_polymorphically() {
+        struct EnrichingHandler;
+
+        #[async_trait]
+        impl IntentHandler for EnrichingHandler {
+            fn name(&self) -> &'static str {
+                "custom_enrich"
+            }
+
+            fn description(&self) -> &'static str {
+                "Test enriching handler"
+            }
+
+            fn input_schema(&self) -> Value {
+                json!({"type": "object"})
+            }
+
+            async fn execute(
+                &self,
+                _input: Value,
+                _client: Arc<dyn IntervalsClient>,
+                _cache: Option<&IdempotencyCache>,
+            ) -> Result<IntentOutput, IntentError> {
+                Ok(IntentOutput::markdown("base"))
+            }
+
+            async fn enrich_output(
+                &self,
+                output: &mut IntentOutput,
+                _client: &dyn IntervalsClient,
+            ) {
+                output.note = Some("enriched via OCP hook".to_string());
+            }
+        }
+
+        let router = IntentRouter::new(
+            vec![Box::new(EnrichingHandler)],
+            Arc::new(MockIntervalsClient::default()),
+            Arc::new(IdempotencyMiddleware::new()),
+        );
+        let output = router
+            .route("custom_enrich", json!({}), None)
+            .await
+            .expect("custom_enrich should succeed");
+        assert_eq!(output.note.as_deref(), Some("enriched via OCP hook"));
+    }
+    #[tokio::test]
+    async fn typed_inputs_reject_mistyped_optional_fields_before_execution() {
+        use super::super::handlers::{
+            ManageGearHandler, ManageProfileHandler, ModifyTrainingHandler, PlanTrainingHandler,
+        };
+        let cases: Vec<(Box<dyn IntentHandler>, Value)> = vec![
+            (
+                Box::new(ManageGearHandler::new()),
+                json!({"action":"list","gear_type":42}),
+            ),
+            (
+                Box::new(ManageProfileHandler::new()),
+                json!({"action":"get","sections":42}),
+            ),
+            (
+                Box::new(PlanTrainingHandler::new()),
+                json!({"period_start":"next_monday","period_end":"12weeks","adaptive":"yes","idempotency_token":"typed"}),
+            ),
+            (
+                Box::new(ModifyTrainingHandler::new()),
+                json!({"action":"create","target_date":"2026-12-20","new_name":"Run","dry_run":"true","idempotency_token":"typed"}),
+            ),
+        ];
+        for (handler, input) in cases {
+            let result = handler
+                .execute(input, Arc::new(MockIntervalsClient::default()), None)
+                .await;
+            std::assert_matches!(
+                result,
+                Err(IntentError::ValidationError(_)),
+                "{}: {result:?}",
+                handler.name()
+            );
+        }
     }
 }

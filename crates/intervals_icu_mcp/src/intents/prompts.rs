@@ -243,15 +243,15 @@ pub fn render_coaching_prompt(
             }
 
             let detail_instruction = if include_sessions == "true" {
-                "Set `include_activity_list: true` so individual sessions are included in the review."
+                "Set `include_sessions: true` so individual sessions are included in the review."
             } else {
-                "Keep the summary compact (`include_activity_list: false`) unless a standout workout needs inspection."
+                "Keep the summary compact (`include_sessions: false`) unless a standout workout needs inspection."
             };
 
             let text = format!(
                 "Conduct a structured 7-day coaching review ending on `{period_end}`.\n\
-                 1. Call `analyze_training` with `target_type: \"period\"`, `period_end: \"{period_end}\"`, and a 7-day window. {detail_instruction}\n\
-                 2. Call `assess_recovery` for `date: \"{period_end}\"`.\n\
+                 1. Compute `period_start` as 6 days before `{period_end}` and call `analyze_training` with `target_type: \"period\"`, `period_start`, `period_end: \"{period_end}\"`, and `analysis_type: \"detailed\"`. {detail_instruction}\n\
+                 2. For a review ending today, call `assess_recovery` with `period_days: 7`. For another end date, use dated wellness evidence from `discover_raw_data` / `query_raw_data` when available; `assess_recovery` always describes current recovery and cannot establish historical readiness.\n\
                  3. Synthesize training load (CTL/ATL/TSB), intensity distribution (TID), adherence, and recovery readiness.\n\
                  4. End with 2-3 concrete, prioritized adjustments for the upcoming week."
             );
@@ -268,15 +268,15 @@ pub fn render_coaching_prompt(
             let date =
                 optional_str_arg(arguments, "date").unwrap_or_else(|| "last_race".to_string());
             let date_guidance = if date == "last_race" {
-                "Run `analyze_race` with `target: \"last_race\"` (or omit `date` so the most recent race is selected)."
+                "Run `analyze_race` with `date: \"last_race\"` to select the most recent race."
             } else {
-                "Run `analyze_race` targeting the race on the specified date."
+                "Run `analyze_race` with `date` set to the requested race date."
             };
 
             let text = format!(
                 "Perform a post-race debrief for `{date}`.\n\
                  1. {date_guidance}\n\
-                 2. Follow up with `analyze_training` (`target_type: \"single\"`, `include_intervals: true`) on the identified race activity to inspect pacing, splits, and cardiac/power decoupling.\n\
+                 2. Follow up with `analyze_training` (`target_type: \"single\"`, `analysis_type: \"intervals\"`, and the race `activity_id` or `date`) to inspect pacing, splits, and cardiac/power decoupling.\n\
                  3. Summarize execution vs. plan, key limiters, what worked well, and actionable recovery + next-block takeaways."
             );
 
@@ -311,15 +311,26 @@ pub fn render_coaching_prompt(
                 });
             }
 
-            let target_clause = match target_activity {
-                Some(activity) => format!(" for planned `{activity}` session"),
-                None => String::new(),
+            let mapped_for_activity = match target_activity.as_deref() {
+                Some("recovery" | "endurance") => Some("easy"),
+                Some("tempo" | "threshold" | "interval") => Some("intensity"),
+                Some("long_run") => Some("long"),
+                Some("race") => Some("race"),
+                _ => None,
+            };
+            let target_clause = match (target_activity.as_deref(), mapped_for_activity) {
+                (Some(activity), Some(mapped)) => {
+                    format!(" for planned `{activity}` session (pass `for_activity: \"{mapped}\"`)")
+                }
+                _ => String::new(),
             };
             let text = format!(
                 "Run a daily readiness check on `{date}`{target_clause}.\n\
-                 1. Call `assess_recovery` with `date: \"{date}\"` (passing `target_activity` if specified).\n\
+                 1. If `{date}` is today, call `assess_recovery` with `period_days: 7`{}. Otherwise use dated training analysis and, when available, raw wellness data for the requested date. `assess_recovery` always evaluates current recovery; do not present it as historical or future readiness. State unavailable evidence explicitly.\n\
                  2. Evaluate HRV trend, sleep quality/duration, resting HR, and TSB/fatigue.\n\
-                 3. Give a clear Go / Modify / Recover recommendation with exact intensity guardrails."
+                 3. Give a clear Go / Modify / Recover recommendation with exact intensity guardrails.",
+                mapped_for_activity
+                    .map_or_default(|mapped| format!(" and `for_activity: \"{mapped}\"`"))
             );
 
             Ok(RenderedPrompt {
@@ -353,9 +364,9 @@ pub fn render_coaching_prompt(
             };
             let text = format!(
                 "Safely plan a training block from `{period_start}` to `{period_end}`{focus_clause}.\n\
-                 1. First inspect recent load and recovery (`analyze_training` and `assess_recovery`) and call `plan_training` with `dry_run: true` to preview the proposed schedule.\n\
-                 2. Present the exact sessions, volume, and dates to the athlete and wait for explicit confirmation before writing.\n\
-                 3. Only after confirmation, call `plan_training` with `dry_run: false` and a fresh, unique `idempotency_token`."
+                 1. First inspect recent load, existing calendar events, and recovery (`analyze_training` with `target_type: \"period\"` and `assess_recovery`) before proposing any workouts.\n\
+                 2. Present the proposed sessions, weekly hours, and target dates to the athlete and wait for explicit confirmation before writing (note: `plan_training` does not support `dry_run`; use `modify_training` with `dry_run: true` only for individual event adjustments).\n\
+                 3. Only after explicit confirmation, call `plan_training` with `period_start: \"{period_start}\"`, `period_end: \"{period_end}\"`, and a fresh, unique `idempotency_token`."
             );
 
             Ok(RenderedPrompt {
@@ -419,11 +430,8 @@ mod tests {
         let custom = render_coaching_prompt("weekly_coaching_review", args.as_object())
             .expect("custom render");
         assert!(custom.messages[0].text.contains("2026-03-15"));
-        assert!(
-            custom.messages[0]
-                .text
-                .contains("include_activity_list: true")
-        );
+        assert!(custom.messages[0].text.contains("include_sessions: true"));
+        assert!(custom.messages[0].text.contains("period_days: 7"));
     }
 
     #[test]
@@ -440,6 +448,11 @@ mod tests {
             render_coaching_prompt("readiness_check", args.as_object()).expect("readiness");
         assert!(readiness.messages[0].text.contains("assess_recovery"));
         assert!(readiness.messages[0].text.contains("threshold"));
+        assert!(
+            readiness.messages[0]
+                .text
+                .contains("for_activity: \"intensity\"")
+        );
     }
 
     #[test]
@@ -502,5 +515,23 @@ mod tests {
         assert_eq!(capped.len(), 100);
         assert_eq!(total, 120);
         assert!(has_more);
+    }
+
+    #[test]
+    fn historical_prompts_distinguish_current_recovery_from_dated_evidence() {
+        for (name, arguments) in [
+            ("readiness_check", serde_json::json!({"date": "2026-01-01"})),
+            (
+                "weekly_coaching_review",
+                serde_json::json!({"period_end": "2026-01-01"}),
+            ),
+        ] {
+            let rendered = render_coaching_prompt(name, arguments.as_object()).unwrap();
+            let text = &rendered.messages[0].text;
+            assert!(text.contains("2026-01-01"));
+            assert!(text.contains("always"));
+            assert!(text.contains("current recovery"));
+            assert!(text.contains("wellness"));
+        }
     }
 }
