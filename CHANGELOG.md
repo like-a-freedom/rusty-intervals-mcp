@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-11
+
+### Breaking changes
+- Curated intent upstream failures now return an MCP tool result with `isError: true` and sanitized `structuredContent`; callers must inspect `isError` instead of expecting JSON-RPC `-32603`. Validation and journal safety failures retain their existing JSON-RPC error contracts.
+- Browser clients sending `Origin` must configure `MCP_ALLOWED_ORIGINS`; unlisted origins are rejected with HTTP 403. Clients without `Origin` continue working.
+
+### Added
+- Four native coaching prompts and prefix completions for prompt arguments and tenant-scoped activity resource IDs.
+- Cooperative cancellation of read-only work and progress notifications for long analyses and calendar batches. Dispatched journaled writes finish recording their outcome when cancelled.
+- Opt-in `MCP_INCLUDE_TEXT_FALLBACK` for clients that require text alongside successful structured results.
+
+### Fixed
+- Report the application name/version, tool safety annotations and titles, resource metadata, and public discovery cache hints through native rmcp APIs.
+- Preserve client identity on stateless modern requests; return protocol-appropriate missing-resource errors; synchronize HTTP body limits and cancel MCP sessions on shutdown.
+- Prevent unsupported `dry_run` fields from bypassing the mutation journal, validate typed intent inputs during execution, and align coaching prompt guidance with actual tool arguments and date capabilities.
+- Complete cancellation/progress wiring for comparison, recovery, race, progress tracking, raw queries, and calendar batches; clean up cancellation bridge tasks when requests are dropped.
+
+### Other
+- `rmcp` remains 3.13.0, MSRV remains 1.99, and `intervals_icu_client` remains 2.19.1. No new dependencies.
+
 ## [3.3.0] - 2026-12-11
 
 ### Added
