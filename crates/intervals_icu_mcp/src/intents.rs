@@ -4,6 +4,7 @@ pub mod handlers;
 pub mod idempotency;
 pub(crate) mod journal;
 pub mod router;
+pub(crate) mod schema;
 pub mod types;
 
 pub use error::ErrorGuidance;

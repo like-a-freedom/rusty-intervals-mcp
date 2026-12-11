@@ -4,7 +4,9 @@ use async_trait::async_trait;
 use chrono::NaiveDate;
 use intervals_icu_client::Event;
 use intervals_icu_client::IntervalsClient;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 /// Modify Training Intent Handler
 ///
 /// Modifies existing training (CRUD: modify, create, delete).
@@ -203,6 +205,47 @@ impl ModifyTrainingHandler {
     }
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+enum ModifyTrainingAction {
+    Modify,
+    Create,
+    Delete,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[allow(dead_code)]
+struct ModifyTrainingInput {
+    /// Action to perform
+    action: ModifyTrainingAction,
+    /// Target workout date (YYYY-MM-DD)
+    target_date: Option<String>,
+    /// Search by description
+    target_description_contains: Option<String>,
+    /// Range start for batch operations
+    target_date_from: Option<String>,
+    /// Range end for batch operations
+    target_date_to: Option<String>,
+    /// New date for modify
+    new_date: Option<String>,
+    /// New name
+    new_name: Option<String>,
+    /// New description
+    new_description: Option<String>,
+    /// New duration (e.g., '1:30')
+    new_duration: Option<String>,
+    /// Calendar event category (usually 'Workout'; other values include RaceA, RaceB, RaceC, Sick, Injured, Note, Holiday, Plan, Target)
+    new_category: Option<String>,
+    /// Workout or sport type for Workout events (e.g., 'Run', 'Ride', 'Swim', 'WeightTraining'). If omitted for category 'Workout', defaults to 'Run'.
+    new_type: Option<String>,
+    /// Preview changes only
+    #[serde(default)]
+    dry_run: bool,
+    /// Idempotency token (required)
+    idempotency_token: String,
+}
+
 #[async_trait]
 impl IntentHandler for ModifyTrainingHandler {
     fn name(&self) -> &'static str {
@@ -225,25 +268,7 @@ impl IntentHandler for ModifyTrainingHandler {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "action": {"type": "string", "enum": ["modify", "create", "delete"], "description": "Action to perform"},
-                "target_date": {"type": "string", "description": "Target workout date (YYYY-MM-DD)"},
-                "target_description_contains": {"type": "string", "description": "Search by description"},
-                "target_date_from": {"type": "string", "description": "Range start for batch operations"},
-                "target_date_to": {"type": "string", "description": "Range end for batch operations"},
-                "new_date": {"type": "string", "description": "New date for modify"},
-                "new_name": {"type": "string", "description": "New name"},
-                "new_description": {"type": "string", "description": "New description"},
-                "new_duration": {"type": "string", "description": "New duration (e.g., '1:30')"},
-                "new_category": {"type": "string", "description": "Calendar event category (usually 'Workout'; other values include RaceA, RaceB, RaceC, Sick, Injured, Note, Holiday, Plan, Target)"},
-                "new_type": {"type": "string", "description": "Workout or sport type for Workout events (e.g., 'Run', 'Ride', 'Swim', 'WeightTraining'). If omitted for category 'Workout', defaults to 'Run'."},
-                "dry_run": {"type": "boolean", "default": false, "description": "Preview changes only"},
-                "idempotency_token": {"type": "string", "description": "Idempotency token (required)"}
-            },
-            "required": ["action", "idempotency_token"]
-        })
+        crate::intents::schema::typed_input_schema::<ModifyTrainingInput>()
     }
 
     async fn execute(
@@ -274,6 +299,10 @@ impl IntentHandler for ModifyTrainingHandler {
 
     fn requires_idempotency_token(&self) -> bool {
         true
+    }
+
+    fn validate_before_write(&self, input: &Value) -> Result<(), IntentError> {
+        Self::validate_before_write(input)
     }
 }
 

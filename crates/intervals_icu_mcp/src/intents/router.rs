@@ -95,9 +95,7 @@ impl IntentRouter {
             )));
         }
 
-        let threshold_update = name == "manage_profile"
-            && input.get("action").and_then(Value::as_str) == Some("update_thresholds");
-        let is_mutating_journaled = handler.requires_idempotency_token() || threshold_update;
+        let is_mutating_journaled = handler.requires_idempotency_for(&input);
         let mut result = if is_mutating_journaled {
             if let Some(token) = handler.extract_idempotency_token(&input) {
                 let dry_run = input
@@ -114,18 +112,7 @@ impl IntentRouter {
                         res = handler.execute_with_context(input, self.client.clone(), None, ctx) => res,
                     }
                 } else {
-                    let validation = match name {
-                        "plan_training" => {
-                            super::handlers::PlanTrainingHandler::validate_before_write(&input)
-                        }
-                        "modify_training" => {
-                            super::handlers::ModifyTrainingHandler::validate_before_write(&input)
-                        }
-                        "manage_profile" => {
-                            super::handlers::ManageProfileHandler::validate_before_write(&input)
-                        }
-                        _ => Ok(()),
-                    };
+                    let validation = handler.validate_before_write(&input);
                     if let Err(error) = validation {
                         Err(error)
                     } else if ctx.is_cancelled() {
@@ -833,8 +820,39 @@ mod tests {
 
     #[tokio::test]
     async fn locally_invalid_request_does_not_reserve_its_token() {
+        struct ValidatingMockModifyHandler;
+
+        #[async_trait::async_trait]
+        impl IntentHandler for ValidatingMockModifyHandler {
+            fn name(&self) -> &'static str {
+                "modify_training"
+            }
+            fn description(&self) -> &'static str {
+                "mock modify"
+            }
+            fn input_schema(&self) -> Value {
+                json!({})
+            }
+            fn requires_idempotency_token(&self) -> bool {
+                true
+            }
+            fn validate_before_write(&self, input: &Value) -> Result<(), IntentError> {
+                super::super::handlers::ModifyTrainingHandler::validate_before_write(input)
+            }
+            async fn execute(
+                &self,
+                _input: Value,
+                _client: Arc<dyn IntervalsClient>,
+                _idempotency_cache: Option<&IdempotencyCache>,
+            ) -> Result<IntentOutput, IntentError> {
+                Ok(IntentOutput::new(vec![ContentBlock::text(
+                    "Executed modify_training",
+                )]))
+            }
+        }
+
         let router = IntentRouter::new(
-            vec![Box::new(MockIntentHandler::new("modify_training", true))],
+            vec![Box::new(ValidatingMockModifyHandler)],
             Arc::new(MockIntervalsClient::default()),
             Arc::new(IdempotencyMiddleware::new()),
         );
@@ -1966,5 +1984,61 @@ mod tests {
             .await;
         assert!(replay.is_ok(), "{replay:?}");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn router_dispatches_manage_gear_and_profile_idempotency_polymorphically() {
+        let handlers: Vec<Box<dyn IntentHandler>> = vec![
+            Box::new(super::super::handlers::ManageGearHandler::new()),
+            Box::new(super::super::handlers::ManageProfileHandler::new()),
+        ];
+        let client = Arc::new(MockIntervalsClient::default());
+        let idempotency = Arc::new(IdempotencyMiddleware::new());
+        let router = IntentRouter::new(handlers, client, idempotency);
+
+        // Read-only actions do not require an idempotency token.
+        let gear_list = router
+            .route("manage_gear", json!({"action": "list"}), None)
+            .await;
+        assert!(gear_list.is_ok(), "{gear_list:?}");
+
+        // Mutating manage_gear actions require an idempotency token via OCP hook.
+        let gear_add_missing_token = router
+            .route(
+                "manage_gear",
+                json!({"action": "add", "new_gear_name": "Pegasus"}),
+                None,
+            )
+            .await;
+        std::assert_matches!(
+            gear_add_missing_token,
+            Err(IntentError::ValidationError(msg)) if msg.contains("Idempotency token required")
+        );
+
+        // Local validation runs before reserving the journal token for manage_gear.
+        let gear_add_missing_name = router
+            .route(
+                "manage_gear",
+                json!({"action": "add", "idempotency_token": "gear-tok-1"}),
+                None,
+            )
+            .await;
+        std::assert_matches!(
+            gear_add_missing_name,
+            Err(IntentError::ValidationError(msg)) if msg.contains("new_gear_name")
+        );
+
+        // Mutating manage_profile action requires idempotency token via OCP hook.
+        let profile_missing_token = router
+            .route(
+                "manage_profile",
+                json!({"action": "update_thresholds", "new_aet_hr": 150, "new_lt_hr": 170}),
+                None,
+            )
+            .await;
+        std::assert_matches!(
+            profile_missing_token,
+            Err(IntentError::ValidationError(msg)) if msg.contains("Idempotency token required")
+        );
     }
 }

@@ -6,7 +6,6 @@ use chrono::Duration;
 use chrono::Utc;
 use intervals_icu_client::{ActivitySummary, IntervalsClient};
 use serde_json::Value;
-use serde_json::json;
 
 use crate::domains::coach::AnalysisWindow;
 use crate::engines::progress_tracking::{
@@ -45,6 +44,26 @@ impl TrackProgressHandler {
     }
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[allow(dead_code)]
+struct TrackProgressInput {
+    /// Trailing window length in weeks (4..=24, default 12).
+    #[schemars(range(min = 4, max = 24))]
+    #[serde(default = "default_period_weeks")]
+    period_weeks: i64,
+    /// Include ranked root-cause hypotheses (default true).
+    #[serde(default = "default_hypothesis_mode")]
+    hypothesis_mode: bool,
+}
+
+fn default_period_weeks() -> i64 {
+    DEFAULT_PERIOD_WEEKS
+}
+
+fn default_hypothesis_mode() -> bool {
+    true
+}
+
 #[async_trait]
 impl IntentHandler for TrackProgressHandler {
     fn name(&self) -> &'static str {
@@ -68,22 +87,12 @@ impl IntentHandler for TrackProgressHandler {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "period_weeks": {
-                    "type": "integer",
-                    "minimum": MIN_PERIOD_WEEKS,
-                    "maximum": MAX_PERIOD_WEEKS,
-                    "default": DEFAULT_PERIOD_WEEKS
-                },
-                "hypothesis_mode": {
-                    "type": "boolean",
-                    "default": true
-                }
-            },
-            "required": []
-        })
+        let mut schema = crate::intents::schema::typed_input_schema::<TrackProgressInput>();
+        if let Some(obj) = schema.as_object_mut() {
+            obj.entry("required".to_string())
+                .or_insert_with(|| Value::Array(Vec::new()));
+        }
+        schema
     }
 
     fn requires_idempotency_token(&self) -> bool {

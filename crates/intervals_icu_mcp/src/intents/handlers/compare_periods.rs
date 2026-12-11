@@ -1,10 +1,36 @@
 use async_trait::async_trait;
 use intervals_icu_client::IntervalsClient;
-use serde_json::{Value, json};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::sync::Arc;
 
 use crate::engines::analyze_training::compare_periods;
+use crate::intents::schema::typed_input_schema;
 use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput};
+
+#[derive(Deserialize, JsonSchema)]
+#[allow(dead_code)]
+struct ComparePeriodsInput {
+    /// First period start date (YYYY-MM-DD)
+    period_a_start: String,
+    /// First period end date (YYYY-MM-DD)
+    period_a_end: String,
+    /// Second period start date (YYYY-MM-DD)
+    period_b_start: String,
+    /// Second period end date (YYYY-MM-DD)
+    period_b_end: String,
+    /// Display label for the first period (default: 'Period A')
+    period_a_label: Option<String>,
+    /// Display label for the second period (default: 'Period B')
+    period_b_label: Option<String>,
+    /// Filter by workout type: intervals, tempo, long_run, etc.
+    workout_type: Option<String>,
+    /// Requested metrics: volume, pace, hr, tss, intensity, zones, etvs
+    metrics: Option<Vec<String>>,
+}
 
 pub struct ComparePeriodsHandler;
 
@@ -41,45 +67,7 @@ impl IntentHandler for ComparePeriodsHandler {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "period_a_start": {
-                    "type": "string",
-                    "description": "First period start date (YYYY-MM-DD)"
-                },
-                "period_a_end": {
-                    "type": "string",
-                    "description": "First period end date (YYYY-MM-DD)"
-                },
-                "period_b_start": {
-                    "type": "string",
-                    "description": "Second period start date (YYYY-MM-DD)"
-                },
-                "period_b_end": {
-                    "type": "string",
-                    "description": "Second period end date (YYYY-MM-DD)"
-                },
-                "period_a_label": {
-                    "type": "string",
-                    "description": "Display label for the first period (default: 'Period A')"
-                },
-                "period_b_label": {
-                    "type": "string",
-                    "description": "Display label for the second period (default: 'Period B')"
-                },
-                "workout_type": {
-                    "type": "string",
-                    "description": "Filter by workout type: intervals, tempo, long_run, etc."
-                },
-                "metrics": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Requested metrics: volume, pace, hr, tss, intensity, zones, etvs"
-                }
-            },
-            "required": ["period_a_start", "period_a_end", "period_b_start", "period_b_end"]
-        })
+        typed_input_schema::<ComparePeriodsInput>()
     }
 
     async fn execute(

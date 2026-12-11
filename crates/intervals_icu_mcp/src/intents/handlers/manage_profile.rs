@@ -82,6 +82,48 @@ impl ManageProfileHandler {
     }
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+enum ManageProfileAction {
+    Get,
+    UpdateThresholds,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+enum ThresholdSourceInput {
+    Manual,
+    LabTest,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[allow(dead_code)]
+struct ManageProfileInput {
+    /// Action: view or update
+    action: ManageProfileAction,
+    /// Sections: overview, zones, thresholds, metrics (fitness/load snapshot)
+    sections: Option<Vec<String>>,
+    /// New AeT HR (bpm) for update_thresholds
+    #[schemars(range(min = 1))]
+    new_aet_hr: Option<u32>,
+    /// New LT HR (bpm) for update_thresholds
+    #[schemars(range(min = 1))]
+    new_lt_hr: Option<u32>,
+    /// Threshold source
+    thresholds_source: Option<ThresholdSourceInput>,
+    /// Apply to historical activities. If unavailable, the request makes no changes. Set false to request a threshold-only update.
+    #[serde(default = "default_apply_to_activities")]
+    apply_to_activities: bool,
+    /// Idempotency token (required for update)
+    idempotency_token: Option<String>,
+}
+
+fn default_apply_to_activities() -> bool {
+    true
+}
+
 #[async_trait]
 impl IntentHandler for ManageProfileHandler {
     fn name(&self) -> &'static str {
@@ -102,21 +144,18 @@ impl IntentHandler for ManageProfileHandler {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "action": {"type": "string", "enum": ["get", "update_thresholds"], "description": "Action: view or update"},
-                "sections": {"type": "array", "items": {"type": "string"}, "description": "Sections: overview, zones, thresholds, metrics (fitness/load snapshot)"},
-                "new_aet_hr": {"type": "integer", "minimum": 1, "description": "New AeT HR (bpm) for update_thresholds"},
-                "new_lt_hr": {"type": "integer", "minimum": 1, "description": "New LT HR (bpm) for update_thresholds"},
-                "thresholds_source": {"type": "string", "enum": ["manual", "lab_test"], "description": "Threshold source"},
-                "apply_to_activities": {"type": "boolean", "default": true, "description": "Apply to historical activities. If unavailable, the request makes no changes. Set false to request a threshold-only update."},
-                "idempotency_token": {"type": "string", "description": "Idempotency token (required for update)"}
-            },
-            "required": ["action"],
-            "if": {"properties": {"action": {"const": "update_thresholds"}}},
-            "then": {"required": ["new_aet_hr", "new_lt_hr", "idempotency_token"]}
-        })
+        let mut schema = crate::intents::schema::typed_input_schema::<ManageProfileInput>();
+        if let Some(obj) = schema.as_object_mut() {
+            obj.insert(
+                "if".to_string(),
+                json!({"properties": {"action": {"const": "update_thresholds"}}}),
+            );
+            obj.insert(
+                "then".to_string(),
+                json!({"required": ["new_aet_hr", "new_lt_hr", "idempotency_token"]}),
+            );
+        }
+        schema
     }
 
     async fn execute(
@@ -145,6 +184,14 @@ impl IntentHandler for ManageProfileHandler {
 
     fn requires_idempotency_token(&self) -> bool {
         false
+    }
+
+    fn requires_idempotency_for(&self, input: &Value) -> bool {
+        input.get("action").and_then(Value::as_str) == Some("update_thresholds")
+    }
+
+    fn validate_before_write(&self, input: &Value) -> Result<(), IntentError> {
+        Self::validate_before_write(input)
     }
 }
 

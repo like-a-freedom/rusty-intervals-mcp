@@ -1,7 +1,9 @@
 use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput, OutputMetadata};
 use async_trait::async_trait;
 use intervals_icu_client::IntervalsClient;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 /// Plan Training Intent Handler
 ///
 /// Plans training across various horizons (microcycle to annual plan).
@@ -138,6 +140,41 @@ impl TrainingFocus {
     }
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+enum PlanFocusInput {
+    AerobicBase,
+    Intensity,
+    Specific,
+    Taper,
+    Recovery,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[allow(dead_code)]
+struct PlanTrainingInput {
+    /// Period start (YYYY-MM-DD or 'next_monday')
+    period_start: String,
+    /// Period end (YYYY-MM-DD or '12weeks')
+    period_end: String,
+    /// Period focus
+    focus: Option<PlanFocusInput>,
+    /// Target race (description)
+    target_race: Option<String>,
+    /// Maximum hours per week
+    max_hours_per_week: Option<f64>,
+    /// Adaptive planning based on current state
+    #[serde(default = "default_plan_adaptive")]
+    adaptive: bool,
+    /// Idempotency token (required)
+    idempotency_token: String,
+}
+
+fn default_plan_adaptive() -> bool {
+    true
+}
+
 #[async_trait]
 impl IntentHandler for PlanTrainingHandler {
     fn name(&self) -> &'static str {
@@ -161,19 +198,7 @@ impl IntentHandler for PlanTrainingHandler {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "period_start": {"type": "string", "description": "Period start (YYYY-MM-DD or 'next_monday')"},
-                "period_end": {"type": "string", "description": "Period end (YYYY-MM-DD or '12weeks')"},
-                "focus": {"type": "string", "enum": ["aerobic_base", "intensity", "specific", "taper", "recovery"], "description": "Period focus"},
-                "target_race": {"type": "string", "description": "Target race (description)"},
-                "max_hours_per_week": {"type": "number", "description": "Maximum hours per week"},
-                "adaptive": {"type": "boolean", "default": true, "description": "Adaptive planning based on current state"},
-                "idempotency_token": {"type": "string", "description": "Idempotency token (required)"}
-            },
-            "required": ["period_start", "period_end", "idempotency_token"]
-        })
+        crate::intents::schema::typed_input_schema::<PlanTrainingInput>()
     }
 
     async fn execute(
@@ -229,6 +254,10 @@ impl IntentHandler for PlanTrainingHandler {
 
     fn requires_idempotency_token(&self) -> bool {
         true
+    }
+
+    fn validate_before_write(&self, input: &Value) -> Result<(), IntentError> {
+        Self::validate_before_write(input)
     }
 }
 

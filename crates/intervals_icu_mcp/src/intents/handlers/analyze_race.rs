@@ -2,7 +2,9 @@ use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput}
 use async_trait::async_trait;
 use chrono::{NaiveDate, Utc};
 use intervals_icu_client::IntervalsClient;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 /// Analyze Race Intent Handler
 ///
 /// Post-race analysis: results, strategy, comparison to plan.
@@ -51,6 +53,40 @@ impl RaceAnalysisMode {
     }
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+enum RaceAnalysisTypeInput {
+    Performance,
+    Strategy,
+    Recovery,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[allow(dead_code)]
+struct AnalyzeRaceInput {
+    /// Race date (YYYY-MM-DD) or 'last_race'. Preferred canonical field.
+    date: Option<String>,
+    /// Alias for date. Accepts YYYY-MM-DD or 'today'.
+    target_date: Option<String>,
+    /// Search by description (e.g., '50K', 'marathon')
+    description_contains: Option<String>,
+    /// Analysis type
+    #[serde(default = "default_race_analysis_type")]
+    analysis_type: RaceAnalysisTypeInput,
+    /// Compare to planned workout
+    #[serde(default = "default_compare_to_planned")]
+    compare_to_planned: bool,
+}
+
+fn default_race_analysis_type() -> RaceAnalysisTypeInput {
+    RaceAnalysisTypeInput::Performance
+}
+
+fn default_compare_to_planned() -> bool {
+    true
+}
+
 #[async_trait]
 impl IntentHandler for AnalyzeRaceHandler {
     fn name(&self) -> &'static str {
@@ -75,16 +111,7 @@ impl IntentHandler for AnalyzeRaceHandler {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "date": {"type": "string", "description": "Race date (YYYY-MM-DD) or 'last_race'. Preferred canonical field."},
-                "target_date": {"type": "string", "description": "Alias for date. Accepts YYYY-MM-DD or 'today'."},
-                "description_contains": {"type": "string", "description": "Search by description (e.g., '50K', 'marathon')"},
-                "analysis_type": {"type": "string", "enum": ["performance", "strategy", "recovery"], "default": "performance", "description": "Analysis type"},
-                "compare_to_planned": {"type": "boolean", "default": true, "description": "Compare to planned workout"}
-            }
-        })
+        crate::intents::schema::typed_input_schema::<AnalyzeRaceInput>()
     }
 
     async fn execute(

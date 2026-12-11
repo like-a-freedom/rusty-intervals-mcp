@@ -198,6 +198,17 @@ pub trait IntentHandler: Send + Sync {
     fn requires_idempotency_token(&self) -> bool {
         false
     }
+    /// Polymorphic OCP hook: whether a specific invocation requires an
+    /// idempotency token and OperationJournal protection. Defaults to
+    /// [`Self::requires_idempotency_token`].
+    fn requires_idempotency_for(&self, _input: &Value) -> bool {
+        self.requires_idempotency_token()
+    }
+    /// Polymorphic OCP hook: local validation run before reserving an
+    /// OperationJournal entry for mutating intents.
+    fn validate_before_write(&self, _input: &Value) -> Result<(), IntentError> {
+        Ok(())
+    }
     fn extract_idempotency_token(&self, input: &Value) -> Option<String> {
         input
             .get("idempotency_token")

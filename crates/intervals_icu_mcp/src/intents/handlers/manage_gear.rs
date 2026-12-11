@@ -15,6 +15,42 @@ impl ManageGearHandler {
     }
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+enum ManageGearAction {
+    List,
+    Add,
+    Retire,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+enum GearTypeInput {
+    Shoes,
+    Bike,
+    Watch,
+    Other,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[allow(dead_code)]
+struct ManageGearInput {
+    /// Action to perform
+    action: ManageGearAction,
+    /// Gear type
+    gear_type: Option<GearTypeInput>,
+    /// Gear name (for retire)
+    gear_name: Option<String>,
+    /// New gear name (for add)
+    new_gear_name: Option<String>,
+    /// New gear type (for add)
+    new_gear_type: Option<String>,
+    /// Idempotency token (required for add/retire)
+    idempotency_token: Option<String>,
+}
+
 #[async_trait]
 impl IntentHandler for ManageGearHandler {
     fn name(&self) -> &'static str {
@@ -35,18 +71,7 @@ impl IntentHandler for ManageGearHandler {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "action": {"type": "string", "enum": ["list", "add", "retire"], "description": "Action to perform"},
-                "gear_type": {"type": "string", "enum": ["shoes", "bike", "watch", "other"], "description": "Gear type"},
-                "gear_name": {"type": "string", "description": "Gear name (for retire)"},
-                "new_gear_name": {"type": "string", "description": "New gear name (for add)"},
-                "new_gear_type": {"type": "string", "description": "New gear type (for add)"},
-                "idempotency_token": {"type": "string", "description": "Idempotency token (required for add/retire)"}
-            },
-            "required": ["action"]
-        })
+        crate::intents::schema::typed_input_schema::<ManageGearInput>()
     }
 
     async fn execute(
@@ -89,6 +114,41 @@ impl IntentHandler for ManageGearHandler {
 
     fn requires_idempotency_token(&self) -> bool {
         false
+    }
+
+    fn requires_idempotency_for(&self, input: &Value) -> bool {
+        matches!(
+            input.get("action").and_then(Value::as_str),
+            Some("add" | "retire")
+        )
+    }
+
+    fn validate_before_write(&self, input: &Value) -> Result<(), IntentError> {
+        match input.get("action").and_then(Value::as_str) {
+            Some("add") => {
+                if input
+                    .get("new_gear_name")
+                    .and_then(Value::as_str)
+                    .is_none_or(|name| name.trim().is_empty())
+                {
+                    return Err(IntentError::validation(
+                        "Missing required field: new_gear_name",
+                    ));
+                }
+                Ok(())
+            }
+            Some("retire") => {
+                if input
+                    .get("gear_name")
+                    .and_then(Value::as_str)
+                    .is_none_or(|name| name.trim().is_empty())
+                {
+                    return Err(IntentError::validation("Missing required field: gear_name"));
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 }
 

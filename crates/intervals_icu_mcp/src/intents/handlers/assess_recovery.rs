@@ -1,7 +1,9 @@
 use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput};
 use async_trait::async_trait;
 use intervals_icu_client::IntervalsClient;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::sync::Arc;
 
 use crate::engines::analysis_fetch::RecoveryFetchRequest;
@@ -76,6 +78,40 @@ impl AssessRecoveryHandler {
     }
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+enum PlannedActivityInput {
+    Easy,
+    Intensity,
+    Long,
+    Race,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[allow(dead_code)]
+struct AssessRecoveryInput {
+    /// Analysis period (days)
+    #[serde(default = "default_recovery_period_days")]
+    period_days: i64,
+    /// Planned activity type
+    for_activity: Option<PlannedActivityInput>,
+    /// Include wellness data
+    #[serde(default = "default_true")]
+    include_wellness: bool,
+    /// Check for red flags
+    #[serde(default = "default_true")]
+    include_red_flags: bool,
+}
+
+fn default_recovery_period_days() -> i64 {
+    7
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[async_trait]
 impl IntentHandler for AssessRecoveryHandler {
     fn name(&self) -> &'static str {
@@ -100,15 +136,7 @@ impl IntentHandler for AssessRecoveryHandler {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "period_days": {"type": "number", "default": 7, "description": "Analysis period (days)"},
-                "for_activity": {"type": "string", "enum": ["easy", "intensity", "long", "race"], "description": "Planned activity type"},
-                "include_wellness": {"type": "boolean", "default": true, "description": "Include wellness data"},
-                "include_red_flags": {"type": "boolean", "default": true, "description": "Check for red flags"}
-            }
-        })
+        crate::intents::schema::typed_input_schema::<AssessRecoveryInput>()
     }
 
     async fn execute(
