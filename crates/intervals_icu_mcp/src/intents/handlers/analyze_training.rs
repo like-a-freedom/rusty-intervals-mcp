@@ -48,7 +48,8 @@ impl IntentHandler for AnalyzeTrainingHandler {
          plan_training), assess recovery readiness (use assess_recovery), or perform \
          post-race debrief (use analyze_race).
 
-         For a single workout call target_type=\"single\" with a date. \
+         For a single workout call target_type=\"single\" with date or activity_id. \
+         Use compare_with_plan for calendar targets and recorded effort evidence. \
          For a date range call target_type=\"period\" with period_start=\"2025-04-01\" \
          and period_end=\"2025-06-30\". Do not use start_date/end_date.
 
@@ -69,6 +70,22 @@ impl IntentHandler for AnalyzeTrainingHandler {
                 "date": {
                     "type": "string",
                     "description": "Workout date (YYYY-MM-DD, 'today', 'tomorrow', or 'yesterday') for single analysis"
+                },
+                "activity_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Exact recorded activity ID returned by analysis. Use instead of date for a single workout or stream window."
+                },
+                "compare_with_plan": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Compare the recorded workout with its calendar event. Available in single detailed and intervals modes."
+                },
+                "planned_event_id": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Explicit calendar event confirmed by the athlete. Use with compare_with_plan for a workout on the same local day."
                 },
                 "period_start": {
                     "type": "string",
@@ -123,7 +140,10 @@ impl IntentHandler for AnalyzeTrainingHandler {
                         }
                     },
                     "then": {
-                        "required": ["date"]
+                        "oneOf": [
+                            { "required": ["date"], "properties": {"activity_id": false} },
+                            { "required": ["activity_id"], "properties": {"date": false, "description_contains": false} }
+                        ]
                     },
                     "else": {
                         "required": ["period_start", "period_end"]
@@ -138,7 +158,9 @@ impl IntentHandler for AnalyzeTrainingHandler {
                     "then": {
                         "properties": {
                             "include_histograms": { "const": false },
-                            "description_contains": false
+                            "description_contains": false,
+                            "activity_id": false,
+                            "compare_with_plan": { "const": false }
                         }
                     }
                 },
@@ -154,6 +176,17 @@ impl IntentHandler for AnalyzeTrainingHandler {
                             "analysis_type": { "const": "streams" }
                         }
                     }
+                },
+                {
+                    "if": { "required": ["compare_with_plan"], "properties": {"compare_with_plan": {"const": true}} },
+                    "then": { "required": ["analysis_type"], "properties": {
+                        "target_type": { "const": "single" },
+                        "analysis_type": { "enum": ["detailed", "intervals"] }
+                    } }
+                },
+                {
+                    "if": { "required": ["planned_event_id"] },
+                    "then": { "required": ["compare_with_plan"], "properties": {"compare_with_plan": {"const": true}} }
                 }
             ]
         })
@@ -169,6 +202,39 @@ impl IntentHandler for AnalyzeTrainingHandler {
             .get("target_type")
             .and_then(Value::as_str)
             .ok_or_else(|| IntentError::validation("Missing required field: target_type"))?;
+
+        if target_type != "single" && input.get("activity_id").is_some() {
+            return Err(IntentError::validation(
+                "Use activity_id only for a single workout.",
+            ));
+        }
+        if let Some(compare) = input.get("compare_with_plan") {
+            match compare.as_bool() {
+                Some(false) => {}
+                Some(true)
+                    if target_type == "single"
+                        && matches!(
+                            input.get("analysis_type").and_then(Value::as_str),
+                            Some("detailed" | "intervals")
+                        ) => {}
+                _ => {
+                    return Err(IntentError::validation(
+                        "Use compare_with_plan true only for single detailed or intervals analysis.",
+                    ));
+                }
+            }
+        }
+
+        if let Some(id) = input.get("planned_event_id")
+            && (input.get("compare_with_plan").and_then(Value::as_bool) != Some(true)
+                || !id
+                    .as_i64()
+                    .is_some_and(|id| (1..=i64::from(i32::MAX)).contains(&id)))
+        {
+            return Err(IntentError::validation(
+                "Use a positive calendar event ID with compare_with_plan true.",
+            ));
+        }
 
         if let Some(window) = stream_window_from_input(&input, target_type)? {
             return match resolve_single_activity(&input, client.as_ref()).await? {

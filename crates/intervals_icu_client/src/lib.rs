@@ -134,6 +134,16 @@ pub trait IntervalsClient: Send + Sync + 'static {
     ) -> Result<Vec<ActivitySummary>>;
     async fn create_event(&self, event: Event) -> Result<Event>;
     async fn get_event(&self, event_id: &str) -> Result<Event>;
+    /// Fetch event evidence, including structured workout targets when available.
+    async fn get_event_details(&self, event_id: &str) -> Result<serde_json::Value> {
+        Ok(serde_json::to_value(self.get_event(event_id).await?)?)
+    }
+    /// Fetch calendar events for one athlete-local date.
+    async fn get_events_on(&self, _date: chrono::NaiveDate) -> Result<Vec<Event>> {
+        Err(IntervalsError::Config(ConfigError::Unsupported {
+            method: "get_events_on",
+        }))
+    }
     async fn delete_event(&self, event_id: &str) -> Result<()>;
     async fn get_events(&self, days_back: Option<i32>, limit: Option<u32>) -> Result<Vec<Event>>;
     async fn bulk_create_events(&self, events: Vec<Event>) -> Result<Vec<Event>>;
@@ -149,6 +159,12 @@ pub trait IntervalsClient: Send + Sync + 'static {
         options: Option<BestEffortsOptions>,
     ) -> Result<serde_json::Value>;
     async fn get_activity_details(&self, activity_id: &str) -> Result<serde_json::Value>;
+    /// Resolve an exact recorded activity within the configured athlete's activity list.
+    async fn get_athlete_activity(&self, _activity_id: &str) -> Result<Option<ActivitySummary>> {
+        Err(IntervalsError::Config(ConfigError::Unsupported {
+            method: "get_athlete_activity",
+        }))
+    }
     async fn get_activity_messages(&self, _activity_id: &str) -> Result<Vec<ActivityMessage>> {
         Err(IntervalsError::Config(ConfigError::Unsupported {
             method: "get_activity_messages",
@@ -310,6 +326,10 @@ pub trait IntervalsClient: Send + Sync + 'static {
         fields: &serde_json::Value,
     ) -> Result<serde_json::Value>;
     async fn apply_sport_settings(&self, sport_type: &str) -> Result<serde_json::Value>;
+    /// Check whether historical sport settings application is advertised upstream.
+    async fn supports_sport_settings_apply(&self) -> Result<bool> {
+        Ok(false)
+    }
     async fn create_sport_settings(
         &self,
         settings: &serde_json::Value,

@@ -127,27 +127,26 @@ impl IntentHandler for AnalyzeRaceHandler {
         fetched.wellness = client.get_wellness(Some(7)).await.ok();
 
         let analysis = analysis::analyze_race(race, &fetched, &fitness_context);
-        let planned_events = if compare {
-            let planned_events = client
-                .get_upcoming_workouts(Some(365), Some(300), None)
-                .await
-                .unwrap_or_default();
-            planned_events.as_array().map_or_default(|events| {
-                events
-                    .iter()
-                    .filter_map(|event| serde_json::from_value(event.clone()).ok())
-                    .collect()
-            })
+        let plan = if compare {
+            Some(
+                crate::engines::plan_comparison::lookup(
+                    client.as_ref(),
+                    fetched.workout_detail.as_ref(),
+                    crate::engines::shared::parse_activity_date(&race.start_date_local),
+                    true,
+                    None,
+                )
+                .await,
+            )
         } else {
-            Vec::new()
+            None
         };
 
         Ok(report::render_race_report(&report::RaceReport {
             race,
             mode,
             analysis: &analysis,
-            planned_events: &planned_events,
-            compare,
+            plan: plan.as_ref(),
         }))
     }
 

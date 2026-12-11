@@ -648,6 +648,21 @@ impl crate::IntervalsClient for ReqwestIntervalsClient {
         self.fetch_activity_details(activity_id).await
     }
 
+    async fn get_athlete_activity(
+        &self,
+        activity_id: &str,
+    ) -> Result<Option<crate::ActivitySummary>> {
+        self.fetch_athlete_activity(activity_id).await
+    }
+
+    async fn get_event_details(&self, event_id: &str) -> Result<serde_json::Value> {
+        self.fetch_event_details(event_id).await
+    }
+
+    async fn get_events_on(&self, date: chrono::NaiveDate) -> Result<Vec<crate::Event>> {
+        self.fetch_events_on(date).await
+    }
+
     async fn get_activity_messages(&self, activity_id: &str) -> Result<Vec<ActivityMessage>> {
         self.fetch_activity_messages(activity_id).await
     }
@@ -990,6 +1005,17 @@ impl crate::IntervalsClient for ReqwestIntervalsClient {
 
     async fn apply_sport_settings(&self, sport_type: &str) -> Result<serde_json::Value> {
         self.fetch_apply_sport_settings(sport_type).await
+    }
+
+    async fn supports_sport_settings_apply(&self) -> Result<bool> {
+        let url = self.api_url(&["docs"]);
+        let spec: serde_json::Value = self
+            .execute_json(self.request(reqwest::Method::GET, &url))
+            .await?;
+        Ok(
+            spec["paths"]["/api/v1/athlete/{athleteId}/sport-settings/{id}/apply"]["put"]["operationId"]
+                == "applyToActivities",
+        )
     }
 
     async fn create_sport_settings(

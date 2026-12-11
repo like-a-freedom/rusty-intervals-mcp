@@ -2533,7 +2533,7 @@ fn test_schema_has_all_of_conditional_not_one_of() {
 }
 
 #[test]
-fn test_schema_all_of_requires_date_for_single() {
+fn test_schema_requires_one_activity_selector_for_single() {
     let handler = AnalyzeTrainingHandler::new();
     let schema = IntentHandler::input_schema(&handler);
     let all_of = schema.get("allOf").unwrap().as_array().unwrap();
@@ -2551,8 +2551,13 @@ fn test_schema_all_of_requires_date_for_single() {
     );
 
     let then_clause = conditional.get("then").unwrap();
-    let required = then_clause.get("required").unwrap().as_array().unwrap();
-    assert!(required.contains(&json!("date")));
+    let alternatives = then_clause["oneOf"].as_array().unwrap();
+    assert_eq!(alternatives.len(), 2);
+    assert_eq!(alternatives[0]["required"], json!(["date"]));
+    assert_eq!(alternatives[0]["properties"]["activity_id"], false);
+    assert_eq!(alternatives[1]["required"], json!(["activity_id"]));
+    assert_eq!(alternatives[1]["properties"]["date"], false);
+    assert_eq!(alternatives[1]["properties"]["description_contains"], false);
 
     let else_clause = conditional.get("else").unwrap();
     let required = else_clause.get("required").unwrap().as_array().unwrap();

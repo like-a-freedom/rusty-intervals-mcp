@@ -29,6 +29,7 @@ pub(crate) fn render_single(report: SingleReport) -> crate::intents::IntentOutpu
         grade: workout_grade,
         grade_basis,
         intervals,
+        plan_comparison,
     } = report;
     let date = date.as_str();
     let workout_detail = fetched.workout_detail.as_ref();
@@ -53,8 +54,13 @@ pub(crate) fn render_single(report: SingleReport) -> crate::intents::IntentOutpu
                 .into()
         }
     };
+    let plan_grade = if plan_comparison.is_some() {
+        "The grade is independent of the calendar comparison."
+    } else {
+        "No training plan was compared."
+    };
     let mut insights = vec![format!(
-        "Grade basis: {grade_basis} No training plan was compared. This grade does not verify repetition completion or target pace."
+        "Grade basis: {grade_basis} {plan_grade} This grade does not verify repetition completion or target pace."
     )];
     if !analysis_mode.show_interval_section()
         && let Some(variance) = analysis_metrics.pace_variance_percent
@@ -156,7 +162,11 @@ pub(crate) fn render_single(report: SingleReport) -> crate::intents::IntentOutpu
         content.push(block);
     }
 
-    build_output_with_guidance(content, &workout_context.guidance)
+    let mut output = build_output_with_guidance(content, &workout_context.guidance);
+    if let Some(comparison) = plan_comparison.as_ref() {
+        super::plan_comparison::append(&mut output, &activity_id, comparison);
+    }
+    output
 }
 
 #[cfg(test)]
@@ -189,6 +199,7 @@ mod tests {
             requested: Vec::new(),
             include_hist: false,
             intervals: Some(SingleIntervalAnalysis::select(&fetched)),
+            plan_comparison: None,
             fetched,
             context: CoachContext::new(
                 AnalysisKind::TrainingSingle,

@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- Select a single workout or stream window by activity ID. Opt in to calendar comparison for a completed workout, with an explicit event choice when a local date has several candidates.
+
+### Fixed
+- Read race plans from the linked historical event or the race's local day.
+- Use the documented channel selector for selected activity streams.
+- Check support before applying thresholds to past activities and journal threshold updates for safe retries.
+
 ## [3.1.0] - 2026-12-10
 
 ### Added

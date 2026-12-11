@@ -246,6 +246,18 @@ impl IntervalsClient for DynamicClientAdapter {
         self.fallback.create_event(event).await
     }
 
+    async fn get_athlete_activity(&self, activity_id: &str) -> Result<Option<ActivitySummary>> {
+        self.fallback.get_athlete_activity(activity_id).await
+    }
+
+    async fn get_event_details(&self, event_id: &str) -> Result<Value> {
+        self.fallback.get_event_details(event_id).await
+    }
+
+    async fn get_events_on(&self, date: chrono::NaiveDate) -> Result<Vec<Event>> {
+        self.fallback.get_events_on(date).await
+    }
+
     async fn get_event(&self, event_id: &str) -> Result<Event> {
         self.fallback.get_event(event_id).await
     }
@@ -584,6 +596,10 @@ impl IntervalsClient for DynamicClientAdapter {
 
     async fn apply_sport_settings(&self, sport_type: &str) -> Result<serde_json::Value> {
         self.fallback.apply_sport_settings(sport_type).await
+    }
+
+    async fn supports_sport_settings_apply(&self) -> Result<bool> {
+        self.fallback.supports_sport_settings_apply().await
     }
 
     async fn create_sport_settings(

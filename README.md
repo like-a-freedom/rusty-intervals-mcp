@@ -193,6 +193,24 @@ requested URI in `contents[0].uri`. It omits missing values and returns at most
 200 points. Use the windowed streams view of `analyze_training` for timestamp-aligned
 inspection of several signals.
 
+### Single workouts and calendar comparison
+
+Use `target_type: single` with a date or an exact `activity_id`. When several
+activities match a date, choose an ID from the returned candidates. Use the same ID
+with `analysis_type: streams`, `stream_start_s` and `stream_end_s` to inspect a window.
+
+Set `compare_with_plan: true` in single `detailed` or `intervals` analysis to
+compare observed efforts with the paired calendar event. If the athlete confirms a
+same-day workout event, pass its numeric `planned_event_id`. The response
+distinguishes calendar matching from target coverage. The first implementation
+compares a single time-based repeat block with absolute pace or power targets.
+The workout grade remains independent of the comparison.
+
+Threshold updates through `manage_profile` use the operation journal. If the
+upstream contract cannot verify historical application, a request to apply to
+history stops before writing. Set `apply_to_activities: false` for a threshold-only
+update.
+
 ### Public contract rules
 
 - **Names are outcome-oriented**, not endpoint-oriented.

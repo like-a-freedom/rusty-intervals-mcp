@@ -54,6 +54,29 @@ fn assert_query_param(
 }
 
 #[tokio::test]
+async fn selected_activity_streams_use_documented_types_query() {
+    let server = common::setup_mock().await;
+    let body = serde_json::json!([{"type": "time", "data": [0, 1]}]);
+    Mock::given(method("GET"))
+        .and(path("/api/v1/activity/i123/streams"))
+        .and(query_param("types", "time,heartrate"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&body))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client =
+        ReqwestIntervalsClient::new(&server.uri(), "i111", SecretString::new("synthetic".into()))
+            .unwrap();
+    assert_eq!(
+        client
+            .get_activity_streams("i123", Some(vec!["time".into(), "heartrate".into()]))
+            .await
+            .unwrap(),
+        body
+    );
+}
+
+#[tokio::test]
 async fn get_activities_around_uses_activities_around_path() {
     let mock_server = common::setup_mock().await;
     let athlete = "ath";
@@ -439,11 +462,10 @@ async fn live_openapi_spec_contract_smoke() {
         "get",
     );
     spec_operation(&spec, "/api/v1/athlete/{id}/wellness-bulk", "put");
-    spec_operation(
-        &spec,
-        "/api/v1/athlete/{athleteId}/sport-settings/{id}/apply",
-        "put",
-    );
+    // Historical application is an optional capability checked before the MCP write.
+    assert_query_param(&spec, "/api/v1/activity/{id}/streams{ext}", "get", "types");
+    spec_operation(&spec, "/api/v1/athlete/{athleteId}/activities/{ids}", "get");
+    spec_operation(&spec, "/api/v1/athlete/{id}/events/{eventId}", "get");
 
     assert_query_param(
         &spec,

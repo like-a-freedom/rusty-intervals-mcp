@@ -637,11 +637,19 @@ impl WorkoutMcp {
     }
 
     async fn start_with_intervals(intervals: serde_json::Value) -> Self {
+        Self::start_with_activity(intervals, None).await
+    }
+
+    async fn start_with_activity(
+        intervals: serde_json::Value,
+        paired_event_id: Option<i32>,
+    ) -> Self {
         let state = tempfile::tempdir().unwrap();
         let upstream = MockServer::start().await;
         let activity = json!({
             "id": "i123", "name": "4 x 2 min", "type": "VirtualRun",
-            "start_date_local": "2026-12-10T09:00:00", "elapsed_time": 2399
+            "start_date_local": "2026-12-10T09:00:00", "elapsed_time": 2399,
+            "paired_event_id": paired_event_id
         });
         for (endpoint, payload) in [
             ("/api/v1/athlete/i111/activities", json!([activity])),
@@ -736,6 +744,320 @@ fn four_repeat_stream() -> (Vec<i32>, Vec<Option<f64>>, Vec<i32>) {
         })
         .unzip();
     (time, speed, heart_rate)
+}
+
+#[tokio::test]
+async fn stdio_distinguishes_ambiguous_historical_plans_from_a_confirmed_event() {
+    let mcp = WorkoutMcp::start().await;
+    Mock::given(method("GET")).and(path("/api/v1/athlete/i111/events"))
+        .and(wiremock::matchers::query_param("oldest", "2026-12-10"))
+        .and(wiremock::matchers::query_param("newest", "2026-12-10"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id":41,"start_date_local":"2026-12-10T07:00:00","name":"Repeated title","category":"WORKOUT"},
+            {"id":42,"start_date_local":"2026-12-10T09:00:00","name":"Repeated title","category":"WORKOUT"},
+            {"id":43,"start_date_local":"2026-12-11T09:00:00","name":"Repeated title","category":"WORKOUT"}
+        ]))).expect(1).mount(&mcp.upstream).await;
+    Mock::given(method("GET")).and(path("/api/v1/athlete/i111/events/42"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id":42,"start_date_local":"2026-12-10T09:00:00","name":"Repeated title","category":"WORKOUT"
+        }))).expect(1).mount(&mcp.upstream).await;
+    let mut args = json!({
+        "target_type":"single","date":"2026-12-10","analysis_type":"detailed","compare_with_plan":true
+    });
+    let response = mcp
+        .call(args.clone())
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(
+        response["metadata"]["plan_comparison"]["matching"]["status"],
+        "ambiguous"
+    );
+    assert_eq!(
+        response["metadata"]["plan_comparison"]["matching"]["candidate_count"],
+        2
+    );
+    assert!(
+        response["next_actions"]
+            .to_string()
+            .contains("planned_event_id")
+    );
+    args["planned_event_id"] = json!(42);
+    let response = mcp.call(args).await.unwrap().structured_content.unwrap();
+    assert_eq!(
+        response["metadata"]["plan_comparison"]["matching"]["status"],
+        "selected"
+    );
+    assert_eq!(
+        response["metadata"]["plan_comparison"]["coverage"],
+        "targets_unavailable"
+    );
+    mcp.service.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_replays_threshold_only_and_blocks_an_unavailable_history_apply() {
+    let mcp = WorkoutMcp::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/docs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"paths": {}})))
+        .mount(&mcp.upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/sport-settings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id":12,"types":["Run"],"threshold_aet_hr":150,"lthr":170}
+        ])))
+        .mount(&mcp.upstream)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/v1/athlete/i111/sport-settings/12"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&mcp.upstream)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/v1/athlete/i111/sport-settings/12/apply"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&mcp.upstream)
+        .await;
+    let call = |input: serde_json::Value| {
+        mcp.service.call_tool(
+            CallToolRequestParams::new("manage_profile")
+                .with_arguments(input.as_object().unwrap().clone()),
+        )
+    };
+    let mut input = json!({
+        "action":"update_thresholds","new_aet_hr":155,"new_lt_hr":175,"idempotency_token":"apply-history"
+    });
+    let blocked = call(input.clone())
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert!(analysis_narrative(&blocked).contains("No thresholds were changed"));
+    assert_eq!(
+        blocked["metadata"]["threshold_update"]["history_apply"],
+        "unavailable"
+    );
+    input["apply_to_activities"] = json!(false);
+    input["idempotency_token"] = json!("thresholds-only");
+    let first = call(input.clone())
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let replay = call(input).await.unwrap().structured_content.unwrap();
+    assert!(analysis_narrative(&first).contains("Apply to history: No"));
+    assert_eq!(
+        first["metadata"]["threshold_update"]["thresholds_updated"],
+        true
+    );
+    assert_eq!(first["content"], replay["content"]);
+    mcp.service.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_distinguishes_confirmed_and_uncertain_history_apply() {
+    let mcp = WorkoutMcp::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/docs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "paths": {"/api/v1/athlete/{athleteId}/sport-settings/{id}/apply": {
+                "put": {"operationId": "applyToActivities"}
+            }}
+        })))
+        .expect(2)
+        .mount(&mcp.upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/sport-settings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id":12,"types":["Run"],"threshold_aet_hr":150,"lthr":170}
+        ])))
+        .mount(&mcp.upstream)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/v1/athlete/i111/sport-settings/12"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(2)
+        .mount(&mcp.upstream)
+        .await;
+
+    for (token, apply_result) in [
+        (
+            "confirmed",
+            ResponseTemplate::new(200).set_body_json(json!({})),
+        ),
+        // A successful HTTP status with a broken body leaves the write outcome unknown.
+        ("uncertain", ResponseTemplate::new(200).set_body_string("{")),
+    ] {
+        let _apply = Mock::given(method("PUT"))
+            .and(path("/api/v1/athlete/i111/sport-settings/12/apply"))
+            .respond_with(apply_result)
+            .expect(1)
+            .mount_as_scoped(&mcp.upstream)
+            .await;
+        let call = || {
+            let args = json!({
+                "action":"update_thresholds","new_aet_hr":155,"new_lt_hr":175,"idempotency_token":token
+            });
+            mcp.service.call_tool(
+                CallToolRequestParams::new("manage_profile")
+                    .with_arguments(args.as_object().unwrap().clone()),
+            )
+        };
+        let first = call().await;
+        let replay = call().await;
+        if token == "confirmed" {
+            let first = first.unwrap().structured_content.unwrap();
+            let replay = replay.unwrap().structured_content.unwrap();
+            assert_eq!(
+                first["metadata"]["threshold_update"]["history_apply"],
+                "applied"
+            );
+            assert_eq!(first["content"], replay["content"]);
+        } else {
+            let initial_error = first.unwrap_err().to_string();
+            assert!(
+                initial_error.contains("Thresholds were updated"),
+                "{initial_error}"
+            );
+            assert!(
+                initial_error.contains("could not be confirmed"),
+                "{initial_error}"
+            );
+            let replay_error = replay.unwrap_err().to_string();
+            assert!(replay_error.contains("unknown outcome"), "{replay_error}");
+            assert!(replay_error.contains("do not retry"), "{replay_error}");
+        }
+    }
+
+    let requests = mcp.upstream.received_requests().await.unwrap();
+    let writes: Vec<_> = requests
+        .iter()
+        .filter(|request| request.method == wiremock::http::Method::PUT)
+        .map(|request| request.url.path())
+        .collect();
+    let update = "/api/v1/athlete/i111/sport-settings/12";
+    let apply = "/api/v1/athlete/i111/sport-settings/12/apply";
+    assert_eq!(writes, [update, apply, update, apply]);
+    mcp.service.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_compares_recorded_efforts_with_the_paired_historical_event() {
+    let mcp = WorkoutMcp::start_with_activity(json!([]), Some(42)).await;
+    let (time, mut speed, heart_rate) = four_repeat_stream();
+    speed[1320..1440].fill(Some(3.75));
+    stream_mock(json!({"time":time,"velocity_smooth":speed,"heartrate":heart_rate}))
+        .expect(1)
+        .mount(&mcp.upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/events/42"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 42, "name": "4 x 2 min plan", "start_date_local": "2026-12-10T08:30:00",
+            "workout_doc": {"steps": [
+                {"duration": 1200, "pace":{"units":"secs/km","value":375}},
+                {"reps":4,"steps":[
+                    {"duration":120,"pace":{"units":"secs/km","start":245,"end":255}},
+                    {"duration":120,"pace":{"units":"secs/km","value":400}}
+                ]}
+            ]}
+        })))
+        .expect(1)
+        .mount(&mcp.upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/events"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&mcp.upstream)
+        .await;
+    let result = mcp.call(json!({
+        "target_type":"single","date":"2026-12-10","analysis_type":"intervals","compare_with_plan":true
+    })).await.unwrap().structured_content.unwrap();
+    let plan = &result["metadata"]["plan_comparison"];
+    assert_eq!(plan["matching"]["status"], "paired");
+    assert_eq!(plan["matching"]["event"]["id"], "42");
+    assert_eq!(plan["planned_set"]["repetitions"], 4);
+    assert_eq!(plan["observed_efforts"][0]["in_target_range"], true);
+    assert_eq!(plan["observed_efforts"][3]["in_target_range"], false);
+    assert!(analysis_narrative(&result).contains("4 × 120 s"));
+    mcp.service.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_preserves_observed_repeats_when_calendar_evidence_is_unavailable() {
+    let mcp = WorkoutMcp::start_with_activity(json!([]), Some(42)).await;
+    let (time, speed, heart_rate) = four_repeat_stream();
+    stream_mock(json!({"time":time,"velocity_smooth":speed,"heartrate":heart_rate}))
+        .expect(1)
+        .mount(&mcp.upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/events/42"))
+        .respond_with(ResponseTemplate::new(403))
+        .expect(1)
+        .mount(&mcp.upstream)
+        .await;
+    let result = mcp.call(json!({
+        "target_type":"single","date":"2026-12-10","analysis_type":"intervals","compare_with_plan":true
+    })).await.unwrap().structured_content.unwrap();
+    assert_four_repeats(&result);
+    let plan = &result["metadata"]["plan_comparison"];
+    assert_eq!(plan["matching"]["status"], "unavailable");
+    assert_eq!(plan["coverage"], "targets_unavailable");
+    assert_eq!(
+        plan["observed_efforts"][0]["in_target_range"],
+        serde_json::Value::Null
+    );
+    let actions = result["next_actions"].to_string();
+    assert!(actions.contains("calendar is reachable again"));
+    assert!(actions.contains("stream_start_s 600"));
+    assert_eq!(plan["activity_id"], "i123");
+    mcp.service.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_selects_one_scoped_activity_by_id_in_analysis_and_stream_window() {
+    let mcp = WorkoutMcp::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/activities/i123"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id":"i123", "name":"4 x 2 min", "start_date_local":"2026-12-10T09:00:00"}
+        ])))
+        .expect(2)
+        .mount(&mcp.upstream)
+        .await;
+    let (time, speed, heart_rate) = four_repeat_stream();
+    stream_mock(json!({"time":time,"velocity_smooth":speed,"heartrate":heart_rate}))
+        .expect(2)
+        .mount(&mcp.upstream)
+        .await;
+    let analysis = mcp
+        .call(json!({
+            "target_type":"single","activity_id":"i123","analysis_type":"intervals"
+        }))
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_four_repeats(&analysis);
+    let window = mcp
+        .call(json!({
+            "target_type":"single","activity_id":"i123","analysis_type":"streams",
+            "stream_start_s":600,"stream_end_s":603
+        }))
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(window["metadata"]["stream_window"]["activity_id"], "i123");
+    mcp.service.cancel().await.unwrap();
 }
 
 #[tokio::test]

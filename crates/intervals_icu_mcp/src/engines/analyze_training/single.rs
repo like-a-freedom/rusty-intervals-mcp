@@ -20,6 +20,8 @@ use crate::engines::coach_metrics::{
 };
 use crate::engines::fitness_context::FitnessContext;
 use crate::engines::metric_streams::parse_metric_streams;
+use crate::engines::plan_comparison;
+use crate::engines::shared::parse_activity_date;
 
 pub async fn analyze_single(
     input: &Value,
@@ -62,9 +64,9 @@ pub async fn analyze_single(
     .map_err(|e| IntentError::api(e.to_string()))?;
     let fitness_context = FitnessContext::load(client).await;
 
-    Ok(AnalyzeReport::Single(build_single_analysis(
+    let mut report = build_single_analysis(
         SingleAnalysisRequest {
-            date,
+            date: &date,
             target_date,
             activity: &activity,
             analysis_mode,
@@ -73,23 +75,75 @@ pub async fn analyze_single(
         },
         fetched,
         fitness_context.metrics().cloned(),
-    )))
+    );
+    if input.get("compare_with_plan").and_then(Value::as_bool) == Some(true) {
+        let matching = plan_comparison::lookup(
+            client,
+            report.fetched.workout_detail.as_ref(),
+            Some(target_date),
+            false,
+            input
+                .get("planned_event_id")
+                .and_then(Value::as_i64)
+                .and_then(|id| i32::try_from(id).ok()),
+        )
+        .await;
+        let comparison_intervals;
+        let intervals = if let Some(intervals) = &report.intervals {
+            intervals
+        } else {
+            comparison_intervals = SingleIntervalAnalysis::select(&report.fetched);
+            &comparison_intervals
+        };
+        report.plan_comparison = Some(Box::new(plan_comparison::compare(
+            matching,
+            Some(intervals),
+            report.fetched.streams.as_ref(),
+        )));
+    }
+    Ok(AnalyzeReport::Single(report))
 }
 
 /// Shared activity selection for summary and stream-window reads.
-pub(crate) enum SingleActivityResolution<'a> {
+pub(crate) enum SingleActivityResolution {
     Selected {
-        date: &'a str,
+        date: String,
         target_date: NaiveDate,
         activity: ActivitySummary,
     },
     Unresolved(Box<AnalyzeReport>),
 }
 
-pub(crate) async fn resolve_single_activity<'a>(
-    input: &'a Value,
+pub(crate) async fn resolve_single_activity(
+    input: &Value,
     client: &dyn IntervalsClient,
-) -> Result<SingleActivityResolution<'a>, IntentError> {
+) -> Result<SingleActivityResolution, IntentError> {
+    if let Some(id) = input.get("activity_id") {
+        if input.get("date").is_some() || input.get("description_contains").is_some() {
+            return Err(IntentError::validation(
+                "Use activity_id alone, or date with an optional description_contains filter.",
+            ));
+        }
+        let id = id.as_str().filter(|id| !id.is_empty()).ok_or_else(|| {
+            IntentError::validation("Supply one recorded activity ID as a string.")
+        })?;
+        let activity = client.get_athlete_activity(id).await
+            .map_err(|error| {
+                if matches!(error, intervals_icu_client::IntervalsError::Validation(_)) {
+                    IntentError::validation("Supply one recorded activity ID from this athlete's activity list.")
+                } else {
+                    IntentError::api("The requested activity could not be resolved for this athlete.")
+                }
+            })?.ok_or_else(|| IntentError::validation("No matching activity for this athlete. Use analyze_training with a date to list candidates."))?;
+        let target_date = parse_activity_date(&activity.start_date_local).ok_or_else(|| {
+            IntentError::api("The selected activity has no usable local start date.")
+        })?;
+        return Ok(SingleActivityResolution::Selected {
+            date: target_date.to_string(),
+            target_date,
+            activity,
+        });
+    }
     let date = input
         .get("date")
         .and_then(Value::as_str)
@@ -129,7 +183,7 @@ pub(crate) async fn resolve_single_activity<'a>(
                 }))
             }
             SingleSelection::Single(activity) => SingleActivityResolution::Selected {
-                date,
+                date: date.to_owned(),
                 target_date,
                 activity,
             },
@@ -419,6 +473,7 @@ fn build_single_analysis(
         grade: workout_grade,
         grade_basis,
         intervals,
+        plan_comparison: None,
     }
 }
 

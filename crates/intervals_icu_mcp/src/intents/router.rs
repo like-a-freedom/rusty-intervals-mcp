@@ -66,7 +66,9 @@ impl IntentRouter {
             .get(name)
             .ok_or_else(|| IntentError::UnknownIntent(name.to_string()))?;
 
-        let result = if handler.requires_idempotency_token() {
+        let threshold_update = name == "manage_profile"
+            && input.get("action").and_then(Value::as_str) == Some("update_thresholds");
+        let result = if handler.requires_idempotency_token() || threshold_update {
             if let Some(token) = handler.extract_idempotency_token(&input) {
                 let dry_run = input
                     .get("dry_run")

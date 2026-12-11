@@ -36,6 +36,28 @@ pub(crate) struct IntervalSearchFilters {
 }
 
 impl ReqwestIntervalsClient {
+    pub(crate) async fn fetch_athlete_activity(
+        &self,
+        activity_id: &str,
+    ) -> Result<Option<crate::ActivitySummary>> {
+        // The ids path parameter is a comma-delimited list upstream.
+        if activity_id.is_empty()
+            || matches!(activity_id, "." | "..")
+            || !activity_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+        {
+            return Err(IntervalsError::Validation(ValidationError::InvalidFormat {
+                field: "activity_id".into(),
+                value: "expected one recorded activity ID".into(),
+            }));
+        }
+        let url = self.api_url(&["athlete", &self.athlete_id, "activities", activity_id]);
+        let activities: Vec<crate::ActivitySummary> = self
+            .execute_json(self.request(reqwest::Method::GET, &url))
+            .await?;
+        Ok(activities.into_iter().find(|row| row.id == activity_id))
+    }
     /// Fetch the recent activities list, optionally bounded by `days_back` and `limit`.
     pub(crate) async fn fetch_recent_activities(
         &self,
@@ -86,7 +108,7 @@ impl ReqwestIntervalsClient {
         let url = format!("{}/api/v1/activity/{}/streams", self.base_url, activity_id);
         let mut pairs: Vec<(&str, String)> = Vec::new();
         if let Some(s) = streams {
-            pairs.push(("streams", s.join(",")));
+            pairs.push(("types", s.join(",")));
         }
         let qp: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
         self.execute_json(self.request(reqwest::Method::GET, &url).query(&qp))
