@@ -115,7 +115,7 @@ impl IntentHandler for AnalyzeTrainingHandler {
                     "type": "string",
                     "enum": ["summary", "detailed", "intervals", "streams"],
                     "default": "summary",
-                    "description": "Analysis depth for single workouts: summary (basic metrics table), detailed (+execution context, Z2 HR stability, terrain context, nutrition demand, curve profile, quality findings), intervals (+structured interval breakdown with HR/power/pace per rep), streams (+raw stream min/max/points insights). For period analysis: always returns trend, load management, NDLI. Add streams for daily load series or intervals for interval session listing."
+                    "description": "Analysis depth for single workouts: summary (basic metrics), detailed (+execution, quality findings, recorded strength and submaximal test evidence if present), intervals (+structured interval breakdown with HR/power/pace per rep), streams (+raw stream min/max/points insights). For period analysis: always returns trend, load management, NDLI. Add streams for daily load series or intervals for interval session listing."
                 },
                 "stream_start_s": {
                     "type": "number",

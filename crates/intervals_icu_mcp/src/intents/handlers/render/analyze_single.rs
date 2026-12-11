@@ -7,6 +7,7 @@ use crate::engines::analyze_training::shared::*;
 
 mod interval;
 mod sections;
+mod workout_evidence;
 
 use interval::append_interval_section;
 use sections::{
@@ -30,6 +31,7 @@ pub(crate) fn render_single(report: SingleReport) -> crate::intents::IntentOutpu
         grade_basis,
         intervals,
         plan_comparison,
+        workout_evidence,
     } = report;
     let date = date.as_str();
     let workout_detail = fetched.workout_detail.as_ref();
@@ -163,6 +165,9 @@ pub(crate) fn render_single(report: SingleReport) -> crate::intents::IntentOutpu
     }
 
     let mut output = build_output_with_guidance(content, &workout_context.guidance);
+    if let Some(evidence) = &workout_evidence {
+        workout_evidence::append(&mut output, evidence);
+    }
     if let Some(comparison) = plan_comparison.as_ref() {
         super::plan_comparison::append(
             &mut output,
@@ -205,6 +210,7 @@ mod tests {
             include_hist: false,
             intervals: Some(SingleIntervalAnalysis::select(&fetched)),
             plan_comparison: None,
+            workout_evidence: None,
             fetched,
             context: CoachContext::new(
                 AnalysisKind::TrainingSingle,

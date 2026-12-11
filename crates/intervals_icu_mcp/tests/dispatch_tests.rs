@@ -15,6 +15,40 @@ use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
+async fn submax_analysis_dispatch_uses_activity_not_athlete_id() {
+    let spec = serde_json::from_str(include_str!(
+        "fixtures/intervals-icu-workout-openapi-2026-12-10.json"
+    ))
+    .unwrap();
+    let registry = intervals_icu_mcp::dynamic::parse_openapi_spec(
+        &spec,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    let upstream = MockServer::start().await;
+    let result = json!({"status":"INSUFFICIENT_DATA","baselineTests":0});
+    Mock::given(method("GET"))
+        .and(path("/api/v1/activity/i123/sft-analysis"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&result))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    let args = JsonObject::from_iter([("id".into(), json!("i123"))]);
+    let response = intervals_icu_mcp::dynamic::dispatch_operation(
+        &reqwest::Client::new(),
+        &upstream.uri(),
+        "i111",
+        "test-key",
+        registry.operation("getSFTAnalysis").unwrap(),
+        Some(&args),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.structured_content.unwrap(), result);
+}
+
+#[tokio::test]
 async fn training_context_dispatch_keeps_the_athlete_and_folder_paths_distinct() {
     let spec = serde_json::from_str(include_str!(
         "fixtures/intervals-icu-workout-openapi-2026-12-10.json"

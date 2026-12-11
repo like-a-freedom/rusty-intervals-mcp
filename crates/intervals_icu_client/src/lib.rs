@@ -189,6 +189,12 @@ pub trait IntervalsClient: Send + Sync + 'static {
         options: Option<BestEffortsOptions>,
     ) -> Result<serde_json::Value>;
     async fn get_activity_details(&self, activity_id: &str) -> Result<serde_json::Value>;
+    /// Fetch Intervals.icu analysis of a recorded submaximal fatigue test.
+    async fn get_submax_test_analysis(&self, _activity_id: &str) -> Result<serde_json::Value> {
+        Err(IntervalsError::Config(ConfigError::Unsupported {
+            method: "get_submax_test_analysis",
+        }))
+    }
     /// Resolve an exact recorded activity within the configured athlete's activity list.
     async fn get_athlete_activity(&self, _activity_id: &str) -> Result<Option<ActivitySummary>> {
         Err(IntervalsError::Config(ConfigError::Unsupported {

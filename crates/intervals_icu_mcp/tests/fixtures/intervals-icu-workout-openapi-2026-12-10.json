@@ -367,6 +367,79 @@
           }
         }
       }
+    },
+    "/api/v1/activity/{id}/sft-analysis": {
+      "get": {
+        "operationId": "getSFTAnalysis",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/SFTAnalysis"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/activity/{id}": {
+      "get": {
+        "operationId": "getActivity",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "intervals",
+            "in": "query",
+            "description": "Include interval data",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "default response",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Activity"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ActivityWithIntervals"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Hidden"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -509,6 +582,89 @@
           "stddev": {
             "type": "number",
             "format": "double"
+          }
+        }
+      },
+      "SFTAnalysis": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "GREEN",
+              "WITHIN_NOISE",
+              "AMBER",
+              "RED",
+              "INSUFFICIENT_DATA"
+            ]
+          },
+          "baselineTests": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Reason"
+            }
+          }
+        }
+      },
+      "Reason": {
+        "type": "object",
+        "properties": {
+          "indicator": {
+            "type": "string",
+            "enum": [
+              "GOOD",
+              "NEUTRAL",
+              "BAD"
+            ]
+          },
+          "flag": {
+            "type": "string",
+            "enum": [
+              "RPE_UP",
+              "HR_RESPONSE_SLOW",
+              "HRR_CHANGED",
+              "WELLNESS_WORSE",
+              "RESTING_HR_UP",
+              "HRV_LOW"
+            ]
+          },
+          "flagged": {
+            "type": "boolean"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "Activity": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "moving_time": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "ActivityWithIntervals": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "Hidden": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
           }
         }
       }

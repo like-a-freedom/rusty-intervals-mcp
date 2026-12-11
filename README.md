@@ -206,6 +206,11 @@ distinguishes calendar matching from target coverage. The first implementation
 compares a single time-based repeat block with absolute pace or power targets.
 The workout grade remains independent of the comparison.
 
+Detailed single-workout analysis shows recorded strength sets with their units
+and RPE when present. A recorded pace or power submaximal test can also include
+the Intervals.icu classification and reasons. Missing or insufficient evidence
+does not produce a fatigue verdict and does not change the workout grade.
+
 ### Current plan and workout library
 
 For period `analyze_training`, set `include_plan_context: true` to read the current

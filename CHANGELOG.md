@@ -7,12 +7,14 @@ All notable changes to this project will be documented in this file.
 ### Added
 - Select a single workout or stream window by activity ID. Opt in to calendar comparison for a completed workout, with an explicit event choice when a local date has several candidates.
 - Read the current plan assignment and a scoped workout-folder preview through period analysis. Planning reports show the assignment separately from dated workouts.
+- Show recorded strength sets and Intervals.icu submaximal-test evidence in detailed single-workout analysis when present.
 
 ### Fixed
 - Read race plans from the linked historical event or the race's local day.
 - Use the documented channel selector for selected activity streams.
 - Check support before applying thresholds to past activities and journal threshold updates for safe retries.
 - Scope workout-library reads to the requested numeric folder, with a filtered legacy fallback.
+- Recognize the upstream default activity response and wildcard JSON response metadata in the internal OpenAPI registry.
 
 ## [3.1.0] - 2026-12-10
 

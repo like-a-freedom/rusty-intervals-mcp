@@ -11,6 +11,38 @@ use serde_json::json;
 use std::collections::HashSet;
 
 #[test]
+fn workout_contract_recognizes_default_and_wildcard_json_metadata() {
+    let spec = serde_json::from_str(include_str!(
+        "fixtures/intervals-icu-workout-openapi-2026-12-10.json"
+    ))
+    .unwrap();
+    let registry = parse_openapi_spec(&spec, &empty_tags(), &empty_tags()).unwrap();
+    let activity = registry
+        .operation("getActivity")
+        .unwrap()
+        .output_schema
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        activity["oneOf"][0]["$ref"],
+        "#/components/schemas/Activity"
+    );
+    let submax = registry
+        .operation("getSFTAnalysis")
+        .unwrap()
+        .output_schema
+        .as_ref()
+        .unwrap();
+    assert_eq!(submax["type"], "object");
+    assert!(
+        submax["description"]
+            .as_str()
+            .unwrap()
+            .contains("/SFTAnalysis")
+    );
+}
+
+#[test]
 fn workout_contract_keeps_scope_parameters_private() {
     let spec = serde_json::from_str(include_str!(
         "fixtures/intervals-icu-workout-openapi-2026-12-10.json"

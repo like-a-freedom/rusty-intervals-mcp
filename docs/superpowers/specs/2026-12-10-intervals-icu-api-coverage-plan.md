@@ -1,6 +1,6 @@
 # Intervals.icu API coverage plan
 
-- **Status** · First slice and plan assignment/library follow-up implemented locally. Totals and projections trialed with synthetic data. Physiology evidence remains proposed.
+- **Status** · First slice, plan/library context and conditional workout evidence implemented. Totals and projections trialed with synthetic data and left out of production calculations.
 - **Compared revision** · `v3.1.0` (`a84b759`)
 - **Upstream snapshot** · 2026-12-10 UTC, OpenAPI 3.0.1, API v1.0.0, SHA-256 `c4dbc0027541c726d91223c7a72781cbbcb4aeb4b437ca7841449305f9bc560c`. [Official OpenAPI](https://intervals.icu/api/v1/docs)
 
@@ -133,3 +133,20 @@ Run the public MCP replay with
 `cargo test --locked -p intervals_icu_mcp --all-features --test totals_trial -- --nocapture`.
 [Replay](../../../crates/intervals_icu_mcp/tests/totals_trial.rs) ·
 [Synthetic data](../../../crates/intervals_icu_mcp/tests/fixtures/intervals-icu-totals-trial.json)
+
+## P2 recorded strength and submaximal tests
+
+Detailed single-workout analysis includes recorded strength exercises and set
+types, keeping original kg, rep, second, metre and optional RPE values. Summary
+mode and interval calculations are unchanged. Only a recorded pace or power
+test that is not marked ignored triggers a bounded read of the upstream analysis.
+The response carries the upstream status and reason text, or explicitly marks
+the evidence unavailable. It never uses this status as the workout grade.
+[Official OpenAPI](https://intervals.icu/api/v1/docs)
+
+The public MCP replay exercises ordinary recordings, warm-up sets, missing RPE,
+ignored tests, access failure, insufficient comparison/wellness evidence, and a
+valid status in both client modes. The dated registry fixture also exercises
+default activity metadata and wildcard JSON content. Running dynamics, file
+export and the projection pilot on private history are outside this release.
+[Public MCP replay](../../../crates/intervals_icu_mcp/tests/e2e_stdio.rs)

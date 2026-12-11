@@ -648,6 +648,13 @@ impl crate::IntervalsClient for ReqwestIntervalsClient {
         self.fetch_activity_details(activity_id).await
     }
 
+    async fn get_submax_test_analysis(&self, activity_id: &str) -> Result<serde_json::Value> {
+        crate::utils::validate_single_activity_id(activity_id)?;
+        let url = self.api_url(&["activity", activity_id, "sft-analysis"]);
+        self.execute_json(self.request(reqwest::Method::GET, &url))
+            .await
+    }
+
     async fn get_activity_candidates(
         &self,
         date: chrono::NaiveDate,

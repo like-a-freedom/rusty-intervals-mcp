@@ -260,6 +260,18 @@ impl IntervalsClient for DynamicClientAdapter {
         self.fallback.get_athlete_activity(activity_id).await
     }
 
+    async fn get_submax_test_analysis(&self, activity_id: &str) -> Result<Value> {
+        intervals_icu_client::utils::validate_single_activity_id(activity_id)?;
+        let args = JsonObject::from_iter([("id".into(), Value::from(activity_id))]);
+        match self
+            .try_dispatch_dynamic("getSFTAnalysis", Some(&args))
+            .await?
+        {
+            Some(value) => Ok(value),
+            None => self.fallback.get_submax_test_analysis(activity_id).await,
+        }
+    }
+
     async fn get_activity_candidates(
         &self,
         date: chrono::NaiveDate,

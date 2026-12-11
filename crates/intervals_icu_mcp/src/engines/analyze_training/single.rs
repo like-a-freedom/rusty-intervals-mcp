@@ -12,6 +12,7 @@ use crate::engines::analysis::{AnalysisEngine, WorkoutMetrics as AnalysisWorkout
 use crate::engines::analysis_audit::build_data_audit;
 use crate::engines::analysis_fetch::{
     FetchedAnalysisData, SingleWorkoutFetchRequest, fetch_plan_match, fetch_single_workout_data,
+    fetch_workout_evidence,
 };
 use crate::engines::coach_guidance::{build_alerts, build_guidance};
 use crate::engines::coach_metrics::{
@@ -76,6 +77,13 @@ pub async fn analyze_single(
         fetched,
         fitness_context.metrics().cloned(),
     );
+    if analysis_mode == SingleAnalysisMode::Detailed
+        && let Some(detail) = report.fetched.workout_detail.as_ref()
+    {
+        report.workout_evidence = fetch_workout_evidence(client, &activity.id, detail)
+            .await
+            .map(Box::new);
+    }
     if input.get("compare_with_plan").and_then(Value::as_bool) == Some(true) {
         let matching = fetch_plan_match(
             client,
@@ -483,6 +491,7 @@ fn build_single_analysis(
         grade_basis,
         intervals,
         plan_comparison: None,
+        workout_evidence: None,
     }
 }
 

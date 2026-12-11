@@ -50,6 +50,7 @@ pub struct SingleReport {
     pub(crate) intervals: Option<SingleIntervalAnalysis>,
     pub(crate) grade_basis: GradeBasis,
     pub(crate) plan_comparison: Option<Box<crate::engines::plan_comparison::PlanComparison>>,
+    pub(crate) workout_evidence: Option<Box<crate::engines::analysis_fetch::WorkoutEvidence>>,
 }
 
 /// Evidence used by the single-workout grade when no plan is compared.

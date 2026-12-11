@@ -9,6 +9,7 @@ mod decode;
 mod fetch;
 mod load;
 mod plan;
+mod workout_evidence;
 
 #[cfg(test)]
 mod tests;
@@ -43,6 +44,7 @@ pub(crate) use decode::{normalize_intervals_payload, normalize_upcoming_events_p
 // ── Fetch module re-exports ──────────────────────────────────────────
 pub(crate) use fetch::fetch_activity_streams;
 pub(crate) use plan::{PlanAssignment, fetch_plan_assignment, fetch_plan_match};
+pub(crate) use workout_evidence::{SubmaxStatus, WorkoutEvidence, fetch_workout_evidence};
 
 pub use fetch::{
     fetch_calendar_events_between, fetch_period_data, fetch_race_data, fetch_recovery_data,

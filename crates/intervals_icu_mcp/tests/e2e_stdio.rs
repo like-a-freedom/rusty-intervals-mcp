@@ -264,11 +264,11 @@ async fn stdio_reads_only_the_requested_folder_and_reports_legacy_source() {
 }
 
 fn enable_dynamic_workout_fixture(command: &mut Command, state_dir: &std::path::Path) {
-    configure_dynamic_spec(
-        command,
-        state_dir,
-        include_str!("fixtures/intervals-icu-workout-openapi-2026-12-10.json"),
+    let document = include_str!("fixtures/intervals-icu-workout-openapi-2026-12-10.json").replace(
+        "/api/v1/activity/{id}/sft-analysis",
+        "/contract-probe/api/v1/activity/{id}/sft-analysis",
     );
+    configure_dynamic_spec(command, state_dir, &document);
 }
 
 fn configure_dynamic_spec(command: &mut Command, state_dir: &std::path::Path, document: &str) {
@@ -1034,6 +1034,89 @@ struct WorkoutMcp {
     upstream: MockServer,
     tool: rmcp::model::Tool,
     _state: tempfile::TempDir,
+}
+
+#[tokio::test]
+async fn stdio_reports_recorded_strength_and_conditional_submax_evidence() {
+    for dynamic in [false, true] {
+        let ordinary =
+            WorkoutMcp::start_with_workout_fixture(json!([]), None, false, dynamic).await;
+        let result = ordinary
+            .call(json!({
+                "target_type": "single", "activity_id": "i123", "analysis_type": "detailed"
+            }))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert!(result["metadata"]["workout_evidence"].is_null());
+        ordinary.service.cancel().await.unwrap();
+
+        for (marker, expected, reply) in [
+            (json!({"type":"NONE"}), None, None),
+            (json!({"type":"POWER","ignore":true}), Some("ignored"), None),
+            (json!({"type":"POWER","duration":360}), Some("unavailable"), Some(ResponseTemplate::new(403))),
+            (json!({"type":"POWER","duration":360}), Some("INSUFFICIENT_DATA"),
+                Some(ResponseTemplate::new(200).set_body_json(json!({
+                    "status":"INSUFFICIENT_DATA", "baselineTests":0,
+                    "reasons":[{"indicator":"NEUTRAL","text":"No comparable tests. Wellness history is insufficient."}]
+                })))),
+            (json!({"type":"PACE","duration":360}), Some("WITHIN_NOISE"),
+                Some(ResponseTemplate::new(200).set_body_json(json!({
+                    "status":"WITHIN_NOISE", "baselineTests":4, "reasons":[{"indicator":"NEUTRAL","text":"Change is within normal test variability."}]
+                })))),
+        ] {
+        let mcp = WorkoutMcp::start_with_workout_fixture(json!([]), None, false, dynamic).await;
+            let call = |analysis_type: &str| {
+                mcp.call(json!({
+                    "target_type": "single", "activity_id": "i123", "analysis_type": analysis_type
+                }))
+            };
+            let _detail = Mock::given(method("GET")).and(path("/api/v1/activity/i123"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "id":"i123","type":"WeightTraining","moving_time":1920,"submax_fatigue_test":marker,
+                    "strength":{"exercises":[{"name":"Squat","measure":"weight_reps","sets":[
+                        {"type":"warmup","kg":20,"reps":8},{"type":"normal","kg":50,"reps":6,"rpe":7.5}
+                    ]},{"name":"Carry","measure":"weight_distance","per_side":true,"sets":[
+                        {"type":"normal","kg":16,"meters":40,"seconds":30}
+                    ]}]}
+                }))).with_priority(1).expect(2).mount_as_scoped(&mcp.upstream).await;
+            let _sft = Mock::given(method("GET"))
+                .and(path(if dynamic { "/contract-probe/api/v1/activity/i123/sft-analysis" } else { "/api/v1/activity/i123/sft-analysis" }))
+                .respond_with(reply.clone().unwrap_or_else(|| ResponseTemplate::new(500)))
+                .expect(u64::from(reply.is_some()))
+                .mount_as_scoped(&mcp.upstream).await;
+            let summary = call("summary").await.unwrap().structured_content.unwrap();
+            assert!(summary["metadata"]["workout_evidence"].is_null());
+            let detail = call("detailed").await.unwrap().structured_content.unwrap();
+            let evidence = &detail["metadata"]["workout_evidence"];
+            let exercises = &evidence["strength"]["exercises"];
+            assert_eq!(exercises[0]["sets"][0]["type"], "warmup");
+            assert_eq!(exercises[0]["sets"][0]["kg"].as_f64(), Some(20.0));
+            assert!(exercises[0]["sets"][0].get("rpe").is_none());
+            assert_eq!(exercises[0]["sets"][1]["rpe"].as_f64(), Some(7.5));
+            assert_eq!(exercises[1]["sets"][0]["meters"].as_f64(), Some(40.0));
+            assert_eq!(exercises[1]["sets"][0]["seconds"], 30);
+            assert_eq!(exercises[1]["per_side"], true);
+            match expected {
+                Some(status) => assert_eq!(evidence["submax_test"]["status"], status, "{evidence} for {marker} (dynamic={dynamic})"),
+                None => assert!(evidence.get("submax_test").is_none()),
+            }
+            if expected == Some("INSUFFICIENT_DATA") {
+                assert!(evidence["submax_test"]["reasons"].to_string().contains("No comparable tests"));
+                assert!(analysis_narrative(&detail).contains("Wellness history is insufficient"));
+            }
+            assert!(
+                mcp.upstream
+                    .received_requests()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|r| r.method == wiremock::http::Method::GET)
+            );
+            mcp.service.cancel().await.unwrap();
+        }
+    }
 }
 
 impl WorkoutMcp {
