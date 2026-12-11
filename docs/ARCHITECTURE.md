@@ -36,22 +36,28 @@ rmcp's StreamableHttpService with a `LoggingSessionManager` decorator
 
 ```text
 TimeoutLayer            — 408 if the route has not produced a response in time
-DefaultBodyLimit        — MAX_HTTP_BODY_SIZE for Axum extractors (not rmcp's body limit)
+DefaultBodyLimit        — MAX_HTTP_BODY_SIZE for Axum extractors (also wired to rmcp's max_request_body_bytes)
 Auth middleware         — verifies bearer JWT; inserts credentials and replay owner
 GovernorLayer           — bucket keyed by the authenticated athlete
 Extension(HttpBaseUrl)  — configured upstream base URL
-rmcp StreamableHttpService — Host check, its own POST body limit, JSON-RPC and sessions
+rmcp StreamableHttpService — Host + Origin checks, MAX_HTTP_BODY_SIZE POST guard, JSON-RPC (2024-11-05..=2026-07-28), json_response, cancellation-linked sessions
     ↓
-Intent router           — validation and orchestration; journal for supported writes
+Intent router           — polymorphic OCP validation/idempotency hooks, ExecutionContext (cancellation + progress), orchestration; journal for supported writes
 Internal execution      — typed Intervals.icu client and optional dynamic dispatch
 ```
 
 The MCP capability boundary is intentionally smaller than the internal execution layer:
-`tools/list` returns the nine curated intent tools plus (when `MCP_READ_ONLY_QUERY_ENABLED`
+`tools/list` returns the nine curated intent tools (with MCP `title` and `ToolAnnotations`) plus (when `MCP_READ_ONLY_QUERY_ENABLED`
 is enabled, the default) `discover_raw_data` and `query_raw_data` as a strictly `GET`-only,
-JSON-only, credential-redacted, 48 KB-capped read fallback. OpenAPI operation ids remain
+JSON-only, credential-redacted, 48 KB-capped read fallback. Alongside tools and resources,
+the server exposes curated coaching `prompts` (`prompts/list`, `prompts/get`) and tenant-isolated
+`completions` (`completion/complete`), advertises public discovery cache hints (`cacheScope: "public"`,
+`ttlMs: 300000`) on `server/discover` and list endpoints under MCP `2026-07-28+`, and propagates
+protocol-agnostic `ExecutionContext` cancellation and progress signals through read-only multi-call
+orchestration while keeping journaled mutations atomic once reserved. OpenAPI operation ids remain
 private implementation capabilities and are neither listed as individual MCP tools nor
-accepted as `tools/call` names. See [ADR-0013](adr/0013-read-only-dynamic-query-seam.md).
+accepted as `tools/call` names. See [ADR-0013](adr/0013-read-only-dynamic-query-seam.md) and
+[ADR-0014](adr/0014-native-rmcp-and-mcp-spec-alignment.md).
 
 Authentication runs **before** the `/mcp` governor, so missing or rejected JWTs do not reach its rate limiter. `/auth` and `/ui` have separate peer-IP buckets; `/health` and `/metrics` use neither the MCP JWT middleware nor a governor. See [rate limiting](HTTP_RELIABILITY.md#rate-limiting) for actual refill intervals.
 
@@ -85,7 +91,7 @@ Detects dead connections early so clients don't silently stall.
 
 ## Graceful shutdown
 
-`shutdown_signal` listens for SIGTERM / Ctrl-C and feeds `axum::serve(...).with_graceful_shutdown(...)`: the socket stops accepting new connections, in-flight requests finish, and the stop is logged with `drain_ms`. `/health` keeps returning `ok` for the whole process lifetime — there is no readiness flip.
+`shutdown_signal` listens for SIGTERM / Ctrl-C, cancels `StreamableHttpServerConfig`'s shared cancellation token so active SSE streams and MCP sessions drain promptly, and feeds `axum::serve(...).with_graceful_shutdown(...)`: the socket stops accepting new connections, in-flight requests finish, and the stop is logged with `drain_ms`. `/health` keeps returning `ok` for the whole process lifetime — there is no readiness flip.
 
 ## Observability
 

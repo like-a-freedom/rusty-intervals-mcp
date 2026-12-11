@@ -37,11 +37,11 @@ The tower-http `TimeoutLayer` returns `408 Request Timeout` if `/auth` or `/mcp`
 
 ## Body size limiting
 
-The `/mcp` router sets Axum's `DefaultBodyLimit` from `MAX_HTTP_BODY_SIZE` (default 4 MiB), but rmcp reads POST bodies directly with its own default 4 MiB limit and returns `413 Payload Too Large` when it is exceeded. Changing `MAX_HTTP_BODY_SIZE` does not change that rmcp limit. `/auth` and UI forms use Axum's default extractor limits.
+`MAX_HTTP_BODY_SIZE` (default 4 MiB) configures both Axum's `DefaultBodyLimit` on the `/mcp` router and rmcp's `StreamableHttpServerConfig::with_max_request_body_bytes(...)`, returning `413 Payload Too Large` when exceeded. `/auth` and UI forms use Axum's default extractor limits.
 
 ## Graceful shutdown
 
-SIGTERM / Ctrl-C trigger `axum::serve` graceful shutdown: the socket stops accepting new connections, in-flight requests drain to completion, and the exit is logged with `drain_ms`. There is no readiness flip — `/health` returns plain `ok` while the process is alive.
+SIGTERM / Ctrl-C trigger `axum::serve` graceful shutdown and cancel rmcp's `StreamableHttpServerConfig` cancellation token so active SSE streams and sessions close cleanly instead of hanging until timeout: the socket stops accepting new connections, in-flight requests drain to completion, and the exit is logged with `drain_ms`. There is no readiness flip — `/health` returns plain `ok` while the process is alive.
 
 ## Request correlation
 
@@ -62,7 +62,7 @@ For logging, the server trusts forwarding headers only from a loopback, private/
 
 Restrict direct access to the backend from networks treated as trusted. At the last trusted proxy, set `X-Forwarded-For` from a verified client address (for a single nginx edge proxy, `proxy_set_header X-Forwarded-For $remote_addr;`) rather than passing client-supplied headers unchanged. Depending on the platform and network mode, Docker port publishing may show a bridge or relay address instead of the original client.
 
-`MCP_ALLOWED_HOSTS` configures rmcp's `Host` check at `/mcp`, not trusted peers or access to `/ui`. Set it to the comma-separated hostnames the proxy sends to rmcp; the default allows loopback hosts. With `MCP_PUBLIC_BASE_PATH`, pass the full request path through and use the prefix for health and metrics checks too.
+`MCP_ALLOWED_HOSTS` configures rmcp's `Host` check at `/mcp`, not trusted peers or access to `/ui`. Set it to the comma-separated hostnames the proxy sends to rmcp; the default allows loopback hosts. `MCP_ALLOWED_ORIGINS` configures rmcp's `Origin` allowlist for browser-based MCP clients; when unset, rmcp enforces DNS-rebinding origin validation (rejecting cross-origin browser requests with `403 Forbidden` while permitting non-browser clients without an `Origin` header). With `MCP_PUBLIC_BASE_PATH`, pass the full request path through and use the prefix for health and metrics checks too.
 
 ## 429 recovery strategy for clients
 

@@ -203,6 +203,19 @@ requested URI in `contents[0].uri`. It omits missing values and returns at most
 200 points. Use the windowed streams view of `analyze_training` for timestamp-aligned
 inspection of several signals.
 
+### Coaching Prompts & Completions
+
+The server advertises native MCP `prompts` and `completions` capabilities:
+
+| Prompt | Arguments | Workflow |
+|---|---|---|
+| `weekly_coaching_review` | `period_end` (optional), `include_sessions` (optional) | Guides 7-day `analyze_training` + `assess_recovery` synthesis |
+| `race_debrief` | `date` (optional, default `last_race`) | Guides `analyze_race` + interval `analyze_training` debrief |
+| `readiness_check` | `date` (optional), `target_activity` (optional) | Guides daily `assess_recovery` Go/Modify/Recover check |
+| `safe_training_plan_block` | `period_start` (required), `period_end` (required), `focus` (optional) | Guides preview (`dry_run: true`), athlete confirmation, and `plan_training` with a unique `idempotency_token` |
+
+`completion/complete` provides prefix-filtered suggestions for prompt arguments and tenant-scoped `activity_id` values on `activity://{activity_id}/streams/...` templates (bounded to 100 values per MCP spec).
+
 ### Single workouts and calendar comparison
 
 Use `target_type: single` with a date or an exact `activity_id`. When several
@@ -245,7 +258,9 @@ rather than an MCP error.
 
 - **Names are outcome-oriented**, not endpoint-oriented.
 - **Arguments are flattened** so agents do not have to invent nested structures.
-- **Successful intent results use structured MCP output** via `structuredContent`.
+- **Every public tool carries MCP `title` and `ToolAnnotations`** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) so hosts can gate writes accurately.
+- **Successful intent results use structured MCP output** via `structuredContent` (set `MCP_INCLUDE_TEXT_FALLBACK=true` for legacy clients that only inspect `content[]`).
+- **Upstream runtime failures return `CallToolResult` with `isError: true` and sanitized structured guidance**, while validation, idempotency, and protocol errors remain JSON-RPC errors.
 - **Intent tool calls avoid duplicating the same payload into text `content`**, reducing token waste.
 - **Error and partial states are guidance-driven**, so the model is told what to do next.
 
@@ -741,13 +756,14 @@ back to the typed client.
 | `INTERVALS_ICU_OPENAPI_SPEC` | unset | Explicit OpenAPI source (HTTP(S) URL or local file) |
 | `INTERVALS_ICU_SPEC_REFRESH_SECS` | `300` | Refresh cadence for the cached OpenAPI runtime |
 | `MCP_READ_ONLY_QUERY_ENABLED` | `true` | Expose `discover_raw_data` and `query_raw_data` alongside the 9 curated intents; set to `0` or `false` to disable |
+| `MCP_INCLUDE_TEXT_FALLBACK` | `false` | Set to `true`/`1` to also emit a compact text `content` block alongside `structuredContent` for legacy MCP clients |
 | `INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED` | unset | When set to `1`/`true`, wraps the typed upstream client in `DynamicClientAdapter` so mapped `IntervalsClient` methods can dispatch through the live OpenAPI runtime. The adapter-only `get_athlete_training_plan` method is not called by a production handler. See ADR-0001. Default off — no behaviour change. |
 | `RUST_LOG` | `info` | Log level filter (standard `RUST_LOG` directives); noisy internals pinned to `warn` |
 | `RUST_LOG_FORMAT` | text | Set to `json` for structured one-JSON-object-per-line records; anything else gives dense single-line text with UTC millisecond timestamps |
 | `RUST_LOG_COLOR` | auto | ANSI colors in text mode: `always`/`never` (or `1`/`0`); unset follows stderr TTY detection |
 | `MCP_TRANSPORT` | `stdio` | Transport mode: `stdio` or `http` |
 | `MCP_HTTP_ADDRESS` | `127.0.0.1:3000` | Listen address for HTTP mode |
-| `MAX_HTTP_BODY_SIZE` | `4194304` | Axum extractor limit on the `/mcp` router; does not change rmcp's separate 4 MiB POST limit |
+| `MAX_HTTP_BODY_SIZE` | `4194304` | Request body size limit in bytes applied to both Axum extractors and rmcp's Streamable HTTP POST body guard |
 | `REQUEST_TIMEOUT_SECONDS` | `30` | Time to produce a response on `/auth` and `/mcp`; does not limit an open response stream |
 | `IDLE_TIMEOUT_SECONDS` | `60` | TCP idle time before the first keepalive probe |
 | `MCP_RATE_LIMIT_PER_SECOND` | `5` | Despite the name, seconds to replenish one request per athlete at `/mcp` |
@@ -755,6 +771,7 @@ back to the typed client.
 | `JWT_TTL_SECONDS` | `7776000` | Lifetime for JWTs issued by `/auth`, in seconds |
 | `MCP_COOKIE_SECURE` | `true` | Marks UI session cookies `Secure`; `false` or `0` disables it for local HTTP |
 | `MCP_ALLOWED_HOSTS` | `localhost,127.0.0.1,::1` | Allowed `Host` names for rmcp at `/mcp`, not a trusted-proxy setting |
+| `MCP_ALLOWED_ORIGINS` | unset | Comma-separated allowed browser `Origin` values at `/mcp`; when unset, rmcp enforces DNS-rebinding origin protection against cross-origin browser requests while permitting non-browser clients without an `Origin` header |
 | `MCP_PUBLIC_BASE_PATH` | unset | Public path prefix for reverse-proxy pass-through (e.g. `/intervals`); empty = serve at the domain root. See [Path prefix](#path-prefix-multiple-services-per-domain) |
 
 ### OpenAPI runtime behavior
