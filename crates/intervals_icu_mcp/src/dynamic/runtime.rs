@@ -1,7 +1,7 @@
 //! Runtime for dynamic OpenAPI tool registry with caching and refresh.
 
 use crate::dynamic::parser::parse_openapi_spec;
-use crate::dynamic::types::DynamicRegistry;
+use crate::dynamic::types::{DynamicRegistry, SpecSource};
 use rmcp::ErrorData;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -101,6 +101,12 @@ impl DynamicRuntimeConfigBuilder {
     }
 }
 
+#[derive(Clone)]
+struct CachedRegistry {
+    registry: Arc<DynamicRegistry>,
+    spec_source: SpecSource,
+}
+
 /// Runtime state for dynamic OpenAPI tool generation.
 #[derive(Clone)]
 pub struct DynamicRuntime {
@@ -109,7 +115,7 @@ pub struct DynamicRuntime {
     config: DynamicRuntimeConfig,
     last_refresh_attempt: Arc<Mutex<Option<Instant>>>,
     cold_load: Arc<Mutex<Option<Instant>>>,
-    registry: Arc<RwLock<Option<Arc<DynamicRegistry>>>>,
+    registry: Arc<RwLock<Option<CachedRegistry>>>,
     cached_tool_count: Arc<AtomicUsize>,
 }
 
@@ -213,46 +219,61 @@ impl DynamicRuntime {
         .await
     }
 
-    /// Ensure the registry is loaded, refreshing if necessary.
-    pub async fn ensure_registry(&self) -> Result<Arc<DynamicRegistry>, ErrorData> {
+    /// Get the origin of the currently cached OpenAPI specification, if loaded.
+    pub async fn spec_source(&self) -> Option<SpecSource> {
+        self.registry
+            .read()
+            .await
+            .as_ref()
+            .map(|cached| cached.spec_source)
+    }
+
+    /// Ensure the registry is loaded, returning both the registry and its spec origin.
+    pub async fn ensure_registry_with_source(
+        &self,
+    ) -> Result<(Arc<DynamicRegistry>, SpecSource), ErrorData> {
         // Clone the registry outside the if-let to drop the read lock before
         // attempting a write lock in the refresh path below.
-        let maybe_registry = self.registry.read().await.clone();
-        if let Some(existing) = maybe_registry {
+        let maybe_cached = self.registry.read().await.clone();
+        if let Some(existing) = maybe_cached {
             if !self.should_attempt_refresh().await {
                 tracing::debug!(
                     refresh_interval_secs = self.config.refresh_interval.as_secs(),
                     "OpenAPI registry cache hit; refresh skipped"
                 );
-                return Ok(existing);
+                return Ok((existing.registry, existing.spec_source));
             }
 
             tracing::debug!("OpenAPI registry cache hit; attempting refresh");
-            match self.try_build_registry().await {
-                Ok(parsed) => {
+            match self.try_build_registry_with_source().await {
+                Ok((parsed, spec_source)) => {
                     self.cached_tool_count
                         .store(parsed.len(), Ordering::Relaxed);
                     let mut write = self.registry.write().await;
-                    *write = Some(parsed.clone());
+                    *write = Some(CachedRegistry {
+                        registry: parsed.clone(),
+                        spec_source,
+                    });
                     tracing::debug!(
                         tool_count = parsed.len(),
+                        spec_source = spec_source.as_str(),
                         "OpenAPI registry refresh succeeded"
                     );
-                    return Ok(parsed);
+                    return Ok((parsed, spec_source));
                 }
                 Err(err) => {
                     tracing::debug!(
                         error = %err,
                         "OpenAPI registry refresh failed; using cached registry"
                     );
-                    return Ok(existing);
+                    return Ok((existing.registry, existing.spec_source));
                 }
             }
         }
 
         let mut cold_load = self.cold_load.lock().await;
         if let Some(existing) = self.registry.read().await.clone() {
-            return Ok(existing);
+            return Ok((existing.registry, existing.spec_source));
         }
         if cold_load.is_some_and(|failed_at| failed_at.elapsed() < COLD_LOAD_FAILURE_BACKOFF) {
             return Err(ErrorData::internal_error(
@@ -261,10 +282,10 @@ impl DynamicRuntime {
             ));
         }
         tracing::debug!("OpenAPI registry cache miss; loading spec");
-        let parsed = match self.try_build_registry().await {
-            Ok(parsed) => {
+        let (parsed, spec_source) = match self.try_build_registry_with_source().await {
+            Ok(loaded) => {
                 *cold_load = None;
-                parsed
+                loaded
             }
             Err(error) => {
                 *cold_load = Some(Instant::now());
@@ -278,12 +299,22 @@ impl DynamicRuntime {
             .store(parsed.len(), Ordering::Relaxed);
 
         let mut write = self.registry.write().await;
-        *write = Some(parsed.clone());
+        *write = Some(CachedRegistry {
+            registry: parsed.clone(),
+            spec_source,
+        });
 
         let mut last_refresh = self.last_refresh_attempt.lock().await;
         *last_refresh = Some(Instant::now());
 
-        Ok(parsed)
+        Ok((parsed, spec_source))
+    }
+
+    /// Ensure the registry is loaded, refreshing if necessary.
+    pub async fn ensure_registry(&self) -> Result<Arc<DynamicRegistry>, ErrorData> {
+        self.ensure_registry_with_source()
+            .await
+            .map(|(registry, _)| registry)
     }
 
     async fn should_attempt_refresh(&self) -> bool {
@@ -303,15 +334,25 @@ impl DynamicRuntime {
         }
     }
 
-    async fn try_build_registry(&self) -> Result<Arc<DynamicRegistry>, String> {
-        let spec = self.load_spec().await?;
+    async fn try_build_registry_with_source(
+        &self,
+    ) -> Result<(Arc<DynamicRegistry>, SpecSource), String> {
+        let (spec, spec_source) = self.load_spec().await?;
         let parsed = parse_openapi_spec(&spec, &HashSet::new(), &HashSet::new())?;
-        Ok(Arc::new(parsed))
+        Ok((Arc::new(parsed), spec_source))
     }
 
-    async fn load_spec(&self) -> Result<serde_json::Value, String> {
+    #[cfg(test)]
+    async fn try_build_registry(&self) -> Result<Arc<DynamicRegistry>, String> {
+        self.try_build_registry_with_source()
+            .await
+            .map(|(registry, _)| registry)
+    }
+
+    async fn load_spec(&self) -> Result<(serde_json::Value, SpecSource), String> {
         if let Some(source) = &self.config.spec_source {
-            return load_spec_from_source(&self.http_client, source).await;
+            let spec = load_spec_from_source(&self.http_client, source).await?;
+            return Ok((spec, SpecSource::Configured));
         }
 
         let remote = format!(
@@ -320,13 +361,15 @@ impl DynamicRuntime {
             OPENAPI_DEFAULT_PATH
         );
         match load_spec_from_source(&self.http_client, &remote).await {
-            Ok(v) => Ok(v),
+            Ok(v) => Ok((v, SpecSource::Live)),
             Err(remote_err) => {
                 let fallback = default_local_spec_path();
                 match tokio::fs::read_to_string(&fallback).await {
-                    Ok(content) => serde_json::from_str(&content).map_err(|e| {
-                        format!("remote error: {remote_err}; fallback parse error: {e}")
-                    }),
+                    Ok(content) => serde_json::from_str(&content)
+                        .map(|spec| (spec, SpecSource::LocalFallback))
+                        .map_err(|e| {
+                            format!("remote error: {remote_err}; fallback parse error: {e}")
+                        }),
                     Err(local_err) => Err(format!(
                         "remote error: {remote_err}; local fallback error ({}): {local_err}",
                         fallback.display()
@@ -1333,5 +1376,37 @@ mod tests {
         let _registry = runtime.ensure_registry().await.unwrap();
         assert!(runtime.cached_tool_count() > 0);
         assert!(runtime.cached_tool_count.load(Ordering::Relaxed) > 0);
+    }
+
+    #[tokio::test]
+    async fn test_runtime_tracks_spec_source_configured_and_live() {
+        use crate::dynamic::SpecSource;
+
+        let spec_path = write_temp_openapi_spec().await;
+        let configured_runtime = DynamicRuntime::new(
+            DynamicRuntimeConfig::builder()
+                .spec_source(spec_path.to_string_lossy())
+                .build(),
+        );
+        let (_, configured_source) = configured_runtime
+            .ensure_registry_with_source()
+            .await
+            .unwrap();
+        assert_eq!(configured_source, SpecSource::Configured);
+        assert_eq!(
+            configured_runtime.spec_source().await,
+            Some(SpecSource::Configured)
+        );
+        let _ = tokio::fs::remove_file(&spec_path).await;
+
+        let mock_server = start_mock_openapi_server().await;
+        let live_runtime = DynamicRuntime::new(
+            DynamicRuntimeConfig::builder()
+                .base_url(mock_server.uri())
+                .build(),
+        );
+        let (_, live_source) = live_runtime.ensure_registry_with_source().await.unwrap();
+        assert_eq!(live_source, SpecSource::Live);
+        assert_eq!(live_runtime.spec_source().await, Some(SpecSource::Live));
     }
 }

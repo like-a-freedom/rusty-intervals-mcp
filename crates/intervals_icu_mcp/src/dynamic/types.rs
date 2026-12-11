@@ -1,7 +1,51 @@
 //! Type definitions for dynamic OpenAPI tool generation.
 
 use rmcp::model::Tool;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+/// Sensitive field keys redacted from raw responses and omitted from schema field listings.
+pub const SENSITIVE_FIELD_KEYS: &[&str] = &[
+    "icu_api_key",
+    "icu_friend_invite_token",
+    "shareToken",
+    "share_token",
+    "has_password",
+    "api_key",
+    "access_token",
+    "refresh_token",
+    "oauth_token",
+    "password",
+    "secret",
+];
+
+/// Returns `true` when `key` is a sensitive credential/token field that must never be surfaced.
+pub fn is_sensitive_field_key(key: &str) -> bool {
+    SENSITIVE_FIELD_KEYS.contains(&key)
+}
+
+/// Origin of the OpenAPI specification currently loaded in [`DynamicRuntime`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SpecSource {
+    Live,
+    Configured,
+    BundledFallback,
+    #[default]
+    LocalFallback,
+}
+
+impl SpecSource {
+    /// Stable snake_case identifier for response metadata and logs.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Configured => "configured",
+            Self::BundledFallback => "bundled_fallback",
+            Self::LocalFallback => "local_fallback",
+        }
+    }
+}
 
 /// Location of a parameter in an HTTP request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,10 +69,13 @@ pub struct DynamicOperation {
     pub method: reqwest::Method,
     pub path_template: String,
     pub description: String,
+    pub tags: Vec<String>,
     pub params: Vec<ParamSpec>,
     pub has_json_body: bool,
     pub tool: Tool,
     pub output_schema: Option<std::sync::Arc<rmcp::model::JsonObject>>,
+    pub response_shape: Option<String>,
+    pub response_fields: Vec<String>,
 }
 
 /// Registry of dynamically generated operations.
@@ -48,6 +95,11 @@ impl DynamicRegistry {
     /// Get an operation by name.
     pub fn operation(&self, name: &str) -> Option<&DynamicOperation> {
         self.operations.get(name)
+    }
+
+    /// Iterate over all registered operations.
+    pub fn operations(&self) -> impl Iterator<Item = &DynamicOperation> {
+        self.operations.values()
     }
 
     /// List all tools sorted by name.
@@ -155,10 +207,13 @@ mod tests {
             method: reqwest::Method::GET,
             path_template: "/api/activity/{id}".to_string(),
             description: "Get activity details".to_string(),
+            tags: vec![],
             params: vec![],
             has_json_body: false,
             tool,
             output_schema: None,
+            response_shape: None,
+            response_fields: vec![],
         };
 
         assert_eq!(op.name, "get_activity");
@@ -186,10 +241,13 @@ mod tests {
             method: reqwest::Method::GET,
             path_template: "/test".to_string(),
             description: "Test".to_string(),
+            tags: vec![],
             params: vec![],
             has_json_body: false,
             tool,
             output_schema: Some(std::sync::Arc::new(schema)),
+            response_shape: Some("object".to_string()),
+            response_fields: vec![],
         };
 
         assert!(op.output_schema.is_some());
@@ -229,10 +287,13 @@ mod tests {
             method: reqwest::Method::GET,
             path_template: "/test".to_string(),
             description: "Test operation".to_string(),
+            tags: vec![],
             params: vec![],
             has_json_body: false,
             tool,
             output_schema: None,
+            response_shape: None,
+            response_fields: vec![],
         };
 
         registry.insert("test_op".to_string(), op.clone());
@@ -271,10 +332,13 @@ mod tests {
                 method: reqwest::Method::GET,
                 path_template: "/test".to_string(),
                 description: "Test".to_string(),
+                tags: vec![],
                 params: vec![],
                 has_json_body: false,
                 tool,
                 output_schema: None,
+                response_shape: None,
+                response_fields: vec![],
             };
 
             registry.insert(name.to_string(), op);
@@ -309,10 +373,13 @@ mod tests {
                 method: reqwest::Method::GET,
                 path_template: "/test".to_string(),
                 description: "Test".to_string(),
+                tags: vec![],
                 params: vec![],
                 has_json_body: false,
                 tool: tool.clone(),
                 output_schema: None,
+                response_shape: None,
+                response_fields: vec![],
             },
         );
 
@@ -325,10 +392,13 @@ mod tests {
                 method: reqwest::Method::GET,
                 path_template: "/test".to_string(),
                 description: "Test".to_string(),
+                tags: vec![],
                 params: vec![],
                 has_json_body: false,
                 tool,
                 output_schema: None,
+                response_shape: None,
+                response_fields: vec![],
             },
         );
 
@@ -354,10 +424,13 @@ mod tests {
                 method: reqwest::Method::GET,
                 path_template: "/test1".to_string(),
                 description: "First".to_string(),
+                tags: vec![],
                 params: vec![],
                 has_json_body: false,
                 tool: tool1,
                 output_schema: None,
+                response_shape: None,
+                response_fields: vec![],
             },
         );
 
@@ -374,10 +447,13 @@ mod tests {
                 method: reqwest::Method::POST,
                 path_template: "/test2".to_string(),
                 description: "Second".to_string(),
+                tags: vec![],
                 params: vec![],
                 has_json_body: false,
                 tool: tool2,
                 output_schema: None,
+                response_shape: None,
+                response_fields: vec![],
             },
         );
 
@@ -408,10 +484,13 @@ mod tests {
                     method: reqwest::Method::GET,
                     path_template: format!("/test/{}", i),
                     description: format!("Operation {}", i),
+                    tags: vec![],
                     params: vec![],
                     has_json_body: false,
                     tool,
                     output_schema: None,
+                    response_shape: None,
+                    response_fields: vec![],
                 },
             );
         }
@@ -455,6 +534,7 @@ mod tests {
             method: reqwest::Method::GET,
             path_template: "/test".to_string(),
             description: "Test operation".to_string(),
+            tags: vec![],
             params: vec![ParamSpec {
                 name: "id".to_string(),
                 location: ParamLocation::Path,
@@ -463,6 +543,8 @@ mod tests {
             has_json_body: false,
             tool,
             output_schema: None,
+            response_shape: None,
+            response_fields: vec![],
         };
 
         let cloned = op.clone();

@@ -29,10 +29,13 @@ fn create_test_operation(
         method,
         path_template: path_template.to_string(),
         description: "Test operation".to_string(),
+        tags: vec![],
         params: vec![],
         has_json_body: false,
         tool: Tool::new(name_str, "Test operation", schema),
         output_schema: None,
+        response_shape: None,
+        response_fields: vec![],
     }
 }
 

@@ -1,9 +1,13 @@
 //! OpenAPI spec parser for dynamic tool generation.
 
-use crate::dynamic::types::{DynamicOperation, DynamicRegistry, ParamLocation, ParamSpec};
+use crate::dynamic::types::{
+    DynamicOperation, DynamicRegistry, ParamLocation, ParamSpec, is_sensitive_field_key,
+};
 use rmcp::model::{Tool, ToolAnnotations};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+const MAX_RESPONSE_SCHEMA_DEPTH: usize = 2;
 
 /// Parse an OpenAPI spec into a registry of dynamic operations.
 pub fn parse_openapi_spec(
@@ -93,6 +97,7 @@ pub fn parse_openapi_spec(
 
             // Build output schema from OpenAPI responses
             let output_schema = build_output_schema(op);
+            let (response_shape, response_fields) = extract_response_metadata(op, spec);
 
             let tool = build_tool(
                 &name,
@@ -111,10 +116,13 @@ pub fn parse_openapi_spec(
                     method,
                     path_template: path.to_string(),
                     description,
+                    tags: operation_tags,
                     params,
                     has_json_body,
                     tool,
                     output_schema: output_schema.map(std::sync::Arc::new),
+                    response_shape,
+                    response_fields,
                 },
             );
         }
@@ -411,6 +419,142 @@ fn preferred_json_media_type(content: &Map<String, Value>) -> Option<&Value> {
             .find(|(k, _)| k.contains("json"))
             .map(|(_, v)| v)
     })
+}
+
+fn preferred_response_media_type(content: &Map<String, Value>) -> Option<&Value> {
+    preferred_json_media_type(content).or_else(|| content.get("*/*"))
+}
+
+fn resolve_component_schema<'a>(
+    ref_str: &'a str,
+    schemas: Option<&'a Map<String, Value>>,
+) -> Option<(&'a str, &'a Map<String, Value>)> {
+    let name = ref_str.strip_prefix("#/components/schemas/")?;
+    let schema_obj = schemas?.get(name)?.as_object()?;
+    Some((name, schema_obj))
+}
+
+fn collect_schema_fields(
+    schema: &Map<String, Value>,
+    schemas: Option<&Map<String, Value>>,
+    depth: usize,
+    prefix: &str,
+    visited: &mut HashSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    if let Some(ref_str) = schema.get("$ref").and_then(Value::as_str) {
+        let Some((name, resolved)) = resolve_component_schema(ref_str, schemas) else {
+            return;
+        };
+        if !visited.insert(name.to_string()) {
+            return;
+        }
+        collect_schema_fields(resolved, schemas, depth, prefix, visited, out);
+        visited.remove(name);
+        return;
+    }
+
+    if let Some(all_of) = schema.get("allOf").and_then(Value::as_array) {
+        for sub in all_of {
+            if let Some(sub_obj) = sub.as_object() {
+                collect_schema_fields(sub_obj, schemas, depth, prefix, visited, out);
+            }
+        }
+    }
+
+    if let Some(props) = schema.get("properties").and_then(Value::as_object) {
+        for (prop_name, prop_val) in props {
+            if is_sensitive_field_key(prop_name) {
+                continue;
+            }
+            let field_path = if prefix.is_empty() {
+                prop_name.clone()
+            } else {
+                format!("{prefix}.{prop_name}")
+            };
+            out.insert(field_path.clone());
+
+            if depth >= MAX_RESPONSE_SCHEMA_DEPTH {
+                continue;
+            }
+            let Some(prop_obj) = prop_val.as_object() else {
+                continue;
+            };
+            if prop_obj.get("type").and_then(Value::as_str) == Some("array") {
+                if let Some(items_obj) = prop_obj.get("items").and_then(Value::as_object) {
+                    collect_schema_fields(items_obj, schemas, depth + 1, &field_path, visited, out);
+                }
+            } else if prop_obj.contains_key("$ref")
+                || prop_obj.contains_key("properties")
+                || prop_obj.contains_key("allOf")
+            {
+                collect_schema_fields(prop_obj, schemas, depth + 1, &field_path, visited, out);
+            }
+        }
+    }
+}
+
+fn extract_response_metadata(
+    op: &Map<String, Value>,
+    spec: &Value,
+) -> (Option<String>, Vec<String>) {
+    let Some(schema_obj) = op
+        .get("responses")
+        .and_then(Value::as_object)
+        .and_then(preferred_success_response)
+        .and_then(Value::as_object)
+        .and_then(|response| response.get("content"))
+        .and_then(Value::as_object)
+        .and_then(preferred_response_media_type)
+        .and_then(Value::as_object)
+        .and_then(|media_type| media_type.get("schema"))
+        .and_then(Value::as_object)
+    else {
+        return (None, Vec::new());
+    };
+
+    let schemas = spec
+        .get("components")
+        .and_then(Value::as_object)
+        .and_then(|c| c.get("schemas"))
+        .and_then(Value::as_object);
+
+    let mut top_visited = HashSet::new();
+    let mut current = schema_obj;
+    while let Some(ref_str) = current.get("$ref").and_then(Value::as_str) {
+        let Some((name, resolved)) = resolve_component_schema(ref_str, schemas) else {
+            break;
+        };
+        if !top_visited.insert(name.to_string()) {
+            break;
+        }
+        current = resolved;
+    }
+
+    let schema_type = current.get("type").and_then(Value::as_str);
+    let shape = if schema_type == Some("array") {
+        "array"
+    } else if schema_type == Some("object")
+        || current.contains_key("properties")
+        || current.contains_key("allOf")
+        || schema_obj.contains_key("$ref")
+    {
+        "object"
+    } else {
+        "unknown"
+    };
+
+    let mut fields = BTreeSet::new();
+    let mut visited = HashSet::new();
+    if shape == "array" {
+        if let Some(items_obj) = current.get("items").and_then(Value::as_object) {
+            collect_schema_fields(items_obj, schemas, 0, "", &mut visited, &mut fields);
+        }
+    } else {
+        collect_schema_fields(schema_obj, schemas, 0, "", &mut visited, &mut fields);
+    }
+
+    (Some(shape.to_string()), fields.into_iter().collect())
 }
 
 fn normalize_output_schema(schema: &Map<String, Value>) -> Map<String, Value> {
@@ -1329,5 +1473,131 @@ mod tests {
         let mut c = Map::new();
         c.insert("text/plain".into(), json!({}));
         assert!(preferred_json_media_type(&c).is_none());
+    }
+
+    #[test]
+    fn test_parse_openapi_spec_captures_tags_and_resolves_ref_response_fields() {
+        let spec = json!({
+            "openapi": "3.0.0",
+            "info": {"title": "Test API", "version": "1.0.0"},
+            "components": {
+                "schemas": {
+                    "Gear": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "distance": {"type": "number"}
+                        }
+                    },
+                    "Activity": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "gap": {"type": "number"},
+                            "gear": {"$ref": "#/components/schemas/Gear"},
+                            "self_ref": {"$ref": "#/components/schemas/Activity"},
+                            "icu_api_key": {"type": "string"}
+                        }
+                    }
+                }
+            },
+            "paths": {
+                "/api/v1/athlete/{id}/activities": {
+                    "get": {
+                        "operationId": "listActivities",
+                        "summary": "List activities",
+                        "tags": ["Activities"],
+                        "responses": {
+                            "200": {
+                                "description": "OK",
+                                "content": {
+                                    "*/*": {
+                                        "schema": {
+                                            "type": "array",
+                                            "items": {"$ref": "#/components/schemas/Activity"}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        let registry = parse_openapi_spec(&spec, &HashSet::new(), &HashSet::new()).unwrap();
+        let op = registry.operation("listActivities").unwrap();
+        assert_eq!(op.tags, vec!["Activities".to_string()]);
+        assert_eq!(op.response_shape.as_deref(), Some("array"));
+        assert!(op.response_fields.contains(&"id".to_string()));
+        assert!(op.response_fields.contains(&"gap".to_string()));
+        assert!(op.response_fields.contains(&"gear.name".to_string()));
+        assert!(!op.response_fields.contains(&"icu_api_key".to_string()));
+    }
+
+    #[test]
+    fn test_parse_real_intervals_icu_spec_metadata() {
+        let spec_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("docs")
+            .join("intervals_icu_api.json");
+        if !spec_path.exists() {
+            return;
+        }
+        let raw = std::fs::read_to_string(&spec_path).unwrap();
+        let spec: Value = serde_json::from_str(&raw).unwrap();
+        let registry = parse_openapi_spec(&spec, &HashSet::new(), &HashSet::new()).unwrap();
+
+        let list_activities = registry.operation("listActivities").unwrap();
+        assert_eq!(list_activities.tags, vec!["Activities".to_string()]);
+        assert_eq!(list_activities.response_shape.as_deref(), Some("array"));
+        assert!(list_activities.response_fields.contains(&"id".to_string()));
+        assert!(list_activities.response_fields.contains(&"gap".to_string()));
+        assert!(
+            list_activities
+                .response_fields
+                .contains(&"icu_hr_zone_times".to_string())
+        );
+
+        let list_wellness = registry.operation("listWellnessRecords").unwrap();
+        assert_eq!(list_wellness.tags, vec!["Wellness".to_string()]);
+        assert_eq!(list_wellness.response_shape.as_deref(), Some("array"));
+        assert!(
+            list_wellness
+                .response_fields
+                .contains(&"soreness".to_string())
+        );
+        assert!(
+            list_wellness
+                .response_fields
+                .contains(&"sleepScore".to_string())
+        );
+
+        let get_route = registry.operation("getAthleteRoute").unwrap();
+        assert_eq!(get_route.tags, vec!["Routes".to_string()]);
+        assert_eq!(get_route.response_shape.as_deref(), Some("object"));
+        assert!(get_route.response_fields.contains(&"name".to_string()));
+        assert!(get_route.response_fields.contains(&"route_id".to_string()));
+        assert!(get_route.response_fields.contains(&"latlngs".to_string()));
+
+        let get_athlete = registry.operation("getAthlete").unwrap();
+        assert!(
+            !get_athlete
+                .response_fields
+                .contains(&"icu_api_key".to_string())
+        );
+        assert!(
+            !get_athlete
+                .response_fields
+                .contains(&"icu_friend_invite_token".to_string())
+        );
+        assert!(
+            !get_athlete
+                .response_fields
+                .contains(&"has_password".to_string())
+        );
     }
 }
