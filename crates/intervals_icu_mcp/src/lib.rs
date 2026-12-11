@@ -561,7 +561,12 @@ impl IntervalsMcpHandler {
                         Ok(response)
                     }
                     Err(err) => {
-                        metrics::record_raw_query(tool_name, "validation_error");
+                        let outcome = if err.code == rmcp::model::ErrorCode::INVALID_PARAMS {
+                            "validation_error"
+                        } else {
+                            "upstream_error"
+                        };
+                        metrics::record_raw_query(tool_name, outcome);
                         metrics::record_tool_call(tool_name, false, elapsed.as_secs_f64());
                         tracing::warn!(
                             athlete_id = athlete_id.unwrap_or("unknown"),
@@ -570,7 +575,7 @@ impl IntervalsMcpHandler {
                             tool = %tool_name,
                             spec_source = spec_source.as_str(),
                             request_id = request_id.unwrap_or("unknown"),
-                            outcome = "validation_error",
+                            outcome,
                             latency_ms,
                             error = ?err,
                             "raw query tool failed"

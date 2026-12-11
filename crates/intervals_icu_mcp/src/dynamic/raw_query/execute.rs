@@ -156,13 +156,19 @@ pub async fn execute_query_raw_data(
     }
     let offset = input.offset.unwrap_or(0);
 
-    if let Some(ref fields) = input.fields
-        && fields.iter().any(|f| f.trim().is_empty())
-    {
-        return Err(ErrorData::invalid_params(
-            "fields entries must not be empty strings",
-            None,
-        ));
+    if let Some(ref fields) = input.fields {
+        if fields.is_empty() {
+            return Err(ErrorData::invalid_params(
+                "fields must not be empty when provided; omit `fields` or pass at least one field name",
+                None,
+            ));
+        }
+        if fields.iter().any(|f| f.trim().is_empty()) {
+            return Err(ErrorData::invalid_params(
+                "fields entries must not be empty strings",
+                None,
+            ));
+        }
     }
 
     let Some(op) = registry.operation(&op_id) else {
@@ -253,7 +259,32 @@ pub async fn execute_query_raw_data(
     if raw_result.is_error == Some(true) {
         let mut err_val = extract_result_value(&raw_result);
         let redacted = redact_sensitive_fields(&mut err_val);
-        let bytes = serde_json::to_vec(&err_val).map(|v| v.len()).unwrap_or(0);
+        let mut bytes = serde_json::to_vec(&err_val).map(|v| v.len()).unwrap_or(0);
+        if bytes > MAX_RAW_RESPONSE_BYTES {
+            let status = err_val.get("status").cloned().unwrap_or(Value::Null);
+            let content_type = err_val.get("content_type").cloned().unwrap_or(Value::Null);
+            let body_preview: String = err_val
+                .get("body")
+                .and_then(Value::as_str)
+                .map(|s| s.chars().take(1024).collect())
+                .unwrap_or_else(|| {
+                    serde_json::to_string(&err_val)
+                        .unwrap_or_default()
+                        .chars()
+                        .take(1024)
+                        .collect()
+                });
+            err_val = serde_json::json!({
+                "error": "upstream_error_truncated",
+                "operation_id": op_id,
+                "status": status,
+                "content_type": content_type,
+                "response_bytes": bytes,
+                "max_bytes": MAX_RAW_RESPONSE_BYTES,
+                "body_preview": body_preview,
+            });
+            bytes = serde_json::to_vec(&err_val).map(|v| v.len()).unwrap_or(0);
+        }
         return Ok((
             CallToolResult::structured_error(err_val).into(),
             RawQueryTelemetry {
@@ -267,6 +298,30 @@ pub async fn execute_query_raw_data(
     }
 
     let mut data = extract_result_value(&raw_result);
+    if data.get("binary").and_then(Value::as_bool) == Some(true) {
+        let content_type = data
+            .get("content_type")
+            .and_then(Value::as_str)
+            .unwrap_or("application/octet-stream");
+        let payload = build_policy_error_payload(
+            "binary_response_denied",
+            &op_id,
+            format!(
+                "Operation '{op_id}' returned non-UTF8 binary data (content-type '{content_type}'), which is excluded from the JSON-only query seam."
+            ),
+            "Use discover_raw_data to choose a JSON read operation or pass JSON parameters.",
+        );
+        return Ok((
+            CallToolResult::structured_error(payload).into(),
+            RawQueryTelemetry {
+                operation_id: op_id,
+                spec_source,
+                response_bytes: 0,
+                redacted_count: 0,
+                outcome: RawQueryOutcome::PolicyDenied,
+            },
+        ));
+    }
     let redacted_fields = redact_sensitive_fields(&mut data);
     let redacted_count = redacted_fields.len();
 
@@ -661,5 +716,90 @@ mod tests {
         assert_eq!(ann.idempotent_hint, Some(true));
         assert_eq!(ann.open_world_hint, Some(true));
         assert!(tool.output_schema.is_some());
+    }
+
+    #[tokio::test]
+    async fn query_raw_data_rejects_empty_fields_and_caps_oversized_upstream_errors_and_binary_body()
+     {
+        let server = MockServer::start().await;
+        let big_html = format!("<html>{}</html>", "E".repeat(60_000));
+        Mock::given(method("GET"))
+            .and(path("/api/v1/athlete/i999"))
+            .respond_with(
+                ResponseTemplate::new(502)
+                    .insert_header("content-type", "text/html")
+                    .set_body_string(big_html),
+            )
+            .mount(&server)
+            .await;
+
+        let (runtime, registry) = test_runtime_and_registry(&server.uri());
+
+        // 1. Empty fields array must be rejected with invalid_params.
+        let empty_fields_args = serde_json::from_value::<JsonObject>(serde_json::json!({
+            "operation_id": "getAthlete",
+            "fields": []
+        }))
+        .unwrap();
+        let err = execute_query_raw_data(
+            &runtime,
+            None,
+            &registry,
+            SpecSource::Live,
+            Some(empty_fields_args),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+
+        // 2. Oversized 502 HTML error payload must be truncated under 48 KB.
+        let err_args = serde_json::from_value::<JsonObject>(serde_json::json!({
+            "operation_id": "getAthlete"
+        }))
+        .unwrap();
+        let (resp, telemetry) =
+            execute_query_raw_data(&runtime, None, &registry, SpecSource::Live, Some(err_args))
+                .await
+                .unwrap();
+        let resp = into_result(resp);
+        assert_eq!(resp.is_error, Some(true));
+        assert_eq!(telemetry.outcome, RawQueryOutcome::UpstreamError);
+        assert!(telemetry.response_bytes <= MAX_RAW_RESPONSE_BYTES);
+        let sc = resp.structured_content.unwrap();
+        assert_eq!(sc["error"], "upstream_error_truncated");
+        assert_eq!(sc["status"], 502);
+
+        // 3. Binary sentinel body from an unlisted GET endpoint must be rejected.
+        let bin_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/athlete/i999"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/octet-stream")
+                    .set_body_bytes(vec![0xff, 0xfe, 0x00, 0x01]),
+            )
+            .mount(&bin_server)
+            .await;
+        let (bin_runtime, _) = test_runtime_and_registry(&bin_server.uri());
+        let bin_args = serde_json::from_value::<JsonObject>(serde_json::json!({
+            "operation_id": "getAthlete"
+        }))
+        .unwrap();
+        let (bin_resp, bin_telemetry) = execute_query_raw_data(
+            &bin_runtime,
+            None,
+            &registry,
+            SpecSource::Live,
+            Some(bin_args),
+        )
+        .await
+        .unwrap();
+        let bin_resp = into_result(bin_resp);
+        assert_eq!(bin_resp.is_error, Some(true));
+        assert_eq!(bin_telemetry.outcome, RawQueryOutcome::PolicyDenied);
+        assert_eq!(
+            bin_resp.structured_content.unwrap()["error"],
+            "binary_response_denied"
+        );
     }
 }
