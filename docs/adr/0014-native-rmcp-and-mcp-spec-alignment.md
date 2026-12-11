@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| **Status** | Proposed (Amends [ADR-0007](0007-rmcp-3-migration.md)) |
+| **Status** | Accepted and implemented (Amends [ADR-0007](0007-rmcp-3-migration.md)) |
 | **Date** | 2026-12-11 |
 | **Deciders** | Architecture review |
 
@@ -75,4 +75,5 @@ At the same time, two important constraints emerged during verification against 
 - **Positive:** Clients receive accurate `serverInfo`, safe `ToolAnnotations`, full `2026-07-28` stateless + `server/discover` compatibility, Origin-checked HTTP transport, clean shutdown of active MCP sessions, cooperative cancellation of long reads, progress updates, and native `Prompts`/`Completions`.
 - **Positive:** Zero new Cargo dependencies (`Cargo.toml` unchanged) and strict DDD isolation (`domains/` and `engines/` never import `rmcp`).
 - **Negative / Tradeoff:** Converting `IntentError::ApiClientError` into `CallToolResult::structured_error` changes the wire representation of upstream failures on the 9 curated intents from JSON-RPC `-32603` to `CallToolResult { isError: true }`; any caller matching JSON-RPC `-32603` for upstream failures must inspect `isError`. (No existing integration tests assert `unwrap_err()` on `ApiClientError`.)
+- **Release compatibility:** Ships as v4.0.0 because the upstream-error wire representation and browser Origin requirements change. Validation and journal safety errors retain their existing JSON-RPC contracts.
 - **Neutral:** `Origin` validation with an empty `MCP_ALLOWED_ORIGINS` rejects requests that supply an `Origin` header while allowing non-browser MCP clients without `Origin`; browser-hosted MCP clients must configure `MCP_ALLOWED_ORIGINS`.

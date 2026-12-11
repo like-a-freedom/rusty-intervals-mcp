@@ -1,6 +1,6 @@
 # Native `rmcp 3.x` and Dual-Era MCP Specification Alignment
 
-**Status:** Approved for planning ([ADR-0014](../../adr/0014-native-rmcp-and-mcp-spec-alignment.md))  
+**Status:** Implemented ([ADR-0014](../../adr/0014-native-rmcp-and-mcp-spec-alignment.md))
 **Date:** 2026-12-11  
 **Target Crate:** `crates/intervals_icu_mcp` (zero changes to `crates/intervals_icu_client`, zero new Cargo dependencies)
 
@@ -131,6 +131,8 @@ At the `lib.rs` boundary (`call_tool` and `call_raw_query_tool`):
   - Check `cancel.is_cancelled()` **only pre-flight** before reserving the journal key and before dispatching any upstream write.
   - Once journal reservation/dispatch begins, **do NOT drop the future** on `notifications/cancelled`; let the `OperationJournal` finish recording `completed` or `unknown` so [ADR-0012](0012-single-process-sqlite-state.md) idempotency invariants cannot be corrupted.
 
+Only a handler-declared preview may bypass the mutation journal; an arbitrary `dry_run` field MUST NOT make a real write cancellable or replayable without protection. `plan_training`, `manage_gear`, and `manage_profile` do not implement preview writes.
+
 **Progress Emission Points:**
 - `analyze_training` (period): emit progress before main fetch (`0.0 / 3.0`), during `get_activity_details` loop (`done / total` or stepped), and before rendering.
 - `plan_training` / `modify_training`: emit progress across batch event validation/creation/modification steps when >1 event is processed.
@@ -168,10 +170,10 @@ At the `lib.rs` boundary (`call_tool` and `call_raw_query_tool`):
 
 - Enable `.enable_prompts()` on `ServerCapabilities` in `IntervalsMcpHandler::get_info()`.
 - Define curated coaching prompts in `crates/intervals_icu_mcp/src/intents/prompts.rs` (pure prompt definitions + thin `rmcp` adapter in `lib.rs`):
-  1. `weekly_coaching_review`: args `period_end` (optional date, default `"today"`), `include_sessions` (optional `"true"`/`"false"`). Guides the model to call `analyze_training(period)` + `assess_recovery` and synthesize training load, TID, and readiness.
+  1. `weekly_coaching_review`: args `period_end` (optional date, default `"today"`), `include_sessions` (optional `"true"`/`"false"`). Guides `analyze_training(period)` with explicit dates and `include_sessions`; current reviews also use `assess_recovery(period_days: 7)`. Historical reviews use dated wellness evidence when available and state missing readiness evidence.
   2. `race_debrief`: args `date` (optional, default `"last_race"`). Guides `analyze_race` + `analyze_training(single, intervals)` follow-up.
-  3. `readiness_check`: args `date` (optional, default `"today"`), `target_activity` (optional `"threshold"`/`"interval"`/`"long_run"`/`"race"`/`"recovery"`). Guides `assess_recovery`.
-  4. `safe_training_plan_block`: args `period_start` (required), `period_end` (required), `focus` (optional). Guides preview/confirmation and `plan_training` with a unique `idempotency_token`.
+  3. `readiness_check`: args `date` (optional, default `"today"`), `target_activity` (optional `"threshold"`/`"interval"`/`"long_run"`/`"race"`/`"recovery"`). Guides `assess_recovery` for current readiness. Other dates require dated training/wellness evidence; current recovery MUST NOT be presented as historical or future readiness.
+  4. `safe_training_plan_block`: args `period_start` (required), `period_end` (required), `focus` (optional). Guides a proposed schedule and athlete confirmation before `plan_training` with a unique `idempotency_token`; this tool does not support `dry_run`.
 - Unknown prompt names return `ErrorData::invalid_params(...)`; missing required arguments return `ErrorData::invalid_params(...)`.
 - Record `metrics::record_mcp_method_call("prompts/list")` and `metrics::record_mcp_method_call("prompts/get")`.
 

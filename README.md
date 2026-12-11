@@ -212,7 +212,9 @@ The server advertises native MCP `prompts` and `completions` capabilities:
 | `weekly_coaching_review` | `period_end` (optional), `include_sessions` (optional) | Guides 7-day `analyze_training` + `assess_recovery` synthesis |
 | `race_debrief` | `date` (optional, default `last_race`) | Guides `analyze_race` + interval `analyze_training` debrief |
 | `readiness_check` | `date` (optional), `target_activity` (optional) | Guides daily `assess_recovery` Go/Modify/Recover check |
-| `safe_training_plan_block` | `period_start` (required), `period_end` (required), `focus` (optional) | Guides preview (`dry_run: true`), athlete confirmation, and `plan_training` with a unique `idempotency_token` |
+| `safe_training_plan_block` | `period_start` (required), `period_end` (required), `focus` (optional) | Guides load/recovery inspection, athlete confirmation, and `plan_training` with a unique `idempotency_token` |
+
+`assess_recovery` always evaluates the current window. Prompts for other dates request dated training/wellness evidence and distinguish it from current recovery. `plan_training` has no `dry_run`; its prompt asks for athlete confirmation before writing.
 
 `completion/complete` provides prefix-filtered suggestions for prompt arguments and tenant-scoped `activity_id` values on `activity://{activity_id}/streams/...` templates (bounded to 100 values per MCP spec).
 
