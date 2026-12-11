@@ -22,8 +22,8 @@ impl IntentHandler for ManageGearHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Manages athlete gear (view, add, retire). \
-         Use for tracking shoe mileage, managing bikes, and monitoring gear wear."
+        "Manages athlete gear (view, add, retire) to track shoe mileage, bikes, and wear. \
+         Requires `idempotency_token` for `add` and `retire`."
     }
 
     fn input_schema(&self) -> Value {

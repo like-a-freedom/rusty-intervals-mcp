@@ -27,20 +27,20 @@ const MAX_SAMPLE_KEYS: usize = 25;
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QueryRawDataInput {
-    /// Exact eligible GET operation_id from discover_raw_data.
+    /// Exact GET operation_id from discover_raw_data.
     #[schemars(length(min = 1))]
     pub operation_id: String,
-    /// Path and query parameters for the operation. Athlete ID parameters are auto-injected.
+    /// Path and query parameters. Omit athlete_id (auto-injected from auth).
     #[serde(default)]
     pub params: Map<String, Value>,
-    /// Optional field projection applied to the returned object or each array item.
+    /// Project top-level keys or dot-paths (e.g. 'gear.name') on objects or array items.
     #[serde(default)]
     pub fields: Option<Vec<String>>,
-    /// Maximum items to return when the upstream response is a JSON array (1..=200, default 50).
+    /// Max array items returned (1..=200, default 50).
     #[schemars(range(min = 1, max = 200))]
     #[serde(default)]
     pub limit: Option<usize>,
-    /// Zero-based starting index when the upstream response is a JSON array (default 0).
+    /// Zero-based start index for array responses (default 0).
     #[serde(default)]
     pub offset: Option<usize>,
 }
@@ -113,8 +113,8 @@ pub struct RawQueryTelemetry {
 pub fn query_raw_data_tool() -> Tool {
     Tool::new(
         "query_raw_data",
-        "Execute one read-only (GET) Intervals.icu upstream operation discovered via `discover_raw_data` and return compact, redacted JSON data.\n\n\
-         Use ONLY for data not available through the nine curated coaching intents. Always pass `fields` when querying wide schemas (such as Activity or Wellness) and use `limit`/`offset` for list endpoints to stay within the 48 KB response limit. Never supports writes or binary/file downloads; all mutations must use curated intents.",
+        "Execute one read-only (GET) Intervals.icu operation from `discover_raw_data` and return redacted JSON.\n\n\
+         Use ONLY for data missing from curated coaching tools; never supports writes or binary/file downloads. Pass `fields` on wide schemas (Activity, Wellness) and `limit`/`offset` on lists to stay under 48 KB.",
         std::sync::Arc::new(serde_json::Map::new()),
     )
     .with_title("Query Raw Intervals.icu Data")

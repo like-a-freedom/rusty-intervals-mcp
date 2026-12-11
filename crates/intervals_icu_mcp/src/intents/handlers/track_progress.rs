@@ -52,20 +52,11 @@ impl IntentHandler for TrackProgressHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Detect trailing progress plateaus and summarize likely root causes from CTL, load context, HRV, and TID drift.
-
-Use this tool when: you need to understand whether training is stalled, identify why progress has flattened, and get evidence-backed coaching hypotheses with recommended actions. Helps answer 'why am I not improving?' or 'is my training working?'.
-
-Use only for one trailing 4–24 week window. Do NOT use for YoY or two non-contiguous periods; use `compare_periods`.
-
-Do NOT use when: you need to analyze a specific workout in detail (use analyze_training), or assess current recovery readiness (use assess_recovery), or plan future training (use plan_training).
-
-Arguments:
-- period_weeks (integer, 4–24, default 12): How far back to analyze.
-- hypothesis_mode (boolean, default true): Whether to compute coaching hypotheses (volume, intensity distribution, recovery) and recommendations.
-
-Returns: Progress Tracking Report with plateau detection, load context (ACWR, monotony, strain), HRV context, TID drift analysis, coaching hypotheses with confidence scores, recommendations, and warnings when data is insufficient. When wellness lacks enough historical CTL, plateau detection uses a clearly marked estimate from activity training-load history. Includes a Fitness Snapshot with current CTL, ATL, TSB, and ramp rate when athlete-summary data is available.
-On error: API or validation errors with descriptive messages."
+        "Detect plateaus over one trailing 4-24 week window and rank root-cause hypotheses from CTL, \
+         ACWR/monotony/strain, HRV, TID drift, and a Fitness Snapshot.\n\n\
+         Use when checking whether training is stalled or why progress flattened. Do NOT use for YoY \
+         or two non-contiguous periods (`compare_periods`), single workouts (`analyze_training`), \
+         recovery (`assess_recovery`), or planning (`plan_training`)."
     }
 
     fn input_schema(&self) -> Value {

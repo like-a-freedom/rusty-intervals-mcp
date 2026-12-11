@@ -27,11 +27,9 @@ impl IntentHandler for ComparePeriodsHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Compare performance between two periods (like-for-like). \
-         Shows volume, time, distance, elevation, workout count, and TSS deltas. \
-         Supports filtering by workout type and requesting specific metrics (volume, pace, hr, tss, intensity, zones, etvs). \
-         Δ reports (later period - earlier period) / earlier period, so a positive value means the later period grew vs the earlier one. \
-         Periods are auto-ordered by start date — either input slot may be the older or newer period."
+        "Compare two training periods (volume, time, distance, elevation, count, TSS, pace, HR, intensity, zones, ETVS). \
+         Periods are auto-ordered by start date; Δ reports (later - earlier) / earlier and labels follow each period into the table.\n\n\
+         Use for explicit two-period or YoY comparisons. Do NOT use for trailing plateau checks (`track_progress`)."
     }
 
     fn input_schema(&self) -> Value {
@@ -40,7 +38,7 @@ impl IntentHandler for ComparePeriodsHandler {
             "properties": {
                 "period_a_start": {
                     "type": "string",
-                    "description": "First period start date (YYYY-MM-DD). The two periods are auto-ordered by start date: the later period is always used as the reference for delta computation, so the Δ column reports (later - earlier). Either period may be labelled A or B — labels follow each period into the rendered table."
+                    "description": "First period start date (YYYY-MM-DD)"
                 },
                 "period_a_end": {
                     "type": "string",
@@ -48,7 +46,7 @@ impl IntentHandler for ComparePeriodsHandler {
                 },
                 "period_b_start": {
                     "type": "string",
-                    "description": "Second period start date (YYYY-MM-DD). The two periods are auto-ordered by start date: the later period is always used as the reference for delta computation, so the Δ column reports (later - earlier). Either period may be labelled A or B — labels follow each period into the rendered table."
+                    "description": "Second period start date (YYYY-MM-DD)"
                 },
                 "period_b_end": {
                     "type": "string",
@@ -56,11 +54,11 @@ impl IntentHandler for ComparePeriodsHandler {
                 },
                 "period_a_label": {
                     "type": "string",
-                    "description": "Label for the first period (default: 'Period A'). The label appears in the rendered table regardless of whether this period ends up as the earlier or later one."
+                    "description": "Display label for the first period (default: 'Period A')"
                 },
                 "period_b_label": {
                     "type": "string",
-                    "description": "Label for the second period (default: 'Period B'). The label appears in the rendered table regardless of whether this period ends up as the earlier or later one."
+                    "description": "Display label for the second period (default: 'Period B')"
                 },
                 "workout_type": {
                     "type": "string",

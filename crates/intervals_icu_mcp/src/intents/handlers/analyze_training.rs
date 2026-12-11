@@ -30,34 +30,18 @@ impl IntentHandler for AnalyzeTrainingHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Analyzes training sessions — single workout or period. Returns power-duration \
-         anchors (eFTP, W', pMax), ESPE-derived metrics (aerobic durability, glycolytic \
-         bias), W' depletion (WDRM), signed aerobic decoupling (ISDM) with durability \
-         state, Z2 HR stability, terrain context (index, VAM), nutrition demand (carb, \
-         protein), and running/cycling curve profile. Period analysis adds heat stress \
-         context, TID model (pyramidal/threshold/polarized), NDLI (neural density load), \
-         power curve comparison (2-window deltas), ultra-specific tokens (back-to-back \
-         load, vert/week), and load management (ACWR, monotony, strain). Also retrieves \
-         calendar events (races, sick days, injuries, notes, planned workouts). \
-         Includes a Fitness Snapshot with current CTL, ATL, TSB, and ramp rate when \
-         athlete-summary data is available.
-
-         Use this tool when: you need to review a completed workout's quality, assess \
-         aerobic/neural fatigue, check pacing distribution, examine period trends, or \
-         compare evolution. Do NOT use when: you need to plan future training (use \
-         plan_training), assess recovery readiness (use assess_recovery), or perform \
-         post-race debrief (use analyze_race).
-
-         For a single workout call target_type=\"single\" with date or activity_id. \
-         Use compare_with_plan for calendar targets and recorded effort evidence. \
-         For a date range call target_type=\"period\" with period_start=\"2025-04-01\" \
-         and period_end=\"2025-06-30\". Do not use start_date/end_date. \
-         Add include_plan_context to read the current \
-         plan assignment or library_folder_id to inspect a workout folder.
-
-         analysis_type controls depth: summary (basic metrics), detailed (+execution \
-         context, Z2, terrain, nutrition, profile), intervals (+interval breakdown), \
-         streams (+stream insights or aligned observations for a single workout's elapsed-time window)."
+        "Analyzes training for a single workout or a period. Returns power anchors (eFTP, W', pMax), \
+         ESPE durability/bias, W' depletion (WDRM), aerobic decoupling (ISDM), Z2 HR stability, \
+         terrain, nutrition, calendar events, and a Fitness Snapshot (CTL/ATL/TSB/ramp rate). \
+         Period mode adds TID, NDLI, heat stress, real power-curve deltas, ACWR/monotony/strain, \
+         and optional session table (`include_sessions`).\n\n\
+         Use for workout quality, fatigue, pacing, or period trends. Do NOT use for planning \
+         (`plan_training`), readiness (`assess_recovery`), or post-race debrief (`analyze_race`). \
+         For unmapped raw endpoints use `discover_raw_data`.\n\n\
+         Single: `target_type=\"single\"` with `date` or `activity_id` (plus optional `compare_with_plan`, \
+         or `stream_start_s`/`stream_end_s` in `streams` mode). Period: `target_type=\"period\"` with \
+         `period_start=\"2025-04-01\"` and `period_end=\"2025-06-30\"` (plus optional `include_plan_context`, `library_folder_id`). \
+         Depth (`analysis_type`): `summary`, `detailed`, `intervals`, `streams`."
     }
 
     fn input_schema(&self) -> Value {

@@ -24,16 +24,16 @@ const MAX_INSPECT_RESPONSE_FIELDS: usize = 200;
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DiscoverRawDataInput {
-    /// Case-insensitive keyword search across operation_id, path, tag, and summary.
+    /// Keyword search across operation_id, path, tag, and summary.
     #[serde(default)]
     pub query: Option<String>,
-    /// Filter by OpenAPI tag (e.g., 'Activities', 'Wellness', 'Routes', 'Weather').
+    /// Filter by OpenAPI tag (e.g. 'Activities', 'Wellness', 'Routes', 'Weather').
     #[serde(default)]
     pub tag: Option<String>,
-    /// Inspect one exact operation_id to retrieve its parameter schema and response fields.
+    /// Inspect one exact operation_id for its parameter schema and response fields.
     #[serde(default)]
     pub operation_id: Option<String>,
-    /// Maximum operations returned in search mode (1..=100, default 20).
+    /// Max operations returned in search mode (1..=100, default 20).
     #[schemars(range(min = 1, max = 100))]
     #[serde(default)]
     pub limit: Option<usize>,
@@ -93,10 +93,9 @@ pub struct DiscoverRawDataOutput {
 pub fn discover_raw_data_tool() -> Tool {
     Tool::new(
         "discover_raw_data",
-        "Discover read-only (GET) Intervals.icu upstream operations and inspect their parameter and response field schemas.\n\n\
-         Use this tool ONLY when the nine curated coaching intents (analyze_training, assess_recovery, compare_periods, track_progress, analyze_race, plan_training, modify_training, manage_profile, manage_gear) do not provide the needed read data, such as power/pace/HR curves, activity weather summaries or forecasts, routes, workout library folders/workouts, custom items/fields, cross-history activity or interval search, tags, chats, or specific unrendered Activity/Wellness fields.\n\n\
-         Do NOT use for writes (all mutations must use curated intents) or standard coaching analytics (prefer the curated intents for deterministic metrics).\n\n\
-         Modes: pass `query` and/or `tag` to search operations, or pass `operation_id` to inspect one operation's full parameter schema and available response fields before calling `query_raw_data`.",
+        "Search read-only (GET) Intervals.icu operations or inspect one operation's parameters and response fields.\n\n\
+         Use ONLY when the curated coaching tools lack the needed read data (e.g. power/pace/HR curves, weather, routes, library, custom items, raw activity/interval search, chats, or unrendered fields). Never use for writes or standard coaching analytics.\n\n\
+         Modes: pass `query` and/or `tag` to search; pass `operation_id` to inspect before calling `query_raw_data`.",
         std::sync::Arc::new(serde_json::Map::new()),
     )
     .with_title("Discover Raw Intervals.icu Data")

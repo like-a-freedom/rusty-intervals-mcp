@@ -89,9 +89,8 @@ impl IntentHandler for ManageProfileHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Manages athlete profile, zones, and thresholds. \
-         Use for viewing profile, updating thresholds from test results, \
-         and synchronizing zones with lab data."
+        "Manages athlete profile, zones, thresholds, and fitness metrics (view or update AeT/LT thresholds). \
+         Requires `idempotency_token` for `update_thresholds`."
     }
 
     fn input_schema(&self) -> Value {

@@ -83,17 +83,12 @@ impl IntentHandler for AssessRecoveryHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Assesses recovery status, readiness to train, and detects red flags. \
-         Returns multi-domain HRV analysis (ratio, trend slope, recovery quality \
-         index), wellness metrics (sleep, RHR, HRV, recovery index, readiness), \
-         fitness metrics (TSB, CTL, ATL), and ADE system state assessment \
-         (LoadAccepting/RecoveryPriority with risk level and active flags). \
-         Activity-specific readiness verdict for easy/intensity/long/race sessions.
-
-         Use this tool when: you need to check if today is safe for a key workout, \
-         evaluate post-race recovery status, or detect overtraining signs. \
-         Do NOT use when: you need to analyze a specific workout (use analyze_training) \
-         or perform post-race debrief (use analyze_race)."
+        "Assesses recovery status, readiness to train, and red flags. Returns HRV ratio/trend/recovery index, \
+         7-day daily wellness table (sleep, RHR, HRV, soreness, fatigue, mood, readiness, injury, \
+         motivation, weight, sleep score, comments), fitness load (CTL/ATL/TSB), ADE state, and \
+         session-type verdict (easy/intensity/long/race).\n\n\
+         Use to check training readiness or overtraining signs. Do NOT use for workout analysis \
+         (`analyze_training`) or post-race debrief (`analyze_race`)."
     }
 
     fn input_schema(&self) -> Value {

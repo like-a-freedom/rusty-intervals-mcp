@@ -58,18 +58,12 @@ impl IntentHandler for AnalyzeRaceHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Post-race analysis: results, execution pattern, comparison to plan, \
-         and race readiness scoring. Returns race metrics (distance, time, avg HR), \
-         efficiency factor, aerobic decoupling, interval/segment detection, \
-         post-race load context, and a 5-factor Race Readiness score (score/100 \
-         with tier: ready/monitor/caution/not_ready). Three modes: performance \
-         (race execution), strategy (pacing, fueling, terrain), recovery (post-race \
-         recovery outlook).
-
-         Use this tool when: you need a post-race debrief, evaluate race execution \
-         vs plan, check recovery needs, or assess readiness for a next race. \
-         Do NOT use when: you need ongoing training analysis (use analyze_training) \
-         or general recovery assessment (use assess_recovery)."
+        "Post-race analysis: results, execution, plan comparison, efficiency factor, aerobic decoupling, \
+         segment detection, post-race load, and 5-factor Race Readiness score (0-100). \
+         Modes: `performance`, `strategy` (pacing/fueling/terrain), `recovery`. \
+         Searches explicit dates at full lookback and `last_race` up to 365 days.\n\n\
+         Use for post-race debrief or next-race readiness. Do NOT use for general workouts \
+         (`analyze_training`) or daily recovery (`assess_recovery`)."
     }
 
     fn input_schema(&self) -> Value {

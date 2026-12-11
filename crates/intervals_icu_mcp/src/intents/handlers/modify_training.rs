@@ -210,13 +210,10 @@ impl IntentHandler for ModifyTrainingHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Modifies or creates calendar training events (modify, create, delete). \
-            Use this tool to reschedule workouts, change their details, create a new workout or calendar event \
-            on a specific date, or delete planned sessions and other calendar events such as races, sick days, \
-            injuries, notes, and plan markers. For create operations, use `new_category` for the calendar category \
-            (usually `Workout`) and `new_type` for the workout or sport type (for example `Run` or `WeightTraining`). \
-            `target_date` is accepted as an alias for `new_date` when creating. Prefer `dry_run: true` before applying. \
-            Requires idempotency token for all operations."
+        "Modifies or creates calendar training events (modify, create, delete workouts, races, sick days, \
+         injuries, notes, plan markers). For creates, set `new_category` (usually `Workout`) and `new_type` \
+         (e.g. `Run`, `WeightTraining`); `target_date` works as an alias for `new_date`.\n\n\
+         Prefer `dry_run: true` before applying. Requires `idempotency_token` for all actions."
     }
 
     fn input_schema(&self) -> Value {

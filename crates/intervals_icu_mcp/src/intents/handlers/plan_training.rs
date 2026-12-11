@@ -145,19 +145,11 @@ impl IntentHandler for PlanTrainingHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Plans training across various horizons (week to annual plan). Returns \
-         periodized phases with volume/focus, sample week with HR zones, race \
-         anchors from calendar, conflict detection against existing events, and \
-         Banister TSB forecast (CTL/ATL/TSB projection with fatigue class per \
-         milestone). Adaptive mode uses current fitness (TSB, CTL, ATL) and \
-         wellness (readiness, HRV, sleep) to calibrate volume and detect overshoot.
-
-         Use this tool when: you need to create a race preparation plan, periodize \
-         training for a target event, or generate structured weekly workouts. \
-         Implements +7-10% weekly progression, recovery weeks every 3-4 weeks. \
-         Do NOT use when: you need to analyze existing training (use analyze_training) \
-         or assess recovery (use assess_recovery). To read the assignment without \
-         creating workouts, use analyze_training with include_plan_context. Requires idempotency_token."
+        "Plans training across a date range with periodized phases, +7-10% progression, recovery weeks, \
+         calendar conflict checks, Banister TSB forecast, and adaptive fitness/wellness calibration.\n\n\
+         Use to generate and schedule a training plan. Do NOT use to analyze past training (`analyze_training`), \
+         assess recovery (`assess_recovery`), or read the current assignment (`analyze_training` with `include_plan_context`). \
+         Requires `idempotency_token`."
     }
 
     fn input_schema(&self) -> Value {
