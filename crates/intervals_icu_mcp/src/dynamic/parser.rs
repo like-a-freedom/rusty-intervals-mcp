@@ -410,15 +410,27 @@ fn preferred_success_response(responses: &Map<String, Value>) -> Option<&Value> 
                 .find(|(k, _)| k.starts_with('2'))
                 .map(|(_, v)| v)
         })
+        .or_else(|| responses.get("default"))
 }
 
 fn preferred_json_media_type(content: &Map<String, Value>) -> Option<&Value> {
-    content.get("application/json").or_else(|| {
-        content
-            .iter()
-            .find(|(k, _)| k.contains("json"))
-            .map(|(_, v)| v)
-    })
+    content
+        .get("application/json")
+        .or_else(|| {
+            content
+                .iter()
+                .find(|(k, _)| k.contains("json"))
+                .map(|(_, v)| v)
+        })
+        .or_else(|| {
+            content.get("*/*").filter(|media| {
+                let schema = &media["schema"];
+                matches!(schema["type"].as_str(), Some("object" | "array"))
+                    || ["$ref", "oneOf", "allOf", "anyOf"]
+                        .iter()
+                        .any(|key| schema.get(key).is_some())
+            })
+        })
 }
 
 fn preferred_response_media_type(content: &Map<String, Value>) -> Option<&Value> {
@@ -572,7 +584,8 @@ fn normalize_output_schema(schema: &Map<String, Value>) -> Map<String, Value> {
 }
 
 /// Build output schema from OpenAPI operation responses.
-/// Extracts schema from responses.200.content.application/json.schema
+/// Prefers a success response and JSON metadata, with fallbacks for
+/// documented default responses and wildcard object/array schemas.
 fn build_output_schema(op: &Map<String, Value>) -> Option<Map<String, Value>> {
     op.get("responses")
         .and_then(Value::as_object)

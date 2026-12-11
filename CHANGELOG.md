@@ -2,6 +2,35 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+## [3.2.0] - 2026-12-11
+
+### Added
+- Select a single workout or stream window by activity ID. Opt in to calendar comparison for a completed workout, with an explicit event choice when a local date has several candidates.
+- Read the current plan assignment and a scoped workout-folder preview through period analysis. Planning reports show the assignment separately from dated workouts.
+- Show recorded strength sets and Intervals.icu submaximal-test evidence in detailed single-workout analysis when present.
+
+### Fixed
+- Read race plans from the linked historical event or the race's local day.
+- Use the documented channel selector for selected activity streams.
+- Journal threshold updates and check support before applying to past activities. Send positive integer BPM values and a nonblank token. Check `metadata.threshold_update.thresholds_updated` for no-op results and set `apply_to_activities: false` for a threshold-only update.
+- Scope workout-library reads to the requested numeric folder, with a filtered legacy fallback.
+- Recognize the upstream default activity response and wildcard JSON response metadata in the internal OpenAPI registry.
+
+## [3.1.0] - 2026-12-10
+
+### Added
+- Single-workout `analyze_training` calls in `streams` mode can pass `stream_start_s` and `stream_end_s` together for up to 200 time-aligned observations. Omitting both bounds keeps the compact stream summary.
+
+### Changed
+- Discover activity stream URI templates through `resources/templates/list`. Legacy clients can still discover them through `resources/list` and use the same concrete URIs with `resources/read`.
+
+### Fixed
+- Isolated missing measurements no longer erase otherwise detectable workout intervals. Sparse speed can fall back to usable recorded power, and recording gaps are excluded from recovery metrics.
+- The interval report identifies the source of the boundaries and the workout grade states what evidence it used.
+- Activity stream resources accept both supported upstream stream formats and return the JSON payload in the resource's `text` field.
+
 ## [3.0.1] - 2026-12-05
 
 ### Added

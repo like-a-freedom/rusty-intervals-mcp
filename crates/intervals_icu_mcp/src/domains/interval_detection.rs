@@ -1,14 +1,12 @@
 //! Local, stream-driven interval detection.
 //!
-//! This is the *future detector* referenced by the design spec. Unlike the
-//! legacy `count_work_intervals` heuristic (which re-labels upstream interval
-//! objects by median speed/HR), this module consumes **normalized stream
-//! samples** and finds work/recovery boundaries itself.
+//! Finds effort and recovery boundaries from recorded streams independently
+//! of the interval objects supplied by Intervals.icu.
 //!
 //! Design invariants (from the spec):
 //! - Recording gaps are *exclusions*, never recovery segments.
-//! - Fartlek (irregular surges) is reported as `Fartlek` and emits **no**
-//!   structured work-set result.
+//! - Irregular and interrupted efforts stay observable without claiming a
+//!   structured work set.
 //! - Heart rate is a lagging corroborating signal; velocity/power are the
 //!   primary change signals. No hardcoded universal pace/HR threshold defines
 //!   an interval.
@@ -48,7 +46,8 @@ pub struct IntervalDetectionResult {
 }
 
 /// Raw, aligned stream arrays as supplied by a source (Intervals.icu or a
-/// derived fixture). Speed and heart rate are required; power is optional.
+/// derived fixture). Missing channels may be empty. Detection needs a valid
+/// time axis and usable speed or power. Heart rate is not a boundary signal.
 #[derive(Debug, Clone)]
 pub struct RawStream {
     pub time_s: Vec<f64>,
@@ -57,7 +56,7 @@ pub struct RawStream {
     pub power: Option<Vec<f64>>,
 }
 
-/// A single resampled, validated sample used for detection.
+/// A sample on the recorded elapsed-time axis. Missing speed remains NaN.
 #[derive(Debug, Clone, Copy)]
 pub struct NormalizedSample {
     pub t: f64,
@@ -141,40 +140,27 @@ fn coeff_of_variation(values: &[f64]) -> f64 {
 
 /// Normalize and validate a raw stream.
 ///
-/// Returns an error when required aligned signals are missing, malformed, or
-/// have non-monotonic timestamps. The detector preserves recording gaps as
-/// discontinuities rather than interpolating them into recovery.
+/// Returns an error for unusable elapsed timestamps. Missing or misaligned
+/// speed is represented by NaN without shifting the elapsed-time axis.
 pub fn normalize_streams(raw: &RawStream) -> Result<NormalizedStream, String> {
     if raw.time_s.is_empty() {
-        return Err("empty stream".to_string());
+        return Err("elapsed timestamps are missing".into());
     }
-    if raw.time_s.len() != raw.speed.len() || raw.time_s.len() != raw.heartrate.len() {
-        return Err("misaligned stream arrays".to_string());
-    }
-    if let Some(power) = &raw.power
-        && power.len() != raw.time_s.len()
-    {
-        return Err("misaligned power array".to_string());
-    }
-
     let mut samples = Vec::with_capacity(raw.time_s.len());
-    for i in 0..raw.time_s.len() {
-        if !raw.time_s[i].is_finite()
-            || !raw.speed[i].is_finite()
-            || !raw.heartrate[i].is_finite()
-            || raw
-                .power
-                .as_ref()
-                .is_some_and(|power| !power[i].is_finite())
-        {
-            return Err("stream contains non-finite samples".to_string());
+    for (i, &t) in raw.time_s.iter().enumerate() {
+        if !t.is_finite() || t < 0.0 {
+            return Err("elapsed timestamps contain missing or invalid values".into());
         }
-        if i > 0 && raw.time_s[i] <= raw.time_s[i - 1] {
-            return Err("stream timestamps must be strictly increasing".to_string());
+        if i > 0 && t <= raw.time_s[i - 1] {
+            return Err("elapsed timestamps must be strictly increasing".into());
         }
         samples.push(NormalizedSample {
             t: raw.time_s[i],
-            speed: raw.speed[i],
+            speed: if raw.speed.len() == raw.time_s.len() {
+                raw.speed[i]
+            } else {
+                f64::NAN
+            },
         });
     }
 
@@ -182,8 +168,12 @@ pub fn normalize_streams(raw: &RawStream) -> Result<NormalizedStream, String> {
 }
 
 fn signal_spread(values: &[f64]) -> f64 {
-    let min = values.iter().copied().fold(f64::INFINITY, f64::min);
-    let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let valid = values
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite() && *v >= 0.0);
+    let min = valid.clone().fold(f64::INFINITY, f64::min);
+    let max = valid.fold(f64::NEG_INFINITY, f64::max);
     (max - min).max(0.0)
 }
 
@@ -203,8 +193,8 @@ fn nominal_sample_interval(samples: &[NormalizedSample], gap_tolerance_s: f64) -
 /// Detect the session type and work/recovery structure from a raw stream.
 ///
 /// Internally normalizes, selects a primary change signal (velocity, falling
-/// back to power), threshold splits work vs recovery, merges sub-threshold
-/// candidates, scores repetition regularity, and classifies.
+/// back to power), separates sustained efforts from contiguous inter-effort
+/// recovery, and scores repetition regularity.
 pub fn detect_intervals(raw: &RawStream) -> IntervalDetectionResult {
     let config = NormalizationConfig::default();
     let normalized = match normalize_streams(raw) {
@@ -239,72 +229,155 @@ pub fn detect_intervals(raw: &RawStream) -> IntervalDetectionResult {
         .iter()
         .map(|sample| sample.speed)
         .collect();
-    let primary = if signal_spread(&speed) > f64::EPSILON {
-        speed
-    } else if let Some(power) = raw
-        .power
-        .as_ref()
-        .filter(|power| signal_spread(power) > 0.0)
-    {
-        power.clone()
-    } else {
-        return IntervalDetectionResult {
-            session_kind: SessionKind::Other,
-            work_segments: Vec::new(),
-            recovery_segments: Vec::new(),
-            fartlek_series: None,
-            confidence: None,
-            reasons: vec!["no intensity variation to detect intervals".to_string()],
-        };
+    let available = |values: &[f64]| {
+        values.len() == raw.time_s.len()
+            && values
+                .iter()
+                .filter(|v| v.is_finite() && **v >= 0.0)
+                .count()
+                >= config.min_samples
     };
-
-    let max = primary.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let low = primary.iter().copied().fold(f64::INFINITY, f64::min);
-    // Baseline is the low/easy intensity (recovery). Using the minimum rather
-    // than the median avoids being skewed when work samples outnumber
-    // recovery samples. Threshold sits halfway between easy and peak effort.
-    let spread = (max - low).max(0.0);
-    if spread <= f64::EPSILON {
+    let power = raw.power.as_deref().filter(|values| available(values));
+    let speed_available = available(&speed);
+    if !speed_available && power.is_none() {
         return IntervalDetectionResult {
-            session_kind: SessionKind::Other,
+            session_kind: SessionKind::InsufficientData,
             work_segments: Vec::new(),
             recovery_segments: Vec::new(),
             fartlek_series: None,
             confidence: None,
-            reasons: vec!["no intensity variation to detect intervals".to_string()],
+            reasons: vec!["no usable speed or power aligned to elapsed timestamps".into()],
         };
     }
-    let threshold = low + 0.5 * spread;
+    if let Some(power) = power
+        && (!speed_available || signal_spread(&speed) <= f64::EPSILON)
+    {
+        return detect_from_signal(raw, &normalized, &config, "power", power);
+    }
 
-    // Label each sample and break runs at recording gaps.
+    let result = detect_from_signal(raw, &normalized, &config, "speed", &speed);
+    if result.work_segments.is_empty()
+        && result.fartlek_series.is_none()
+        && let Some(power) = power
+    {
+        let power_result = detect_from_signal(raw, &normalized, &config, "power", power);
+        if !power_result.work_segments.is_empty() || power_result.fartlek_series.is_some() {
+            return power_result;
+        }
+    }
+    result
+}
+
+fn detect_from_signal(
+    raw: &RawStream,
+    normalized: &NormalizedStream,
+    config: &NormalizationConfig,
+    signal: &str,
+    primary: &[f64],
+) -> IntervalDetectionResult {
+    let valid = |v: f64| v.is_finite() && v >= 0.0;
+    let max = primary
+        .iter()
+        .copied()
+        .filter(|v| valid(*v))
+        .fold(f64::NEG_INFINITY, f64::max);
+    let low = primary
+        .iter()
+        .copied()
+        .filter(|v| valid(*v))
+        .fold(f64::INFINITY, f64::min);
+    let spread = max - low;
+    let threshold = low + 0.5 * spread;
     let gap = config.gap_tolerance_s;
+    let has_gap =
+        |left: usize, right: usize| normalized.samples[right].t - normalized.samples[left].t > gap;
+    let observed_class = |i: usize| valid(primary[i]).then_some(primary[i] >= threshold);
+    let dropout_neighbors = |i: usize| {
+        if i == 0 || i + 1 == primary.len() || has_gap(i - 1, i + 1) {
+            return None;
+        }
+        Some((observed_class(i - 1)?, observed_class(i + 1)?))
+    };
+    let missing = primary.iter().filter(|v| !valid(**v)).count();
+    let uncertain_transition = missing > 0
+        && (1..primary.len() - 1).any(|i| {
+            !valid(primary[i])
+                && dropout_neighbors(i).is_some_and(|(before, after)| before != after)
+        });
+    let gaps = (1..primary.len()).filter(|&i| has_gap(i - 1, i)).count();
+    let evidence_notes = || {
+        let mut notes = Vec::new();
+        if signal == "power" {
+            notes.push("Boundaries use recorded power because speed did not provide a usable change signal.".into());
+        }
+        if missing > 0 {
+            notes.push(format!("{missing} missing or invalid {signal} samples."));
+        }
+        if uncertain_transition {
+            notes.push("Where a dropout separates different intensities, transition timing is uncertain. Rows only cover the observed sides of the change.".into());
+        }
+        if raw.heartrate.len() != raw.time_s.len()
+            || !raw.heartrate.iter().any(|hr| hr.is_finite() && *hr > 0.0)
+        {
+            notes.push("No usable heart rate aligned to elapsed timestamps.".into());
+        }
+        if gaps > 0 {
+            notes.push(format!("{gaps} recording gaps excluded from recovery."));
+        }
+        notes
+    };
+    if spread <= f64::EPSILON {
+        let mut reasons = vec!["no intensity variation to detect intervals".into()];
+        reasons.extend(evidence_notes());
+        return IntervalDetectionResult {
+            session_kind: SessionKind::Other,
+            work_segments: Vec::new(),
+            recovery_segments: Vec::new(),
+            fartlek_series: None,
+            confidence: None,
+            reasons,
+        };
+    }
+
+    // Bridge only an isolated dropout bracketed by the same intensity class.
+    // If the class changed, leave the missing interval out of both runs.
+    let class = |i: usize| {
+        observed_class(i).or_else(|| {
+            let (before, after) = dropout_neighbors(i)?;
+            (before == after).then_some(before)
+        })
+    };
+    // Label each sample and break runs at recording gaps.
     let sample_interval = nominal_sample_interval(&normalized.samples, gap);
     let mut runs: Vec<(bool, f64, f64, f64)> = Vec::new(); // (is_work, start, end, mean_intensity)
     let mut i = 0;
     while i < normalized.samples.len() {
-        let is_work = primary[i] >= threshold;
+        let Some(is_work) = class(i) else {
+            i += 1;
+            continue;
+        };
         let start = normalized.samples[i].t;
         let mut j = i;
         let mut sum = 0.0;
         let mut count = 0usize;
         while j < normalized.samples.len() {
-            if j > i && normalized.samples[j].t - normalized.samples[j - 1].t > gap {
+            if j > i && has_gap(j - 1, j) {
                 break;
             }
-            let is_work_j = primary[j] >= threshold;
-            if is_work_j != is_work {
+            if class(j) != Some(is_work) {
                 break;
             }
-            sum += primary[j];
-            count += 1;
+            if valid(primary[j]) {
+                sum += primary[j];
+                count += 1;
+            }
             j += 1;
         }
-        let end = if j < normalized.samples.len()
-            && normalized.samples[j].t - normalized.samples[j - 1].t <= gap
-        {
-            normalized.samples[j].t
-        } else {
-            normalized.samples[j - 1].t + sample_interval
+        let last = normalized.samples[j - 1].t;
+        let end = match normalized.samples.get(j) {
+            Some(next) if next.t - last <= gap && observed_class(j).is_some() => next.t,
+            Some(next) => next.t.min(last + sample_interval),
+            None => last + sample_interval,
         };
         runs.push((
             is_work,
@@ -328,6 +401,19 @@ pub fn detect_intervals(raw: &RawStream) -> IntervalDetectionResult {
         }
     }
 
+    // A recovery must connect consecutive observed efforts without crossing
+    // missing evidence, a recording gap, or an intervening shorter surge.
+    let mut candidates = recovery_blocks.into_iter().peekable();
+    let recovery_blocks: Vec<_> = work_blocks
+        .array_windows::<2>()
+        .filter_map(|pair| {
+            while candidates.peek().is_some_and(|block| block.0 < pair[0].1) {
+                candidates.next();
+            }
+            candidates.next_if(|block| block.0 == pair[0].1 && block.1 == pair[1].0)
+        })
+        .collect();
+
     if work_blocks.is_empty() {
         return IntervalDetectionResult {
             session_kind: SessionKind::Other,
@@ -335,14 +421,22 @@ pub fn detect_intervals(raw: &RawStream) -> IntervalDetectionResult {
             recovery_segments: Vec::new(),
             fartlek_series: None,
             confidence: None,
-            reasons: vec!["no sustained work segments found".to_string()],
+            reasons: [
+                vec!["no sustained work segments found".into()],
+                evidence_notes(),
+            ]
+            .concat(),
         };
     }
 
     let work_durations: Vec<f64> = work_blocks.iter().map(|b| b.1 - b.0).collect();
     let recovery_durations: Vec<f64> = recovery_blocks.iter().map(|b| b.1 - b.0).collect();
     let work_cv = coeff_of_variation(&work_durations);
-    let recovery_cv = coeff_of_variation(&recovery_durations);
+    let recovery_cv = if recovery_durations.len() == 1 {
+        0.0
+    } else {
+        coeff_of_variation(&recovery_durations)
+    };
 
     let work_mean = mean(&work_blocks.iter().map(|b| b.2).collect::<Vec<_>>());
     let recovery_mean = mean(&recovery_blocks.iter().map(|b| b.2).collect::<Vec<_>>());
@@ -375,23 +469,36 @@ pub fn detect_intervals(raw: &RawStream) -> IntervalDetectionResult {
                     work_blocks.len()
                 ),
                 format!("work-duration CV={work_cv:.2}, recovery-duration CV={recovery_cv:.2}"),
-            ],
+            ]
+            .into_iter()
+            .chain(evidence_notes())
+            .collect(),
         }
     } else {
         // Irregular surges, ambiguous, or weak separation -> reported as
         // Fartlek/Other, never as a structured work-set result.
-        let kind =
-            if work_cv > config.work_cv_threshold || recovery_cv > config.recovery_cv_threshold {
-                SessionKind::Fartlek
-            } else {
-                SessionKind::Other
-            };
+        let interrupted = work_blocks.len() > 1 && recovery_blocks.len() < work_blocks.len() - 1;
+        let weak_separation =
+            !recovery_blocks.is_empty() && separation < config.intensity_separation;
+        let kind = if !interrupted
+            && !weak_separation
+            && work_blocks.len() > 1
+            && (work_cv > config.work_cv_threshold || recovery_cv > config.recovery_cv_threshold)
+        {
+            SessionKind::Fartlek
+        } else {
+            SessionKind::Other
+        };
         let reason = if kind == SessionKind::Fartlek {
             "irregular surges detected; not a structured interval set"
+        } else if interrupted {
+            "recovery could not be verified between all observed efforts"
+        } else if weak_separation {
+            "insufficient intensity separation between observed efforts and recoveries"
         } else {
-            "work present but regularity too low for structured intervals"
+            "only one sustained effort was observed"
         };
-        let fartlek_series = (kind == SessionKind::Fartlek).then(|| DetectedSegmentSeries {
+        let fartlek_series = Some(DetectedSegmentSeries {
             effort_segments: detected_segments(&work_blocks),
             recovery_segments: detected_segments(&recovery_blocks),
         });
@@ -401,7 +508,7 @@ pub fn detect_intervals(raw: &RawStream) -> IntervalDetectionResult {
             recovery_segments: Vec::new(),
             fartlek_series,
             confidence: Some(0.4),
-            reasons: vec![reason.to_string()],
+            reasons: [vec![reason.into()], evidence_notes()].concat(),
         }
     }
 }
@@ -504,6 +611,55 @@ mod tests {
         );
     }
 
+    #[test]
+    fn four_efforts_survive_missing_samples_without_guessing_first_start() {
+        let starts = [600, 840, 1080, 1320];
+        let time: Vec<_> = (0..2399).map(f64::from).collect();
+        let mut speed: Vec<_> = (0..2399)
+            .map(|t| {
+                if starts
+                    .iter()
+                    .any(|&start| (start..start + 120).contains(&t))
+                {
+                    4.0
+                } else {
+                    2.4
+                }
+            })
+            .collect();
+        for t in (100..1000).step_by(100) {
+            speed[t] = f64::NAN;
+        }
+        let raw = RawStream {
+            time_s: time,
+            speed,
+            heartrate: vec![],
+            power: None,
+        };
+
+        let result = detect_intervals(&raw);
+
+        assert_eq!(result.session_kind, SessionKind::StructuredIntervals);
+        assert_eq!(
+            result
+                .work_segments
+                .iter()
+                .map(|seg| seg.range)
+                .collect::<Vec<_>>(),
+            starts.map(|start| TimeRange {
+                start: f64::from(if start == 600 { 601 } else { start }),
+                end: f64::from(start + 120)
+            })
+        );
+        assert_eq!(result.recovery_segments.len(), 3);
+        assert!(
+            result
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("transition timing is uncertain"))
+        );
+    }
+
     fn build_irregular_fartlek_raw() -> RawStream {
         let blocks: Vec<(f64, f64, f64, f64)> = vec![
             (20.0, 6.0, 178.0, 320.0),
@@ -581,6 +737,42 @@ mod tests {
         let result = detect_intervals(&raw);
         assert_eq!(result.session_kind, SessionKind::Other);
         assert!(result.work_segments.is_empty());
+    }
+
+    #[test]
+    fn recording_gap_cannot_substitute_for_between_effort_recovery() {
+        let time_s: Vec<_> = (0..400)
+            .filter(|t| !(170..230).contains(t))
+            .map(f64::from)
+            .collect();
+        let speed = time_s
+            .iter()
+            .map(|&t| {
+                if (60.0..140.0).contains(&t) || (260.0..340.0).contains(&t) {
+                    4.0
+                } else {
+                    2.4
+                }
+            })
+            .collect();
+        let result = detect_intervals(&RawStream {
+            time_s,
+            speed,
+            heartrate: vec![],
+            power: None,
+        });
+        assert_eq!(result.session_kind, SessionKind::Other);
+        let observations = result
+            .fartlek_series
+            .expect("both efforts remain observable");
+        assert_eq!(observations.effort_segments.len(), 2);
+        assert!(observations.recovery_segments.is_empty());
+        assert!(
+            result
+                .reasons
+                .iter()
+                .any(|note| note.contains("recording gaps excluded"))
+        );
     }
 
     #[test]

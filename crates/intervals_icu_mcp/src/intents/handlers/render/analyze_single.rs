@@ -2,12 +2,12 @@ use serde_json::Value;
 
 use super::presentation::*;
 use crate::content::date::data_availability_block;
-use crate::engines::analysis::WorkoutInsights;
 use crate::engines::analysis_fetch::ACTIVITY_MESSAGES_UNAVAILABLE_WARNING;
 use crate::engines::analyze_training::shared::*;
 
 mod interval;
 mod sections;
+mod workout_evidence;
 
 use interval::append_interval_section;
 use sections::{
@@ -28,6 +28,10 @@ pub(crate) fn render_single(report: SingleReport) -> crate::intents::IntentOutpu
         context: mut workout_context,
         metrics: analysis_metrics,
         grade: workout_grade,
+        grade_basis,
+        intervals,
+        plan_comparison,
+        workout_evidence,
     } = report;
     let date = date.as_str();
     let workout_detail = fetched.workout_detail.as_ref();
@@ -40,7 +44,31 @@ pub(crate) fn render_single(report: SingleReport) -> crate::intents::IntentOutpu
     ));
     content.push(workout_grade_block(&workout_grade));
 
-    let insights = WorkoutInsights::generate(&analysis_metrics, &workout_grade);
+    let grade_basis = match grade_basis {
+        GradeBasis::HeartRateDrift(drift) => {
+            format!("The grade uses the workout-level heart-rate drift estimate ({drift:.1}%).")
+        }
+        GradeBasis::AerobicDecoupling(proxy) => format!(
+            "The grade uses aerobic decoupling ({proxy:.1}%) as a proxy because recorded heart-rate drift was unavailable."
+        ),
+        GradeBasis::DefaultNoEvidence => {
+            "Heart-rate drift and aerobic decoupling were unavailable, so B is the default grade."
+                .into()
+        }
+    };
+    let plan_grade = if plan_comparison.is_some() {
+        "The grade is independent of the calendar comparison."
+    } else {
+        "No training plan was compared."
+    };
+    let mut insights = vec![format!(
+        "Grade basis: {grade_basis} {plan_grade} This grade does not verify repetition completion or target pace."
+    )];
+    if !analysis_mode.show_interval_section()
+        && let Some(variance) = analysis_metrics.pace_variance_percent
+    {
+        insights.push(format!("Workout-level pace variation: {variance:.1}%."));
+    }
     if let Some(block) = insights_block(&insights) {
         content.push(block);
     }
@@ -100,7 +128,11 @@ pub(crate) fn render_single(report: SingleReport) -> crate::intents::IntentOutpu
 
     append_derived_metric_sections(&mut content, &workout_context);
 
-    append_interval_section(&mut content, analysis_mode, &fetched);
+    if analysis_mode.show_interval_section()
+        && let Some(intervals) = intervals.as_ref()
+    {
+        append_interval_section(&mut content, &fetched, intervals);
+    }
 
     append_histogram_sections(&mut content, &fetched, include_hist);
 
@@ -139,7 +171,19 @@ pub(crate) fn render_single(report: SingleReport) -> crate::intents::IntentOutpu
         content.push(block);
     }
 
-    build_output_with_guidance(content, &workout_context.guidance)
+    let mut output = build_output_with_guidance(content, &workout_context.guidance);
+    if let Some(evidence) = &workout_evidence {
+        workout_evidence::append(&mut output, evidence);
+    }
+    if let Some(comparison) = plan_comparison.as_ref() {
+        super::plan_comparison::append(
+            &mut output,
+            &activity_id,
+            analysis_mode.as_str(),
+            comparison,
+        );
+    }
+    output
 }
 
 #[cfg(test)]
@@ -171,6 +215,9 @@ mod tests {
             mode: SingleAnalysisMode::Intervals,
             requested: Vec::new(),
             include_hist: false,
+            intervals: Some(SingleIntervalAnalysis::select(&fetched)),
+            plan_comparison: None,
+            workout_evidence: None,
             fetched,
             context: CoachContext::new(
                 AnalysisKind::TrainingSingle,
@@ -181,6 +228,7 @@ mod tests {
             ),
             metrics: WorkoutMetrics::default(),
             grade: WorkoutGrade::B,
+            grade_basis: GradeBasis::DefaultNoEvidence,
         }
     }
 
@@ -200,7 +248,10 @@ mod tests {
     #[test]
     fn interval_section_runs_local_detection_when_streams_available() {
         let fetched = FetchedAnalysisData {
-            streams: Some(canonical_streams()),
+            streams: Some(serde_json::json!({
+                "time": (0..60).collect::<Vec<_>>(),
+                "velocity_smooth": vec![3.0; 60],
+            })),
             streams_state: SourceFetchState::Available,
             ..Default::default()
         };

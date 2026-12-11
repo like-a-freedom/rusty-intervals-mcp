@@ -814,20 +814,23 @@ async fn test_execute_post_race_load_context_not_recovery() {
 }
 
 #[tokio::test]
-async fn test_execute_compare_true_with_matching_plan() {
+async fn test_execute_compare_true_with_same_day_race_candidate() {
     let detail = json!({"distance": 42195.0, "moving_time": 14400});
-    let plan_event = json!({
-        "name": "Marathon Race",
-        "start_date_local": "2026-05-24T08:00:00",
-        "category": "Workout"
-    });
+    let plan_event = intervals_icu_client::Event {
+        id: Some("12".into()),
+        name: "Marathon Race".into(),
+        start_date_local: "2026-05-24T08:00:00".into(),
+        category: intervals_icu_client::EventCategory::RaceA,
+        description: None,
+        r#type: Some("Run".into()),
+    };
     let client = Arc::new(
         MockIntervalsClient::builder()
             .with_activities(vec![make_activity("race-1", "2026-05-24", "Marathon Race")])
             .with_activity_detail("race-1", detail)
             .with_streams(json!({}))
             .with_intervals(json!({}))
-            .with_upcoming_workouts(json!([plan_event])),
+            .with_events(vec![plan_event]),
     );
     let handler = AnalyzeRaceHandler::new();
     let result = handler
@@ -837,16 +840,20 @@ async fn test_execute_compare_true_with_matching_plan() {
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
     assert!(content_str.contains("Comparison to Plan"));
-    assert!(content_str.contains("Planned event"));
+    assert!(content_str.contains("Confirm the pairing"));
+    assert_eq!(
+        output.metadata.extra["plan_comparison"]["matching"]["status"],
+        "inferred"
+    );
 }
 
 #[tokio::test]
-async fn test_execute_compare_true_no_matching_plan() {
+async fn test_execute_compare_does_not_match_an_upcoming_event_by_name() {
     let detail = json!({"distance": 42195.0, "moving_time": 14400});
     let plan_event = json!({
-        "name": "Easy Run",
-        "start_date_local": "2026-05-23T08:00:00",
-        "category": "Workout"
+        "name": "Marathon Race",
+        "start_date_local": "2026-12-24T08:00:00",
+        "category": "RACE_A"
     });
     let client = Arc::new(
         MockIntervalsClient::builder()
@@ -863,7 +870,11 @@ async fn test_execute_compare_true_no_matching_plan() {
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
-    assert!(content_str.contains("No matching planned event found"));
+    assert!(content_str.contains("No matching calendar event was found"));
+    assert_eq!(
+        output.metadata.extra["plan_comparison"]["matching"]["status"],
+        "missing"
+    );
 }
 
 #[tokio::test]
@@ -875,7 +886,7 @@ async fn test_execute_compare_true_plan_error() {
             .with_activity_detail("race-1", detail)
             .with_streams(json!({}))
             .with_intervals(json!({}))
-            .with_upcoming_workouts_error(IntervalsError::from_status(500, "server error")),
+            .with_events_on_error(IntervalsError::from_status(500, "server error")),
     );
     let handler = AnalyzeRaceHandler::new();
     let result = handler
@@ -884,7 +895,11 @@ async fn test_execute_compare_true_plan_error() {
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
-    assert!(content_str.contains("No matching planned event found"));
+    assert!(content_str.contains("Calendar evidence was unavailable"));
+    assert_eq!(
+        output.metadata.extra["plan_comparison"]["matching"]["status"],
+        "unavailable"
+    );
 }
 
 #[tokio::test]

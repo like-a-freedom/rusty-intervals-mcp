@@ -214,6 +214,8 @@ pub mod mock {
         pub bulk_create_extra_events: Vec<Event>,
         pub upcoming_workouts: Option<Value>,
         pub upcoming_workouts_error: Option<IntervalsError>,
+        /// Injectable error for historical calendar reads.
+        pub events_on_error: Option<IntervalsError>,
         pub upcoming_workouts_calls: Arc<AtomicUsize>,
         pub power_curves: Option<Value>,
         pub power_curves_error: Option<String>,
@@ -275,6 +277,12 @@ pub mod mock {
 
         pub fn with_events(mut self, events: Vec<Event>) -> Self {
             self.events = events;
+            self
+        }
+
+        /// Make historical calendar reads fail with the given error.
+        pub fn with_events_on_error(mut self, error: IntervalsError) -> Self {
+            self.events_on_error = Some(error);
             self
         }
 
@@ -1742,6 +1750,22 @@ pub mod mock {
             Ok(self.events.clone())
         }
 
+        async fn get_events_on(
+            &self,
+            date: chrono::NaiveDate,
+        ) -> Result<Vec<Event>, IntervalsError> {
+            if let Some(error) = &self.events_on_error {
+                return Err(super::clone_intervals_error(error));
+            }
+            let date = date.to_string();
+            Ok(self
+                .events
+                .iter()
+                .filter(|event| event.start_date_local.starts_with(&date))
+                .cloned()
+                .collect())
+        }
+
         async fn get_wellness_for_date(&self, _date: &str) -> Result<Value, IntervalsError> {
             if let Some(data) = &self.wellness_for_date_data {
                 return Ok(data.clone());
@@ -2095,6 +2119,10 @@ pub mod mock {
 
         async fn apply_sport_settings(&self, _sport_type: &str) -> Result<Value, IntervalsError> {
             Ok(json!({"applied": true}))
+        }
+
+        async fn supports_sport_settings_apply(&self) -> Result<bool, IntervalsError> {
+            Ok(true)
         }
 
         async fn create_sport_settings(&self, _settings: &Value) -> Result<Value, IntervalsError> {

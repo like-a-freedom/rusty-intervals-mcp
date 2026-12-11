@@ -185,6 +185,23 @@ async fn verify_ten_representative_agent_workflows_and_token_budgets() {
         .await;
 
     Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/ath1/activities/act-hist-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "id": "act-hist-1",
+                "name": "Mountain Trail Race",
+                "type": "TrailRun",
+                "start_date_local": format!("{old_date}T08:00:00"),
+                "moving_time": 14400,
+                "distance": 42200.0,
+                "icu_training_load": 265,
+                "average_heartrate": 154.0
+            }
+        ])))
+        .mount(&upstream)
+        .await;
+
+    Mock::given(method("GET"))
         .and(path("/api/v1/activity/act-hist-1/intervals"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
         .mount(&upstream)

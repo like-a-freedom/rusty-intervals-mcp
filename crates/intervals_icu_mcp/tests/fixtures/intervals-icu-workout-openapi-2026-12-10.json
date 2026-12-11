@@ -1,0 +1,855 @@
+{
+  "openapi": "3.0.1",
+  "info": {
+    "title": "Intervals.icu workout contract fixture",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/api/v1/athlete/{id}/events/{eventId}": {
+      "get": {
+        "operationId": "showEvent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/athlete/{id}/activities": {
+      "get": {
+        "operationId": "listActivities",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "oldest",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "newest",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fields",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "uniqueItems": true,
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/athlete/{athleteId}/activities/{ids}": {
+      "get": {
+        "operationId": "getActivities",
+        "parameters": [
+          {
+            "name": "athleteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ids",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/activity/{id}/streams{ext}": {
+      "get": {
+        "operationId": "getActivityStreams",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ext",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "types",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "includeDefaults",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/athlete/{id}/events{format}": {
+      "get": {
+        "operationId": "listEvents",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "oldest",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "newest",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ext",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/athlete/{id}/training-plan": {
+      "get": {
+        "operationId": "getAthleteTrainingPlan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/AthleteTrainingPlan"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/athlete/{id}/folders/{folderId}/workouts": {
+      "get": {
+        "operationId": "listFolderWorkouts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "folderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Workout"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/athlete/{id}/totals": {
+      "get": {
+        "operationId": "getAthleteTotals",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "oldest",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "newest",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "activityFields",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "wellnessFields",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "groupBy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "week",
+              "enum": [
+                "day",
+                "week",
+                "month",
+                "year",
+                "all"
+              ]
+            }
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Totals"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/activity/{id}/sft-analysis": {
+      "get": {
+        "operationId": "getSFTAnalysis",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/SFTAnalysis"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/activity/{id}": {
+      "get": {
+        "operationId": "getActivity",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "intervals",
+            "in": "query",
+            "description": "Include interval data",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "default response",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Activity"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ActivityWithIntervals"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Hidden"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/activity/{id}/intervals": {
+      "get": {
+        "operationId": "getIntervals",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fields",
+            "in": "query",
+            "description": "Comma separated list of field names to include in the returned object (default is all), also excludes null values. Use dot separated names to select fields from the objects in the arrays e.g. icu_intervals.average_watts",
+            "required": false,
+            "schema": {
+              "uniqueItems": true,
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntervalsDTO"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AthleteTrainingPlan": {
+        "type": "object",
+        "properties": {
+          "athlete_id": {
+            "type": "string"
+          },
+          "training_plan_id": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "training_plan_start_date": {
+            "type": "string"
+          },
+          "training_plan": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer",
+                "format": "int32"
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "Workout": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "folder_id": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "moving_time": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "distance": {
+            "type": "number",
+            "format": "float"
+          }
+        }
+      },
+      "Totals": {
+        "type": "object",
+        "properties": {
+          "unknownActivityFields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "unknownWellnessFields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "oldest": {
+            "type": "string"
+          },
+          "newest": {
+            "type": "string"
+          },
+          "groupBy": {
+            "type": "string",
+            "enum": [
+              "day",
+              "week",
+              "month",
+              "year",
+              "all"
+            ]
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Row"
+            }
+          },
+          "totals": {
+            "$ref": "#/components/schemas/Row"
+          }
+        }
+      },
+      "Row": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string"
+          },
+          "activities": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "activity": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Stats"
+            }
+          },
+          "wellness": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Stats"
+            }
+          }
+        }
+      },
+      "Stats": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "total": {
+            "type": "number",
+            "format": "double"
+          },
+          "avg": {
+            "type": "number",
+            "format": "double"
+          },
+          "stddev": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "SFTAnalysis": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "GREEN",
+              "WITHIN_NOISE",
+              "AMBER",
+              "RED",
+              "INSUFFICIENT_DATA"
+            ]
+          },
+          "baselineTests": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Reason"
+            }
+          }
+        }
+      },
+      "Reason": {
+        "type": "object",
+        "properties": {
+          "indicator": {
+            "type": "string",
+            "enum": [
+              "GOOD",
+              "NEUTRAL",
+              "BAD"
+            ]
+          },
+          "flag": {
+            "type": "string",
+            "enum": [
+              "RPE_UP",
+              "HR_RESPONSE_SLOW",
+              "HRR_CHANGED",
+              "WELLNESS_WORSE",
+              "RESTING_HR_UP",
+              "HRV_LOW"
+            ]
+          },
+          "flagged": {
+            "type": "boolean"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "Activity": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "moving_time": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "strength": {
+            "$ref": "#/components/schemas/Strength"
+          },
+          "submax_fatigue_test": {
+            "$ref": "#/components/schemas/SubmaxFatigueTest"
+          }
+        }
+      },
+      "ActivityWithIntervals": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "Hidden": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "_note": {
+            "type": "string"
+          },
+          "start_date_local": {
+            "type": "string"
+          }
+        }
+      },
+      "Strength": {
+        "type": "object",
+        "properties": {
+          "exercises": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Exercise"
+            }
+          }
+        }
+      },
+      "Exercise": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "measure": {
+            "type": "string",
+            "enum": [
+              "weight_reps",
+              "assisted_reps",
+              "weighted_reps",
+              "reps",
+              "time",
+              "weight_time",
+              "distance_time",
+              "weight_distance"
+            ]
+          },
+          "per_side": {
+            "type": "boolean"
+          },
+          "sets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Set"
+            }
+          }
+        }
+      },
+      "Set": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "warmup",
+              "drop",
+              "failure"
+            ]
+          },
+          "kg": {
+            "type": "number",
+            "format": "double"
+          },
+          "seconds": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "meters": {
+            "type": "number",
+            "format": "double"
+          },
+          "reps": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "reps_max": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "rpe": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "SubmaxFatigueTest": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "POWER",
+              "PACE",
+              "NONE"
+            ]
+          },
+          "ignore": {
+            "type": "boolean"
+          },
+          "duration": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "IntervalsDTO": {
+        "type": "object",
+        "properties": {
+          "icu_intervals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Interval"
+            }
+          }
+        }
+      },
+      "Interval": {
+        "type": "object",
+        "properties": {
+          "moving_time": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "start_index": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "end_index": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      }
+    }
+  }
+}

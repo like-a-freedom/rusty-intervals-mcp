@@ -38,10 +38,112 @@ pub struct WorkoutItem {
     pub sport_type: Option<String>,
     #[serde(default)]
     pub start_date_local: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "moving_time")]
     pub duration_seconds: Option<f64>,
-    #[serde(default)]
+    #[serde(default, alias = "distance")]
     pub distance_meters: Option<f64>,
+}
+
+/// Upstream source that verified membership in a workout folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderWorkoutSource {
+    ScopedFolder,
+    LegacyLibrary,
+}
+
+/// Folder contents verified against a scoped route or filtered legacy library.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FolderWorkoutListing {
+    pub source: FolderWorkoutSource,
+    pub workouts: Vec<WorkoutItem>,
+}
+
+impl FolderWorkoutListing {
+    /// Keep only workouts consistent with the server-scoped folder.
+    pub fn scoped(folder_id: i32, workouts: Vec<WorkoutItem>) -> crate::Result<Self> {
+        let empty = workouts.is_empty();
+        let mut ids = std::collections::HashSet::new();
+        let workouts: Vec<_> = workouts
+            .into_iter()
+            .filter(|w| {
+                w.id > 0
+                    && w.folder_id.is_none_or(|id| id == i64::from(folder_id))
+                    && ids.insert(w.id)
+            })
+            .collect();
+        if !empty && workouts.is_empty() {
+            return Err(crate::IntervalsError::Decode {
+                message: "no returned workout could be verified in the requested folder".into(),
+                snippet: String::new(),
+            });
+        }
+        Ok(Self {
+            source: FolderWorkoutSource::ScopedFolder,
+            workouts,
+        })
+    }
+
+    /// Only fall back when a scoped route or resource is missing, never on auth or transport errors.
+    pub(crate) fn can_try_legacy(error: &crate::IntervalsError) -> bool {
+        error.is_not_found()
+            || matches!(error, crate::IntervalsError::Api(error) if matches!(error.status, 405 | 501))
+    }
+
+    pub(crate) fn from_legacy(folder_id: i32, rows: Vec<serde_json::Value>) -> crate::Result<Self> {
+        fn id(value: &serde_json::Value) -> Option<i64> {
+            value.as_i64().or_else(|| value.as_str()?.parse().ok())
+        }
+        let folder_id = i64::from(folder_id);
+        let mut verified_empty = false;
+        let mut workouts = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut append = |row: &serde_json::Value| -> crate::Result<()> {
+            if let Some(workout_id) = id(&row["id"]).filter(|id| *id > 0)
+                && seen.insert(workout_id)
+            {
+                let mut row = row.clone();
+                row["id"] = serde_json::json!(workout_id);
+                workouts.push(serde_json::from_value(row)?);
+            }
+            Ok(())
+        };
+        for row in &rows {
+            if id(&row["id"]) == Some(folder_id) {
+                if let Some(children) = row["children"].as_array() {
+                    verified_empty |= children.is_empty()
+                        && (row["num_workouts"].is_null()
+                            || row["num_workouts"].as_u64() == Some(0));
+                    for child in children {
+                        if child["folder_id"].is_null()
+                            || id(&child["folder_id"]) == Some(folder_id)
+                        {
+                            append(child)?;
+                        }
+                    }
+                } else if row["num_workouts"].as_u64() == Some(0) {
+                    verified_empty = true;
+                }
+            }
+            if id(&row["folder_id"]) == Some(folder_id)
+                && row["children"].is_null()
+                && !row["type"].as_str().is_some_and(|kind| {
+                    kind.eq_ignore_ascii_case("folder") || kind.eq_ignore_ascii_case("plan")
+                })
+            {
+                append(row)?;
+            }
+        }
+        if !verified_empty && workouts.is_empty() {
+            return Err(crate::IntervalsError::NotFound(
+                "folder not verified in the legacy library".into(),
+            ));
+        }
+        Ok(Self {
+            source: FolderWorkoutSource::LegacyLibrary,
+            workouts,
+        })
+    }
 }
 
 /// A training plan or folder from the workout library.
@@ -167,6 +269,21 @@ pub struct SportSetting {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn legacy_folder_only_reports_empty_when_supported_by_its_listing() {
+        let incomplete =
+            serde_json::json!({"id":42,"name":"Folder","children":[],"num_workouts":3});
+        assert!(
+            FolderWorkoutListing::from_legacy(42, vec![incomplete])
+                .unwrap_err()
+                .is_not_found()
+        );
+        let empty = serde_json::json!({"id":42,"name":"Folder","children":[],"num_workouts":0});
+        let listing = FolderWorkoutListing::from_legacy(42, vec![empty]).unwrap();
+        assert_eq!(listing.source, FolderWorkoutSource::LegacyLibrary);
+        assert!(listing.workouts.is_empty());
+    }
 
     #[test]
     fn deserialize_workout_item_minimal() {

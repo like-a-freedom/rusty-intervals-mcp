@@ -31,7 +31,7 @@ Purpose: crate-level operating manual for coding agents working in `crates/inter
 - `src/lib.rs` — MCP handler, prompt/resource routing, dynamic dispatch entry.
 - `src/main.rs` — binary entry point; `run` in `src/lib.rs` selects STDIO or Streamable HTTP and wires transport-specific state.
 - `src/auth.rs`, `src/auth_ui.rs`, `src/token_registry.rs` — JWT exchange and verification, browser token administration, and registry persistence.
-- `src/state_store.rs`, `src/intents/journal.rs` — SQLite startup and durable replay for `plan_training` and `modify_training` writes using `idempotency_token`.
+- `src/state_store.rs`, `src/intents/journal.rs` — SQLite startup and durable replay for `plan_training`, `modify_training`, and `manage_profile` threshold writes using `idempotency_token`.
 - `src/metrics.rs`, `src/session.rs` — HTTP/Prometheus instrumentation and rmcp session lifecycle.
 - `src/dynamic/` — OpenAPI parsing, registry generation, dispatch runtime.
 - `src/compact.rs` — compact response shaping/token-efficiency behavior.

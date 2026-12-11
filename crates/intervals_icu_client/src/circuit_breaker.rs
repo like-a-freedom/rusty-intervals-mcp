@@ -222,7 +222,12 @@ impl Default for CircuitBreaker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::thread;
+
+    fn expire_reset_timeout(cb: &CircuitBreaker) {
+        let mut inner = cb.inner.lock().unwrap();
+        let last_failure = inner.last_failure_at.unwrap();
+        inner.last_failure_at = Some(last_failure - cb.reset_timeout);
+    }
 
     #[test]
     fn circuit_starts_closed() {
@@ -253,22 +258,22 @@ mod tests {
 
     #[test]
     fn circuit_half_open_after_timeout() {
-        let cb = CircuitBreaker::new(2, Duration::from_millis(1));
+        let cb = CircuitBreaker::new(2, Duration::from_mins(1));
         cb.record_failure();
         cb.record_failure();
         assert_eq!(cb.state(), CircuitState::Open);
 
-        thread::sleep(Duration::from_millis(10));
+        expire_reset_timeout(&cb);
         assert_eq!(cb.state(), CircuitState::HalfOpen);
         assert!(cb.allow_request());
     }
 
     #[test]
     fn circuit_reopens_on_failure_in_half_open() {
-        let cb = CircuitBreaker::new(2, Duration::from_millis(1));
+        let cb = CircuitBreaker::new(2, Duration::from_mins(1));
         cb.record_failure();
         cb.record_failure();
-        thread::sleep(Duration::from_millis(10));
+        expire_reset_timeout(&cb);
         assert_eq!(cb.state(), CircuitState::HalfOpen);
         cb.record_failure();
         assert_eq!(cb.state(), CircuitState::Open);
@@ -276,10 +281,10 @@ mod tests {
 
     #[test]
     fn circuit_closes_on_success_in_half_open() {
-        let cb = CircuitBreaker::new(2, Duration::from_millis(1));
+        let cb = CircuitBreaker::new(2, Duration::from_mins(1));
         cb.record_failure();
         cb.record_failure();
-        thread::sleep(Duration::from_millis(10));
+        expire_reset_timeout(&cb);
         // Probe state: one request allowed through.
         assert_eq!(cb.state(), CircuitState::HalfOpen);
         assert!(cb.allow_request());
@@ -310,9 +315,9 @@ mod tests {
         // While in HalfOpen, allow_request() must return true so the probe can
         // hit the upstream — but the next state change (success or failure)
         // is what determines whether we go Closed or back to Open.
-        let cb = CircuitBreaker::new(1, Duration::from_millis(1));
+        let cb = CircuitBreaker::new(1, Duration::from_mins(1));
         cb.record_failure();
-        thread::sleep(Duration::from_millis(10));
+        expire_reset_timeout(&cb);
         assert_eq!(cb.state(), CircuitState::HalfOpen);
         assert!(cb.allow_request());
         // Probe failure re-opens immediately, not after another threshold.

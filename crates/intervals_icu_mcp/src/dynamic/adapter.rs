@@ -23,8 +23,8 @@ use std::sync::Arc;
 
 use intervals_icu_client::domains;
 use intervals_icu_client::{
-    ActivitySummary, AthleteProfile, BestEffortsOptions, DownloadProgress, Event, IntervalsClient,
-    IntervalsError, Result,
+    ActivityCandidate, ActivitySummary, AthleteProfile, BestEffortsOptions, DownloadProgress,
+    Event, IntervalsClient, IntervalsError, Result,
 };
 use rmcp::ErrorData;
 use rmcp::model::JsonObject;
@@ -72,12 +72,9 @@ impl DynamicClientAdapter {
 
     /// Fetch the athlete's training plan via the dynamic OpenAPI runtime.
     ///
-    /// Maps to upstream operation `getAthletePlan`
-    /// (`GET /api/v1/athlete/{id}/training-plan`). This endpoint is not
-    /// part of the typed `IntervalsClient` trait; it is reachable only
-    /// through the dynamic adapter, demonstrating the adaptivity claim
-    /// from ADR-0001 Phase 2C: new upstream endpoints are usable without
-    /// modifying the typed trait.
+    /// Maps to upstream operation `getAthleteTrainingPlan`
+    /// (`GET /api/v1/athlete/{id}/training-plan`) without typed fallback.
+    /// Ordinary callers use `IntervalsClient::get_training_plan_assignment`.
     ///
     /// Returns `IntervalsError::NotFound` when the dynamic registry has
     /// not been loaded or the operation id is missing from the spec —
@@ -170,6 +167,11 @@ impl DynamicClientAdapter {
     }
 }
 
+fn day_arguments(date: chrono::NaiveDate) -> JsonObject {
+    let date = Value::from(date.to_string());
+    JsonObject::from_iter([("oldest".into(), date.clone()), ("newest".into(), date)])
+}
+
 /// Map an `ErrorData` returned by `dispatch_openapi` onto `IntervalsError`.
 ///
 /// `dispatch_openapi` only returns `Err(ErrorData)` for transport-level
@@ -244,6 +246,65 @@ impl IntervalsClient for DynamicClientAdapter {
 
     async fn create_event(&self, event: Event) -> Result<Event> {
         self.fallback.create_event(event).await
+    }
+
+    async fn get_athlete_activity(&self, activity_id: &str) -> Result<Option<ActivitySummary>> {
+        intervals_icu_client::utils::validate_single_activity_id(activity_id)?;
+        let args = JsonObject::from_iter([("ids".into(), Value::from(activity_id))]);
+        if let Some(activities) = self
+            .try_dispatch_dynamic::<Vec<ActivitySummary>>("getActivities", Some(&args))
+            .await?
+        {
+            return Ok(activities.into_iter().find(|row| row.id == activity_id));
+        }
+        self.fallback.get_athlete_activity(activity_id).await
+    }
+
+    async fn get_submax_test_analysis(&self, activity_id: &str) -> Result<Value> {
+        intervals_icu_client::utils::validate_single_activity_id(activity_id)?;
+        let args = JsonObject::from_iter([("id".into(), Value::from(activity_id))]);
+        match self
+            .try_dispatch_dynamic("getSFTAnalysis", Some(&args))
+            .await?
+        {
+            Some(value) => Ok(value),
+            None => self.fallback.get_submax_test_analysis(activity_id).await,
+        }
+    }
+
+    async fn get_activity_candidates(
+        &self,
+        date: chrono::NaiveDate,
+    ) -> Result<Vec<ActivityCandidate>> {
+        let args = JsonObject::from_iter(
+            intervals_icu_client::utils::activity_day_bounds(date)
+                .map(|(key, value)| (key.into(), Value::from(value))),
+        );
+        if let Some(activities) = self
+            .try_dispatch_dynamic("listActivities", Some(&args))
+            .await?
+        {
+            return Ok(activities);
+        }
+        self.fallback.get_activity_candidates(date).await
+    }
+
+    async fn get_event_details(&self, event_id: &str) -> Result<Value> {
+        let args = JsonObject::from_iter([("eventId".into(), Value::from(event_id))]);
+        if let Some(event) = self.try_dispatch_dynamic("showEvent", Some(&args)).await? {
+            return Ok(event);
+        }
+        self.fallback.get_event_details(event_id).await
+    }
+
+    async fn get_events_on(&self, date: chrono::NaiveDate) -> Result<Vec<Event>> {
+        if let Some(events) = self
+            .try_dispatch_dynamic("listEvents", Some(&day_arguments(date)))
+            .await?
+        {
+            return Ok(events);
+        }
+        self.fallback.get_events_on(date).await
     }
 
     async fn get_event(&self, event_id: &str) -> Result<Event> {
@@ -511,11 +572,47 @@ impl IntervalsClient for DynamicClientAdapter {
         self.fallback.get_workout_library().await
     }
 
+    async fn get_training_plan_assignment(&self) -> Result<Value> {
+        match self
+            .try_dispatch_dynamic("getAthleteTrainingPlan", None)
+            .await?
+        {
+            Some(value) => Ok(value),
+            None => self.fallback.get_training_plan_assignment().await,
+        }
+    }
+
     async fn get_workouts_in_folder(
         &self,
         folder_id: &str,
     ) -> Result<Vec<domains::workout::WorkoutItem>> {
-        self.fallback.get_workouts_in_folder(folder_id).await
+        match intervals_icu_client::utils::parse_workout_folder_id(folder_id) {
+            Ok(id) => Ok(self.get_folder_workout_listing(id).await?.workouts),
+            Err(_) => self.fallback.get_workouts_in_folder(folder_id).await,
+        }
+    }
+
+    async fn get_scoped_folder_workouts(
+        &self,
+        folder_id: i32,
+    ) -> Result<Vec<domains::workout::WorkoutItem>> {
+        let args = JsonObject::from_iter([("folderId".into(), Value::from(folder_id))]);
+        if let Some(workouts) = self
+            .try_dispatch_dynamic("listFolderWorkouts", Some(&args))
+            .await?
+        {
+            return Ok(workouts);
+        }
+        self.fallback.get_scoped_folder_workouts(folder_id).await
+    }
+
+    async fn get_legacy_folder_workout_listing(
+        &self,
+        folder_id: i32,
+    ) -> Result<domains::workout::FolderWorkoutListing> {
+        self.fallback
+            .get_legacy_folder_workout_listing(folder_id)
+            .await
     }
 
     async fn create_folder(&self, folder: &serde_json::Value) -> Result<domains::workout::Folder> {
@@ -584,6 +681,10 @@ impl IntervalsClient for DynamicClientAdapter {
 
     async fn apply_sport_settings(&self, sport_type: &str) -> Result<serde_json::Value> {
         self.fallback.apply_sport_settings(sport_type).await
+    }
+
+    async fn supports_sport_settings_apply(&self) -> Result<bool> {
+        self.fallback.supports_sport_settings_apply().await
     }
 
     async fn create_sport_settings(

@@ -11,8 +11,8 @@ use crate::domains::coach::{
 use crate::engines::analysis::{AnalysisEngine, WorkoutMetrics as AnalysisWorkoutMetrics};
 use crate::engines::analysis_audit::build_data_audit;
 use crate::engines::analysis_fetch::{
-    FetchedAnalysisData, SingleWorkoutFetchRequest, extract_activity_load,
-    fetch_single_workout_data_with_detail,
+    FetchedAnalysisData, SingleWorkoutFetchRequest, extract_activity_load, fetch_plan_match,
+    fetch_single_workout_data_with_detail, fetch_workout_evidence,
 };
 use crate::engines::coach_guidance::{build_alerts, build_guidance};
 use crate::engines::coach_metrics::{
@@ -20,64 +20,11 @@ use crate::engines::coach_metrics::{
     enrich_anchors_from_activity, extract_sportinfo_anchors,
 };
 use crate::engines::fitness_context::FitnessContext;
-use crate::engines::interval_analysis::count_work_intervals;
+use crate::engines::metric_streams::parse_metric_streams;
+use crate::engines::plan_comparison;
 use crate::engines::shared::parse_activity_date;
 
-const DEFAULT_SINGLE_RECENT_DAYS: i32 = 30;
-const DEFAULT_SINGLE_RECENT_LIMIT: u32 = 50;
-const SINGLE_LOOKBACK_BUFFER_DAYS: i64 = 7;
 const MAX_SINGLE_LOOKBACK_DAYS: i64 = 1825;
-
-#[derive(Debug, PartialEq, Eq)]
-enum SingleTarget {
-    ActivityId(String),
-    Date {
-        raw_date: String,
-        target_date: NaiveDate,
-        days_back: i32,
-        limit: Option<u32>,
-    },
-}
-
-fn resolve_single_target(input: &Value, today: NaiveDate) -> Result<SingleTarget, IntentError> {
-    if let Some(raw_id) = input.get("activity_id").and_then(Value::as_str) {
-        let trimmed = raw_id.trim();
-        if !trimmed.is_empty() {
-            return Ok(SingleTarget::ActivityId(trimmed.to_string()));
-        }
-        if input.get("date").is_none() {
-            return Err(IntentError::validation(
-                "Invalid field for single: activity_id must not be empty",
-            ));
-        }
-    }
-
-    let date = input.get("date").and_then(Value::as_str).ok_or_else(|| {
-        IntentError::validation("Missing required field for single: date or activity_id")
-    })?;
-    let target_date = parse_date(date, "date")?;
-    let age_days = (today - target_date).num_days();
-    if age_days > MAX_SINGLE_LOOKBACK_DAYS {
-        return Err(IntentError::validation(format!(
-            "Date '{}' is more than {} days old; pass `activity_id` directly to analyze older workouts",
-            date, MAX_SINGLE_LOOKBACK_DAYS
-        )));
-    }
-
-    let days_back = (age_days.max(0) + SINGLE_LOOKBACK_BUFFER_DAYS) as i32;
-    let limit = if days_back > DEFAULT_SINGLE_RECENT_DAYS {
-        None
-    } else {
-        Some(DEFAULT_SINGLE_RECENT_LIMIT)
-    };
-
-    Ok(SingleTarget::Date {
-        raw_date: date.to_owned(),
-        target_date,
-        days_back,
-        limit,
-    })
-}
 
 fn summary_from_activity_detail(
     activity_id: &str,
@@ -126,67 +73,15 @@ pub async fn analyze_single(
     input: &Value,
     client: &dyn IntervalsClient,
 ) -> Result<AnalyzeReport, IntentError> {
-    let today = Utc::now().date_naive();
-    let desc_filter = input.get("description_contains").and_then(Value::as_str);
-
-    let (display_date, target_date, activity, prefetched_detail) =
-        match resolve_single_target(input, today)? {
-            SingleTarget::ActivityId(activity_id) => {
-                let detail = client
-                    .get_activity_details(&activity_id)
-                    .await
-                    .map_err(|e| {
-                        IntentError::api(format!("Failed to fetch activity details: {}", e))
-                    })?;
-                let (summary, display_date, target_date) = summary_from_activity_detail(
-                    &activity_id,
-                    &detail,
-                    input.get("date").and_then(Value::as_str),
-                    today,
-                );
-                (display_date, target_date, summary, Some(detail))
-            }
-            SingleTarget::Date {
-                raw_date,
+    let (date, target_date, activity, prefetched_detail) =
+        match resolve_single_activity(input, client).await? {
+            SingleActivityResolution::Selected {
+                date,
                 target_date,
-                days_back,
-                limit,
-            } => {
-                let activities = client
-                    .get_recent_activities(limit, Some(days_back))
-                    .await
-                    .map_err(|e| IntentError::api(format!("Failed to fetch activities: {}", e)))?;
-
-                tracing::debug!("Fetched {} activities", activities.len());
-                for a in &activities {
-                    tracing::debug!(
-                        "Activity: id={}, name={}, date={}",
-                        a.id,
-                        a.name.as_deref().unwrap_or("N/A"),
-                        a.start_date_local
-                    );
-                }
-
-                let activity = match select_single_activity(&activities, &target_date, desc_filter)
-                {
-                    SingleSelection::Empty => {
-                        return Ok(AnalyzeReport::SingleEmpty {
-                            date: raw_date,
-                            filter: desc_filter.map(str::to_owned),
-                        });
-                    }
-                    SingleSelection::Multiple(found) => {
-                        return Ok(AnalyzeReport::SingleMultiple {
-                            date: raw_date,
-                            filter: desc_filter.map(str::to_owned),
-                            activities: found,
-                        });
-                    }
-                    SingleSelection::Single(activity) => activity,
-                };
-
-                (raw_date, target_date, activity, None)
-            }
+                activity,
+                prefetched_detail,
+            } => (date, target_date, activity, prefetched_detail),
+            SingleActivityResolution::Unresolved(report) => return Ok(*report),
         };
 
     let analysis_mode =
@@ -218,9 +113,9 @@ pub async fn analyze_single(
     .map_err(|e| IntentError::api(e.to_string()))?;
     let fitness_context = FitnessContext::load(client).await;
 
-    Ok(AnalyzeReport::Single(build_single_analysis(
+    let mut report = build_single_analysis(
         SingleAnalysisRequest {
-            date: &display_date,
+            date: &date,
             target_date,
             activity: &activity,
             analysis_mode,
@@ -229,7 +124,178 @@ pub async fn analyze_single(
         },
         fetched,
         fitness_context.metrics().cloned(),
-    )))
+    );
+    if analysis_mode == SingleAnalysisMode::Detailed
+        && let Some(detail) = report.fetched.workout_detail.as_ref()
+    {
+        report.workout_evidence = fetch_workout_evidence(client, &activity.id, detail)
+            .await
+            .map(Box::new);
+    }
+    if input.get("compare_with_plan").and_then(Value::as_bool) == Some(true) {
+        let matching = fetch_plan_match(
+            client,
+            report.fetched.workout_detail.as_ref(),
+            Some(target_date),
+            false,
+            input
+                .get("planned_event_id")
+                .and_then(Value::as_i64)
+                .and_then(|id| i32::try_from(id).ok()),
+        )
+        .await;
+        let comparison_intervals;
+        let intervals = if let Some(intervals) = &report.intervals {
+            intervals
+        } else {
+            comparison_intervals = SingleIntervalAnalysis::select(&report.fetched);
+            &comparison_intervals
+        };
+        report.plan_comparison = Some(Box::new(plan_comparison::compare(
+            matching,
+            Some(intervals),
+            report.fetched.streams.as_ref(),
+        )));
+    }
+    Ok(AnalyzeReport::Single(report))
+}
+
+/// Shared activity selection for summary and stream-window reads.
+pub(crate) enum SingleActivityResolution {
+    Selected {
+        date: String,
+        target_date: NaiveDate,
+        activity: ActivitySummary,
+        prefetched_detail: Option<Value>,
+    },
+    Unresolved(Box<AnalyzeReport>),
+}
+
+pub(crate) async fn resolve_single_activity(
+    input: &Value,
+    client: &dyn IntervalsClient,
+) -> Result<SingleActivityResolution, IntentError> {
+    if let Some(id) = input.get("activity_id") {
+        if input.get("date").is_some() || input.get("description_contains").is_some() {
+            return Err(IntentError::validation(
+                "Use activity_id alone, or date with an optional description_contains filter.",
+            ));
+        }
+        let id = id.as_str().filter(|id| !id.is_empty()).ok_or_else(|| {
+            IntentError::validation("Supply one recorded activity ID as a string.")
+        })?;
+        intervals_icu_client::utils::validate_single_activity_id(id).map_err(|_| {
+            IntentError::validation(
+                "Supply one recorded activity ID from this athlete's activity list.",
+            )
+        })?;
+        match client.get_athlete_activity(id).await {
+            Ok(Some(activity)) => {
+                let target_date =
+                    parse_activity_date(&activity.start_date_local).ok_or_else(|| {
+                        IntentError::api("The selected activity has no usable local start date.")
+                    })?;
+                return Ok(SingleActivityResolution::Selected {
+                    date: target_date.to_string(),
+                    target_date,
+                    activity,
+                    prefetched_detail: None,
+                });
+            }
+            Ok(None) => {
+                return Err(IntentError::validation(
+                    "No matching activity for this athlete. Use analyze_training with a date to list candidates.",
+                ));
+            }
+            Err(intervals_icu_client::IntervalsError::Config(
+                intervals_icu_client::ConfigError::Unsupported { .. },
+            )) => {
+                let detail = client.get_activity_details(id).await.map_err(|e| {
+                    IntentError::api(format!("Failed to fetch activity details: {}", e))
+                })?;
+                let (activity, date, target_date) =
+                    summary_from_activity_detail(id, &detail, None, Utc::now().date_naive());
+                return Ok(SingleActivityResolution::Selected {
+                    date,
+                    target_date,
+                    activity,
+                    prefetched_detail: Some(detail),
+                });
+            }
+            Err(intervals_icu_client::IntervalsError::Validation(_)) => {
+                return Err(IntentError::validation(
+                    "Supply one recorded activity ID from this athlete's activity list.",
+                ));
+            }
+            Err(_) => {
+                return Err(IntentError::api(
+                    "The requested activity could not be resolved for this athlete.",
+                ));
+            }
+        }
+    }
+    let date = input
+        .get("date")
+        .and_then(Value::as_str)
+        .ok_or_else(|| IntentError::validation("Missing required field for single: date"))?;
+    let desc_filter = input.get("description_contains").and_then(Value::as_str);
+
+    let target_date = parse_date(date, "date")?;
+    let age_days = (Utc::now().date_naive() - target_date).num_days();
+    if age_days > MAX_SINGLE_LOOKBACK_DAYS {
+        return Err(IntentError::validation(format!(
+            "Date '{}' is more than {} days old; pass `activity_id` directly to analyze older workouts",
+            date, MAX_SINGLE_LOOKBACK_DAYS
+        )));
+    }
+
+    let candidates = client
+        .get_activity_candidates(target_date)
+        .await
+        .map_err(|e| IntentError::api(format!("Failed to fetch activities: {}", e)))?;
+    let activities: Vec<_> = candidates
+        .iter()
+        .map(|candidate| candidate.summary.clone())
+        .collect();
+
+    tracing::debug!("Fetched {} activities", activities.len());
+    for a in &activities {
+        tracing::debug!(
+            "Activity: id={}, name={}, date={}",
+            a.id,
+            a.name.as_deref().unwrap_or("N/A"),
+            a.start_date_local
+        );
+    }
+
+    Ok(
+        match select_single_activity(&activities, &target_date, desc_filter) {
+            SingleSelection::Empty => {
+                SingleActivityResolution::Unresolved(Box::new(AnalyzeReport::SingleEmpty {
+                    date: date.to_owned(),
+                    filter: desc_filter.map(str::to_owned),
+                }))
+            }
+            SingleSelection::Multiple(found) => {
+                let ids: std::collections::HashSet<_> =
+                    found.iter().map(|activity| &activity.id).collect();
+                SingleActivityResolution::Unresolved(Box::new(AnalyzeReport::SingleMultiple {
+                    date: date.to_owned(),
+                    filter: desc_filter.map(str::to_owned),
+                    activities: candidates
+                        .into_iter()
+                        .filter(|candidate| ids.contains(&candidate.summary.id))
+                        .collect(),
+                }))
+            }
+            SingleSelection::Single(activity) => SingleActivityResolution::Selected {
+                date: date.to_owned(),
+                target_date,
+                activity,
+                prefetched_detail: None,
+            },
+        },
+    )
 }
 
 /// Outcome of resolving which single activity to analyze.
@@ -279,6 +345,26 @@ fn select_single_activity(
     }
 }
 
+/// Compare valid HR samples within the two halves of recorded elapsed time.
+fn recorded_hr_drift(streams: &Value) -> Option<f32> {
+    let aligned = parse_metric_streams(streams)?;
+    let hr = aligned.heartrate_bpm?;
+    let first = *aligned.time_s.first()?;
+    let last = *aligned.time_s.last()?;
+    let midpoint = first + (last - first) / 2.0;
+    let mid = aligned.time_s.partition_point(|&time| time < midpoint);
+    let valid_mean = |samples: &[f64]| {
+        let (sum, count) = samples
+            .iter()
+            .filter(|value| value.is_finite())
+            .fold((0.0, 0), |(sum, count), value| (sum + value, count + 1));
+        (count > 0).then(|| sum / f64::from(count))
+    };
+    let first_half = valid_mean(&hr[..mid])?;
+    let second_half = valid_mean(&hr[mid..])?;
+    Some(((second_half - first_half) / first_half * 100.0) as f32)
+}
+
 /// Pure derivation of the display metrics (duration, distance, HR drift,
 /// pace variance) from the already-fetched payload. No I/O.
 fn derive_analysis_metrics(
@@ -286,7 +372,7 @@ fn derive_analysis_metrics(
     avg_hr: Option<f64>,
     avg_power: Option<f64>,
     workout_metrics: &WorkoutMetricsContext,
-) -> AnalysisWorkoutMetrics {
+) -> (AnalysisWorkoutMetrics, GradeBasis) {
     let workout_detail = fetched.workout_detail.as_ref();
     let obj = workout_detail.and_then(Value::as_object);
     let duration_secs = obj
@@ -305,24 +391,7 @@ fn derive_analysis_metrics(
         .and_then(Value::as_f64)
         .unwrap_or(0.0);
 
-    let hr_drift_from_streams = fetched.streams.as_ref().and_then(|s| {
-        let hr_vec = s
-            .get("heartrate")
-            .and_then(Value::as_array)
-            .map(|arr| arr.iter().filter_map(|v| v.as_f64()).collect::<Vec<_>>())?;
-        if hr_vec.len() < 2 {
-            return None;
-        }
-        let mid = hr_vec.len() / 2;
-        let first_half_avg = hr_vec[..mid].iter().sum::<f64>() / mid as f64;
-        let second_half_avg = hr_vec[mid..].iter().sum::<f64>() / (hr_vec.len() - mid) as f64;
-        let avg = hr_vec.iter().sum::<f64>() / hr_vec.len() as f64;
-        Some(AnalysisEngine::calculate_hr_drift(
-            avg as u32,
-            first_half_avg as u32,
-            second_half_avg as u32,
-        ))
-    });
+    let hr_drift_from_streams = fetched.streams.as_ref().and_then(recorded_hr_drift);
 
     let pace_variance = fetched.streams.as_ref().and_then(|s| {
         let paces: Vec<f32> = s
@@ -341,23 +410,28 @@ fn derive_analysis_metrics(
         Some(AnalysisEngine::calculate_pace_variance(&paces))
     });
 
-    let hr_drift = hr_drift_from_streams.or_else(|| {
-        workout_metrics
-            .aerobic_decoupling
-            .as_ref()
-            .map(|d| d.decoupling_pct as f32)
-    });
+    let (hr_drift, grade_basis) = if let Some(drift) = hr_drift_from_streams {
+        (Some(drift), GradeBasis::HeartRateDrift(drift))
+    } else if let Some(decoupling) = &workout_metrics.aerobic_decoupling {
+        let proxy = decoupling.decoupling_pct as f32;
+        (Some(proxy), GradeBasis::AerobicDecoupling(proxy))
+    } else {
+        (None, GradeBasis::DefaultNoEvidence)
+    };
 
-    AnalysisWorkoutMetrics {
-        duration_minutes: (duration_secs / 60) as u32,
-        distance_km: (distance_m / 1000.0) as f32,
-        elevation_gain_m: elevation as f32,
-        avg_hr: avg_hr.map(|v| v as u32),
-        avg_power: avg_power.map(|v| v as f32),
-        hr_drift_percent: hr_drift,
-        pace_variance_percent: pace_variance,
-        ..Default::default()
-    }
+    (
+        AnalysisWorkoutMetrics {
+            duration_minutes: (duration_secs / 60) as u32,
+            distance_km: (distance_m / 1000.0) as f32,
+            elevation_gain_m: elevation as f32,
+            avg_hr: avg_hr.map(|v| v as u32),
+            avg_power: avg_power.map(|v| v as f32),
+            hr_drift_percent: hr_drift,
+            pace_variance_percent: pace_variance,
+            ..Default::default()
+        },
+        grade_basis,
+    )
 }
 
 /// Pure assembly of a [`SingleReport`] from already-fetched data: coach
@@ -408,11 +482,12 @@ fn build_single_analysis(
     workout_context.metrics.fitness = fitness;
 
     let workout_detail = fetched.workout_detail.as_ref();
-    let work_interval_count = fetched
-        .intervals
+    let intervals = analysis_mode
+        .show_interval_section()
+        .then(|| SingleIntervalAnalysis::select(&fetched));
+    let work_interval_count = intervals
         .as_ref()
-        .and_then(Value::as_array)
-        .map(|items| count_work_intervals(items));
+        .and_then(SingleIntervalAnalysis::work_count);
     let avg_hr = workout_detail
         .and_then(Value::as_object)
         .and_then(|obj| obj.get("average_heartrate"))
@@ -448,7 +523,8 @@ fn build_single_analysis(
         execution_notes,
     );
 
-    let analysis_metrics = derive_analysis_metrics(&fetched, avg_hr, avg_power, &workout_metrics);
+    let (analysis_metrics, grade_basis) =
+        derive_analysis_metrics(&fetched, avg_hr, avg_power, &workout_metrics);
     let workout_grade = AnalysisEngine::grade_workout(&analysis_metrics, None);
     workout_context.metrics.workout = Some(workout_metrics);
 
@@ -477,6 +553,23 @@ fn build_single_analysis(
     workout_context.alerts = build_alerts(&workout_context.metrics);
     workout_context.guidance = build_guidance(&workout_context.metrics, &workout_context.alerts);
 
+    if analysis_mode.show_interval_section() {
+        match intervals.as_ref() {
+            Some(SingleIntervalAnalysis::Upstream { .. }) => workout_context.guidance.next_actions.push(
+                "Treat Intervals.icu boundaries as reference only. Use aligned recorded speed or power to verify individual efforts.".into(),
+            ),
+            Some(SingleIntervalAnalysis::Unavailable(_)) => workout_context.guidance.next_actions.push(
+                "Ask for the elapsed time and recorded speed or power around the main set to verify repetitions.".into(),
+            ),
+            Some(SingleIntervalAnalysis::Local(result)) if result.fartlek_series.is_some() => {
+                workout_context.guidance.suggestions.push(
+                    "Compare the observed surges and recoveries without assuming they matched a planned set.".into(),
+                );
+            }
+            _ => {}
+        }
+    }
+
     SingleReport {
         date: date.to_owned(),
         activity_id,
@@ -488,6 +581,10 @@ fn build_single_analysis(
         context: workout_context,
         metrics: analysis_metrics,
         grade: workout_grade,
+        grade_basis,
+        intervals,
+        plan_comparison: None,
+        workout_evidence: None,
     }
 }
 
@@ -614,7 +711,7 @@ mod tests {
             ..Default::default()
         };
 
-        let metrics = derive_analysis_metrics(
+        let (metrics, _) = derive_analysis_metrics(
             &fetched,
             Some(152.6),
             Some(210.7),
@@ -631,7 +728,7 @@ mod tests {
     #[test]
     fn derive_hr_drift_prefers_streams_over_decoupling() {
         let fetched = FetchedAnalysisData {
-            streams: Some(json!({"heartrate": [120.0, 120.0, 130.0, 130.0]})),
+            streams: Some(json!({"time": [0, 1, 2, 3], "heartrate": [120.0, 120.0, 130.0, 130.0]})),
             ..Default::default()
         };
         let workout_metrics = WorkoutMetricsContext {
@@ -642,9 +739,10 @@ mod tests {
             ..Default::default()
         };
 
-        let metrics = derive_analysis_metrics(&fetched, None, None, &workout_metrics);
+        let (metrics, basis) = derive_analysis_metrics(&fetched, None, None, &workout_metrics);
 
         let drift = metrics.hr_drift_percent.expect("hr drift from streams");
+        assert_eq!(basis, GradeBasis::HeartRateDrift(drift));
         assert!((drift - 8.333).abs() < 0.01, "expected ~8.33, got {drift}");
     }
 
@@ -658,7 +756,7 @@ mod tests {
             ..Default::default()
         };
 
-        let metrics = derive_analysis_metrics(
+        let (metrics, basis) = derive_analysis_metrics(
             &FetchedAnalysisData::default(),
             None,
             None,
@@ -666,6 +764,7 @@ mod tests {
         );
 
         let drift = metrics.hr_drift_percent.expect("hr drift from decoupling");
+        assert_eq!(basis, GradeBasis::AerobicDecoupling(drift));
         assert!((drift - 4.2).abs() < 0.001, "expected 4.2, got {drift}");
     }
 
@@ -680,9 +779,9 @@ mod tests {
             ..Default::default()
         };
 
-        let with_two =
+        let (with_two, _) =
             derive_analysis_metrics(&two_samples, None, None, &WorkoutMetricsContext::default());
-        let with_one =
+        let (with_one, _) =
             derive_analysis_metrics(&one_sample, None, None, &WorkoutMetricsContext::default());
 
         let variance = with_two
@@ -818,7 +917,7 @@ mod tests {
         let activity = activity("42", "2026-03-01", Some("Morning Run"));
         let fetched = FetchedAnalysisData {
             workout_detail: Some(json!({"moving_time": 1800})),
-            streams: Some(json!({"heartrate": [120.0, 120.0, 130.0, 130.0]})),
+            streams: Some(json!({"time": [0, 1, 2, 3], "heartrate": [120.0, 120.0, 130.0, 130.0]})),
             ..Default::default()
         };
 
@@ -915,43 +1014,17 @@ mod tests {
         assert_eq!(report.context.meta.window_end, march_first());
     }
 
-    #[test]
-    fn resolve_single_target_computes_dynamic_lookback_and_guards_future_dates() {
-        let today = march_first();
-        let future = resolve_single_target(&json!({"date": "2026-03-05"}), today).unwrap();
-        assert_eq!(
-            future,
-            SingleTarget::Date {
-                raw_date: "2026-03-05".into(),
-                target_date: NaiveDate::from_ymd_opt(2026, 3, 5).unwrap(),
-                days_back: 7,
-                limit: Some(50),
-            }
-        );
-
-        let older = resolve_single_target(&json!({"date": "2025-11-01"}), today).unwrap();
-        assert_eq!(
-            older,
-            SingleTarget::Date {
-                raw_date: "2025-11-01".into(),
-                target_date: NaiveDate::from_ymd_opt(2025, 11, 1).unwrap(),
-                days_back: 127,
-                limit: None,
-            }
-        );
-    }
-
-    #[test]
-    fn resolve_single_target_prefers_activity_id_and_rejects_blank() {
-        let today = march_first();
-        let by_id = resolve_single_target(
-            &json!({"activity_id": "  i42  ", "date": "2020-01-01"}),
-            today,
+    #[tokio::test]
+    async fn resolve_single_activity_rejects_mixed_selectors_and_blank_activity_id() {
+        let client = crate::test_support::mock::MockIntervalsClient::builder();
+        let mixed = resolve_single_activity(
+            &json!({"activity_id": "i42", "date": "2020-01-01"}),
+            &client,
         )
-        .unwrap();
-        assert_eq!(by_id, SingleTarget::ActivityId("i42".into()));
+        .await;
+        assert!(mixed.is_err());
 
-        let err = resolve_single_target(&json!({"activity_id": "   "}), today).unwrap_err();
-        assert!(err.to_string().contains("activity_id"));
+        let blank = resolve_single_activity(&json!({"activity_id": "   "}), &client).await;
+        assert!(blank.is_err());
     }
 }

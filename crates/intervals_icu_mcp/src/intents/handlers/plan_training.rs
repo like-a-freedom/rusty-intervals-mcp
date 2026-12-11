@@ -34,6 +34,17 @@ impl PlanTrainingHandler {
         Self::parse_plan_inputs(input).map(|_| ())
     }
 
+    pub(crate) async fn add_live_context(output: &mut IntentOutput, client: &dyn IntervalsClient) {
+        use crate::engines::analysis_fetch::{PlanAssignment, fetch_plan_assignment};
+        use std::time::Duration;
+
+        let assignment =
+            tokio::time::timeout(Duration::from_secs(2), fetch_plan_assignment(client))
+                .await
+                .unwrap_or(PlanAssignment::Unavailable);
+        super::render::plan_context::append_assignment(output, &assignment);
+    }
+
     /// Parse and validate the JSON input for the plan_training intent.
     ///
     /// Extracts the required `period_start` / `period_end` strings, parses
@@ -145,7 +156,8 @@ impl IntentHandler for PlanTrainingHandler {
          training for a target event, or generate structured weekly workouts. \
          Implements +7-10% weekly progression, recovery weeks every 3-4 weeks. \
          Do NOT use when: you need to analyze existing training (use analyze_training) \
-         or assess recovery (use assess_recovery). Requires idempotency_token."
+         or assess recovery (use assess_recovery). To read the assignment without \
+         creating workouts, use analyze_training with include_plan_context. Requires idempotency_token."
     }
 
     fn input_schema(&self) -> Value {

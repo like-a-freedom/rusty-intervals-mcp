@@ -1,0 +1,352 @@
+{
+  "activities": [
+    {
+      "id": "i100",
+      "start_date_local": "2026-09-26T09:00:00",
+      "type": "Run",
+      "name": "Before window",
+      "moving_time": 600,
+      "distance": 2000,
+      "average_heartrate": 145,
+      "icu_ignore_time": false
+    },
+    {
+      "id": "i101",
+      "start_date_local": "2026-09-27T09:00:00",
+      "type": "Run",
+      "name": "Sunday easy",
+      "moving_time": 1200,
+      "distance": 4000,
+      "average_heartrate": 150,
+      "icu_ignore_time": false
+    },
+    {
+      "id": "i102",
+      "start_date_local": "2026-09-28T09:00:00",
+      "type": "Run",
+      "name": "Monday treadmill",
+      "moving_time": 1800,
+      "distance": null,
+      "average_heartrate": null,
+      "icu_ignore_time": false
+    },
+    {
+      "id": "i103",
+      "start_date_local": "2026-09-30T09:00:00",
+      "type": "Ride",
+      "name": "End of month ride",
+      "moving_time": 3600,
+      "distance": 20000,
+      "average_heartrate": 130,
+      "icu_ignore_time": false
+    },
+    {
+      "id": "i104",
+      "start_date_local": "2026-10-01T09:00:00",
+      "type": "VirtualRun",
+      "name": "Excluded indoor session",
+      "moving_time": 2400,
+      "distance": 6000,
+      "average_heartrate": 170,
+      "icu_ignore_time": true
+    },
+    {
+      "id": "i105",
+      "start_date_local": "2026-10-03T09:00:00",
+      "type": "Run",
+      "name": "Distance only",
+      "moving_time": null,
+      "distance": 5000,
+      "average_heartrate": 160,
+      "icu_ignore_time": false
+    },
+    {
+      "id": "i106",
+      "start_date_local": "2026-10-04T09:00:00",
+      "type": "Run",
+      "name": "Sunday run",
+      "moving_time": 1800,
+      "distance": 5000,
+      "average_heartrate": 160,
+      "icu_ignore_time": false
+    },
+    {
+      "id": "i107",
+      "start_date_local": "2026-10-05T09:00:00",
+      "type": "Run",
+      "name": "After window",
+      "moving_time": 600,
+      "distance": 2000,
+      "average_heartrate": 145,
+      "icu_ignore_time": false
+    }
+  ],
+  "wellness": [
+    {
+      "id": "2026-09-26",
+      "sleepSecs": 36000,
+      "restingHR": 99
+    },
+    {
+      "id": "2026-09-27",
+      "sleepSecs": 21600,
+      "restingHR": 50
+    },
+    {
+      "id": "2026-09-28",
+      "sleepSecs": null,
+      "restingHR": null
+    },
+    {
+      "id": "2026-09-30",
+      "sleepSecs": 25200,
+      "restingHR": 52
+    },
+    {
+      "id": "2026-10-01",
+      "sleepSecs": 28800,
+      "restingHR": 53
+    },
+    {
+      "id": "2026-10-04",
+      "sleepSecs": 21600,
+      "restingHR": null
+    },
+    {
+      "id": "2026-10-05",
+      "sleepSecs": 36000,
+      "restingHR": 99
+    }
+  ],
+  "week": {
+    "oldest": "2026-09-27",
+    "newest": "2026-10-04",
+    "groupBy": "week",
+    "rows": [
+      {
+        "date": "2026-09-21",
+        "activities": 1,
+        "activity": {
+          "distance": {
+            "count": 1,
+            "total": 4000
+          },
+          "moving_time": {
+            "count": 1,
+            "total": 1200
+          }
+        },
+        "wellness": {
+          "sleepSecs": {
+            "count": 1,
+            "total": 21600
+          },
+          "restingHR": {
+            "count": 1,
+            "avg": 50
+          }
+        }
+      },
+      {
+        "date": "2026-09-28",
+        "activities": 5,
+        "activity": {
+          "distance": {
+            "count": 3,
+            "total": 30000
+          },
+          "moving_time": {
+            "count": 3,
+            "total": 7200
+          }
+        },
+        "wellness": {
+          "sleepSecs": {
+            "count": 3,
+            "total": 75600
+          },
+          "restingHR": {
+            "count": 2,
+            "avg": 52.5
+          }
+        }
+      }
+    ],
+    "totals": {
+      "date": "2026-09-27",
+      "activities": 6,
+      "activity": {
+        "distance": {
+          "count": 4,
+          "total": 34000
+        },
+        "moving_time": {
+          "count": 4,
+          "total": 8400
+        }
+      },
+      "wellness": {
+        "sleepSecs": {
+          "count": 4,
+          "total": 97200
+        },
+        "restingHR": {
+          "count": 3,
+          "avg": 51.666666666666664
+        }
+      }
+    },
+    "unknownActivityFields": [
+      "future_activity_field"
+    ],
+    "unknownWellnessFields": [
+      "future_wellness_field"
+    ]
+  },
+  "month": {
+    "oldest": "2026-09-27",
+    "newest": "2026-10-04",
+    "groupBy": "month",
+    "rows": [
+      {
+        "date": "2026-09-01",
+        "activities": 3,
+        "activity": {
+          "distance": {
+            "count": 2,
+            "total": 24000
+          },
+          "moving_time": {
+            "count": 3,
+            "total": 6600
+          }
+        },
+        "wellness": {
+          "sleepSecs": {
+            "count": 2,
+            "total": 46800
+          },
+          "restingHR": {
+            "count": 2,
+            "avg": 51
+          }
+        }
+      },
+      {
+        "date": "2026-10-01",
+        "activities": 3,
+        "activity": {
+          "distance": {
+            "count": 2,
+            "total": 10000
+          },
+          "moving_time": {
+            "count": 1,
+            "total": 1800
+          }
+        },
+        "wellness": {
+          "sleepSecs": {
+            "count": 2,
+            "total": 50400
+          },
+          "restingHR": {
+            "count": 1,
+            "avg": 53
+          }
+        }
+      }
+    ],
+    "totals": {
+      "date": "2026-09-27",
+      "activities": 6,
+      "activity": {
+        "distance": {
+          "count": 4,
+          "total": 34000
+        },
+        "moving_time": {
+          "count": 4,
+          "total": 8400
+        }
+      },
+      "wellness": {
+        "sleepSecs": {
+          "count": 4,
+          "total": 97200
+        },
+        "restingHR": {
+          "count": 3,
+          "avg": 51.666666666666664
+        }
+      }
+    },
+    "unknownActivityFields": [
+      "future_activity_field"
+    ],
+    "unknownWellnessFields": [
+      "future_wellness_field"
+    ]
+  },
+  "run": {
+    "oldest": "2026-09-27",
+    "newest": "2026-10-04",
+    "groupBy": "all",
+    "rows": [
+      {
+        "date": "2026-09-27",
+        "activities": 5,
+        "activity": {
+          "distance": {
+            "count": 3,
+            "total": 14000
+          },
+          "moving_time": {
+            "count": 3,
+            "total": 4800
+          }
+        },
+        "wellness": {
+          "sleepSecs": {
+            "count": 4,
+            "total": 97200
+          },
+          "restingHR": {
+            "count": 3,
+            "avg": 51.666666666666664
+          }
+        }
+      }
+    ],
+    "totals": {
+      "date": "2026-09-27",
+      "activities": 5,
+      "activity": {
+        "distance": {
+          "count": 3,
+          "total": 14000
+        },
+        "moving_time": {
+          "count": 3,
+          "total": 4800
+        }
+      },
+      "wellness": {
+        "sleepSecs": {
+          "count": 4,
+          "total": 97200
+        },
+        "restingHR": {
+          "count": 3,
+          "avg": 51.666666666666664
+        }
+      }
+    },
+    "unknownActivityFields": [
+      "future_activity_field"
+    ],
+    "unknownWellnessFields": [
+      "future_wellness_field"
+    ]
+  }
+}

@@ -18,9 +18,9 @@ use std::sync::{Arc, Mutex};
 
 use rmcp::ErrorData;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, ListResourcesResult, ListToolsResult,
-    PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
-    ResourceContents, ServerCapabilities, ServerConfig,
+    CallToolRequestParams, CallToolResponse, ListResourceTemplatesResult, ListResourcesResult,
+    ListToolsResult, PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse,
+    ReadResourceResult, ResourceContents, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
@@ -817,13 +817,19 @@ impl ServerHandler for IntervalsMcpHandler {
     ) -> Result<ListResourcesResult, ErrorData> {
         metrics::record_mcp_method_call("resources/list");
         let mut resources = vec![domains::resources::athlete_profile_resource()];
-
-        // P4.3 — streaming resources
-        for stream_res in domains::resources::activity_stream_resources() {
-            resources.push(stream_res);
-        }
-
+        resources.extend(domains::resources::activity_stream_resources());
         Ok(ListResourcesResult::with_all_items(resources))
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, ErrorData> {
+        metrics::record_mcp_method_call("resources/templates/list");
+        Ok(ListResourceTemplatesResult::with_all_items(
+            domains::resources::activity_stream_resource_templates(),
+        ))
     }
 
     async fn read_resource(
@@ -849,10 +855,9 @@ impl ServerHandler for IntervalsMcpHandler {
                 .await
                 .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
 
-            return Ok(ReadResourceResult::new(vec![ResourceContents::text(
-                request.uri.clone(),
-                text,
-            )])
+            return Ok(ReadResourceResult::new(vec![
+                ResourceContents::text(text, request.uri).with_mime_type("application/json"),
+            ])
             .into());
         }
 
@@ -862,8 +867,7 @@ impl ServerHandler for IntervalsMcpHandler {
                 .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
 
             Ok(ReadResourceResult::new(vec![
-                ResourceContents::text(request.uri.clone(), text)
-                    .with_mime_type("application/json"),
+                ResourceContents::text(text, request.uri).with_mime_type("application/json"),
             ])
             .into())
         } else {

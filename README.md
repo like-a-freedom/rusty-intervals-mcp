@@ -8,7 +8,7 @@ A high-performance **Rust MCP server for Intervals.icu** designed around one ide
 ![Rust](https://img.shields.io/badge/rust-stable-orange.svg)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 
-> **Public contract:** 9 high-level intents + 2 read-only raw query seam tools (`discover_raw_data`, `query_raw_data`) + 1 resource  
+> **Public contract:** 9 high-level intents + 2 read-only raw query seam tools (`discover_raw_data`, `query_raw_data`) + 1 concrete resource + 3 activity stream templates  
 > **Internal execution layer:** dynamic OpenAPI runtime that stays aligned with Intervals.icu  
 > **Design goal:** respect the agent's context window and return decision-ready coaching context
 
@@ -132,7 +132,7 @@ Mutating intents are designed for agents:
 
 - business identifiers instead of opaque system-first flows
 - `dry_run` previews for risky changes
-- `idempotency_token` replay protection for `plan_training` and `modify_training` writes only, not previews or profile and gear updates
+- `idempotency_token` replay protection for `plan_training` and `modify_training` writes and `manage_profile` threshold updates, not previews or gear updates
 
 When a mutation is cancelled, panics, loses its response, or returns an error after it may have reached Intervals.icu, its outcome is uncertain. Retries with the same idempotency token are blocked rather than dispatched again. Local validation for `plan_training` and `modify_training` runs before the journal reserves an operation.
 
@@ -182,11 +182,64 @@ Enabled by default (`MCP_READ_ONLY_QUERY_ENABLED=true`; set to `false` or `0` to
 
 All mutations (`POST`/`PUT`/`PATCH`/`DELETE`), binary/file downloads (`.fit`, `.gpx`, `.csv`, `.zip`), non-JSON suffixes, and secret fields (`icu_api_key`, tokens, passwords) are blocked by policy at the seam.
 
-### Resource
+### Resources
 
 | Resource | Purpose |
 |---|---|
 | `intervals-icu://athlete/profile` | Ongoing athlete context including profile and fitness-related information |
+
+Use `resources/templates/list` to discover the activity stream templates. Replace
+`{activity_id}` with the recorded activity ID and use `resources/read` on the resulting URI.
+The same descriptors remain available in `resources/list` for existing clients.
+
+| URI template | Signal |
+|---|---|
+| `activity://{activity_id}/streams/power` | Recorded power in watts |
+| `activity://{activity_id}/streams/hr` | Recorded heart rate in beats per minute |
+| `activity://{activity_id}/streams/pace` | Recorded speed in meters per second |
+
+A stream read returns one JSON numeric array in `contents[0].text` and the
+requested URI in `contents[0].uri`. It omits missing values and returns at most
+200 points. Use the windowed streams view of `analyze_training` for timestamp-aligned
+inspection of several signals.
+
+### Single workouts and calendar comparison
+
+Use `target_type: single` with a date or an exact `activity_id`. When several
+activities match a date, choose an ID from the returned candidates. Use the same ID
+with `analysis_type: streams`, `stream_start_s` and `stream_end_s` to inspect a window.
+
+Set `compare_with_plan: true` in single `detailed` or `intervals` analysis to
+compare observed efforts with the paired calendar event. If the athlete confirms a
+same-day workout event, pass its numeric `planned_event_id`. The response
+distinguishes calendar matching from target coverage. The first implementation
+compares a single time-based repeat block with absolute pace or power targets.
+The workout grade remains independent of the comparison.
+
+Detailed single-workout analysis shows recorded strength sets with their units
+and RPE when present. A recorded pace or power submaximal test can also include
+the Intervals.icu classification and reasons. Missing or insufficient evidence
+does not produce a fatigue verdict and does not change the workout grade.
+
+### Current plan and workout library
+
+For period `analyze_training`, set `include_plan_context: true` to read the current
+assignment or `library_folder_id` to inspect one folder. Both are read-only and
+neither is fetched by default. Assignment is distinct from a dated calendar event.
+A folder preview shows at most 20 workouts and identifies whether it used the
+scoped route or a filtered legacy library. Unavailable is distinct from empty.
+
+`plan_training` shows current assignment context after recording its calendar
+result. Replays can refresh that read-only context without repeating the calendar
+operation. The tool does not copy an assigned plan's workouts.
+
+Threshold updates through `manage_profile` use the operation journal. If the
+upstream contract cannot verify historical application, a request to apply to
+history stops before writing. Set `apply_to_activities: false` for a threshold-only
+update. Send positive integer BPM values and a nonblank token. When the preflight
+finds that no update can start, inspect
+`metadata.threshold_update.thresholds_updated` even if the tool returns a report
+rather than an MCP error.
 
 ### Public contract rules
 
@@ -546,7 +599,10 @@ Detailed period analysis may show Endurance Performance Evidence for cycling pow
 - single-workout deep dives: ESPE anchors (eFTP, W′, pMax), WDRM, ISDM with durability state, Z2 HR stability, terrain context (index, VAM), nutrition demand (carb/protein), curve profile classification (endurance/punchy/speed)
 - one workout or one explicit period; period calls use `period_start` and `period_end`
 - period analysis: heat stress context, TID model (pyramidal/threshold/polarized), NDLI (green/amber/red), power curve comparison (2-window deltas with rotation index), ultra-specific tokens (back-to-back load, vert/week), load management (ACWR, monotony, strain)
-- interval-aware, stream-aware, and histogram analysis modes
+- interval analysis uses recorded speed or power to identify efforts and between-effort recoveries. It keeps observed efforts visible when regularity or intensity separation does not support a structured count. Missing measurements can leave transition times uncertain. Intervals.icu reference rows are labeled and do not confirm completed repetitions.
+- single-workout grades use workout-level heart-rate drift or aerobic decoupling as a proxy, defaulting to B when neither is available. These grades do not compare the workout to a plan.
+- stream-aware and histogram analysis modes
+- for an aligned sample window, use `target_type: "single"`, `analysis_type: "streams"`, a workout `date`, and both `stream_start_s` (inclusive) and `stream_end_s` (exclusive) in elapsed seconds from activity start. The result puts shared timestamps and available recorded speed, heart rate, and power in `structuredContent.metadata.stream_window`. See `columns` and `units` to interpret each row. Null values remain at their recorded timestamps. For a nonempty window, a channel with no usable values is listed under `unavailable_signals`. An empty window keeps the recorded channel headings and returns no rows. If sampling skipped all usable observations for a channel, it is listed as `not_in_sampled_rows`. Gaps over 10 seconds are reported from the original timestamps, with up to 10 pairs of surrounding timestamps in `gap_examples`. Windows above 200 rows sample across the span and report both row counts. Use narrower bounds for full resolution, or omit both bounds for compact stream insights.
 - planned workout and calendar event visibility in period windows
 - explicit data-availability reporting
 

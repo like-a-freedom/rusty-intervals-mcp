@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
 struct MutationTrackingClient {
+    history_apply_supported: bool,
     sport_settings: intervals_icu_client::domains::workout::SportSettings,
     gear_list: Value,
     updated_sport_settings: Arc<Mutex<Vec<(String, bool, Value)>>>,
@@ -21,6 +22,7 @@ struct MutationTrackingClient {
 impl MutationTrackingClient {
     fn new() -> Self {
         Self {
+            history_apply_supported: true,
             sport_settings: intervals_icu_client::domains::workout::SportSettings {
                 sports: vec![intervals_icu_client::domains::workout::SportSetting {
                     id: Some(1783043),
@@ -419,6 +421,10 @@ impl IntervalsClient for MutationTrackingClient {
         Ok(json!({"status": "ok"}))
     }
 
+    async fn supports_sport_settings_apply(&self) -> Result<bool, IntervalsError> {
+        Ok(self.history_apply_supported)
+    }
+
     async fn create_sport_settings(&self, _settings: &Value) -> Result<Value, IntervalsError> {
         Ok(json!({}))
     }
@@ -426,6 +432,25 @@ impl IntervalsClient for MutationTrackingClient {
     async fn delete_sport_settings(&self, _sport_type: &str) -> Result<(), IntervalsError> {
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn unsupported_history_apply_does_not_update_thresholds() {
+    let client = Arc::new(MutationTrackingClient {
+        history_apply_supported: false,
+        ..MutationTrackingClient::new()
+    });
+    let request = json!({
+        "action": "update_thresholds", "new_aet_hr": 155, "new_lt_hr": 175,
+        "idempotency_token": "profile-probe"
+    });
+    let output = ManageProfileHandler::new()
+        .execute(request, client.clone(), None)
+        .await
+        .unwrap();
+    assert!(client.updated_sport_settings.lock().unwrap().is_empty());
+    assert!(client.applied_sport_settings.lock().unwrap().is_empty());
+    assert!(MutationTrackingClient::markdown_text(&output).contains("No thresholds were changed"));
 }
 
 #[tokio::test]

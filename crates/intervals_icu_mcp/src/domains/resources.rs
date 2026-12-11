@@ -1,4 +1,6 @@
-use rmcp::model::Resource;
+use rmcp::model::{Resource, ResourceTemplate};
+
+use crate::engines::analysis_fetch::normalize_streams_payload;
 
 /// Return a `Resource` descriptor for the athlete profile resource.
 /// Kept small so `lib.rs` can delegate to it.
@@ -53,7 +55,8 @@ pub async fn build_athlete_profile_text(
 
 const MAX_DOWNSAMPLE_POINTS: usize = 200;
 
-/// Return resource descriptors for activity stream resources.
+/// Return activity stream descriptors for legacy MCP discovery and Rust callers.
+/// MCP clients can also discover them through the resource templates method.
 pub fn activity_stream_resources() -> Vec<Resource> {
     let mut resources = Vec::new();
 
@@ -61,11 +64,8 @@ pub fn activity_stream_resources() -> Vec<Resource> {
         "activity://{activity_id}/streams/power",
         "Activity Power Stream",
     );
-    power.description = Some(
-        "Power time-series data for a specific activity. URI template: activity://{activity_id}/streams/power. \
-         Returns downsampled power data (max 200 points) as JSON array."
-            .to_string(),
-    );
+    power.description =
+        Some("Recorded power in watts as a JSON array of up to 200 points.".to_string());
     power.mime_type = Some("application/json".to_string());
     resources.push(power);
 
@@ -74,9 +74,7 @@ pub fn activity_stream_resources() -> Vec<Resource> {
         "Activity Heart Rate Stream",
     );
     hr.description = Some(
-        "Heart rate time-series data for a specific activity. URI template: activity://{activity_id}/streams/hr. \
-         Returns downsampled HR data (max 200 points) as JSON array."
-            .to_string(),
+        "Recorded heart rate in beats per minute as a JSON array of up to 200 points.".to_string(),
     );
     hr.mime_type = Some("application/json".to_string());
     resources.push(hr);
@@ -86,14 +84,25 @@ pub fn activity_stream_resources() -> Vec<Resource> {
         "Activity Pace Stream",
     );
     pace.description = Some(
-        "Pace/velocity time-series data for a specific activity. URI template: activity://{activity_id}/streams/pace. \
-         Returns downsampled pace data (max 200 points) as JSON array."
-            .to_string(),
+        "Recorded speed in meters per second as a JSON array of up to 200 points.".to_string(),
     );
     pace.mime_type = Some("application/json".to_string());
     resources.push(pace);
 
     resources
+}
+
+/// Return parameterized activity stream descriptors for MCP template discovery.
+pub(crate) fn activity_stream_resource_templates() -> Vec<ResourceTemplate> {
+    activity_stream_resources()
+        .into_iter()
+        .map(|resource| {
+            let mut template = ResourceTemplate::new(resource.uri, resource.name);
+            template.description = resource.description;
+            template.mime_type = resource.mime_type;
+            template
+        })
+        .collect()
 }
 
 /// Downsample a numeric stream to at most `max_points` points.
@@ -118,13 +127,18 @@ pub async fn resolve_stream_resource(
     uri: &str,
     client: &dyn intervals_icu_client::IntervalsClient,
 ) -> Result<String, String> {
-    let parts: Vec<&str> = uri.split('/').collect();
-    if parts.len() < 5 {
-        return Err(format!("Invalid resource URI: {uri}"));
-    }
-
-    let activity_id = parts[2];
-    let stream_type = parts[4];
+    let (activity_id, stream_type) = uri
+        .strip_prefix("activity://")
+        .and_then(|path| path.split_once("/streams/"))
+        .filter(|(id, stream)| {
+            !id.is_empty()
+                && !matches!(*id, "." | "..")
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+                && stream.bytes().all(|b| b.is_ascii_alphabetic())
+        })
+        .ok_or_else(|| format!("Invalid resource URI: {uri}"))?;
 
     let stream_key = match stream_type {
         "power" => "watts",
@@ -138,6 +152,7 @@ pub async fn resolve_stream_resource(
         .await
         .map_err(|e| format!("Failed to fetch streams: {e}"))?;
 
+    let streams = normalize_streams_payload(streams);
     let Some(stream_obj) = streams.as_object() else {
         return Err("Streams response is not an object".to_string());
     };

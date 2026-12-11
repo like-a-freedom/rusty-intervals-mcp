@@ -3,17 +3,16 @@ use serde_json::Value;
 use super::RaceAnalysisMode;
 use super::analysis::RaceAnalysis;
 use crate::content::date::data_availability_block;
-use crate::engines::shared::parse_activity_date;
+use crate::engines::plan_comparison::PlanMatch;
 use crate::intents::{ContentBlock, IntentOutput};
-use intervals_icu_client::{ActivitySummary, Event};
+use intervals_icu_client::ActivitySummary;
 
 /// Inputs needed to render one race report.
 pub(super) struct RaceReport<'a> {
     pub(super) race: &'a ActivitySummary,
     pub(super) mode: RaceAnalysisMode,
     pub(super) analysis: &'a RaceAnalysis,
-    pub(super) planned_events: &'a [Event],
-    pub(super) compare: bool,
+    pub(super) plan: Option<&'a PlanMatch>,
 }
 
 /// Render the response used when no race matches the request.
@@ -57,8 +56,7 @@ pub(super) fn render_race_report(report: &RaceReport<'_>) -> IntentOutput {
         race,
         mode,
         analysis,
-        planned_events,
-        compare,
+        plan,
     } = report;
     let mut content = vec![ContentBlock::markdown(
         "# Race Analysis\nPost-race performance review",
@@ -69,13 +67,43 @@ pub(super) fn render_race_report(report: &RaceReport<'_>) -> IntentOutput {
     content.push(render_readiness(analysis));
     content.extend(render_wellness(analysis));
     content.extend(render_strategy(*mode));
-    content.extend(render_plan_comparison(race, planned_events, *compare));
+    if let Some(plan) = plan {
+        content.push(ContentBlock::markdown(format!(
+            "Comparison to Plan\n{}",
+            super::super::render::plan_comparison::matching_message(plan)
+        )));
+    }
     content.extend(render_data_availability(analysis));
 
     let (suggestions, next_actions) = build_race_actions(analysis);
-    IntentOutput::new(content)
+    let mut output = IntentOutput::new(content)
         .with_suggestions(suggestions)
-        .with_next_actions(next_actions)
+        .with_next_actions(next_actions);
+    if let Some(plan) = plan {
+        use crate::engines::plan_comparison::PlanMatch;
+
+        match plan {
+            PlanMatch::Inferred { .. } | PlanMatch::Ambiguous { .. } => {
+                output.next_actions.push(
+                    "Ask the athlete to confirm or correct the activity's calendar pairing in Intervals.icu before treating an event as the race plan.".into(),
+                );
+            }
+            PlanMatch::Unavailable { .. } => {
+                output.next_actions.push(
+                    "When the calendar is available again, repeat the same analyze_race request with compare_to_planned true.".into(),
+                );
+            }
+            _ => {}
+        }
+        output.metadata.extra.insert(
+            "plan_comparison".into(),
+            serde_json::json!({
+                "activity_id": race.id,
+                "matching": plan,
+            }),
+        );
+    }
+    output
 }
 
 fn render_identity_and_results(
@@ -281,32 +309,6 @@ fn render_strategy(mode: RaceAnalysisMode) -> Vec<ContentBlock> {
     } else {
         Vec::new()
     }
-}
-
-fn render_plan_comparison(
-    race: &ActivitySummary,
-    planned_events: &[Event],
-    compare: bool,
-) -> Vec<ContentBlock> {
-    if !compare {
-        return Vec::new();
-    }
-
-    let name = race.name.as_deref().unwrap_or("Race");
-    let race_day = parse_activity_date(&race.start_date_local);
-    let matching_plan = planned_events.iter().find(|event| {
-        race_day.is_some_and(|day| event.start_date_local.starts_with(&day.to_string()))
-            || event.name.to_lowercase().contains(&name.to_lowercase())
-    });
-    let comparison = if let Some(plan) = matching_plan {
-        format!(
-            "Comparison to Plan\n  Planned event: {}\n  Planned date: {}\n  Actual race: {}",
-            plan.name, plan.start_date_local, name
-        )
-    } else {
-        "Comparison to Plan\n  No matching planned event found for this race.".to_string()
-    };
-    vec![ContentBlock::markdown(comparison)]
 }
 
 fn render_data_availability(analysis: &RaceAnalysis) -> Vec<ContentBlock> {

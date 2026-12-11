@@ -2,6 +2,43 @@
 
 use std::fmt::Display;
 
+/// Parse a positive workout-library folder ID as documented by Intervals.icu.
+pub fn parse_workout_folder_id(id: &str) -> crate::Result<i32> {
+    id.parse::<i32>().ok().filter(|id| *id > 0).ok_or_else(|| {
+        crate::ValidationError::InvalidFormat {
+            field: "folder_id".into(),
+            value: "expected a positive folder ID".into(),
+        }
+        .into()
+    })
+}
+
+/// Validate a single opaque activity ID for a path parameter that also accepts ID lists.
+pub fn validate_single_activity_id(activity_id: &str) -> crate::Result<()> {
+    if activity_id.is_empty()
+        || matches!(activity_id, "." | "..")
+        || !activity_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+    {
+        return Err(crate::IntervalsError::Validation(
+            crate::ValidationError::InvalidFormat {
+                field: "activity_id".into(),
+                value: "expected one recorded activity ID".into(),
+            },
+        ));
+    }
+    Ok(())
+}
+
+/// Bound an activities list by local timestamps. Calendar event date bounds differ.
+pub fn activity_day_bounds(date: chrono::NaiveDate) -> [(&'static str, String); 2] {
+    [
+        ("oldest", format!("{date}T00:00:00")),
+        ("newest", format!("{date}T23:59:59.999")),
+    ]
+}
+
 /// Builder for constructing query parameter vectors.
 ///
 /// This utility implements the **DRY** principle by eliminating repetitive

@@ -1,8 +1,11 @@
 mod analyze_compare;
 mod analyze_period;
 mod analyze_single;
+pub(super) mod plan_comparison;
+pub(super) mod plan_context;
 pub(crate) mod presentation;
 pub mod progress;
+pub(super) mod stream_window;
 
 pub(crate) fn analyze_report(
     report: crate::engines::analyze_training::AnalyzeReport,
@@ -25,22 +28,20 @@ pub(crate) fn analyze_report(
                 "To check athlete profile: manage_profile with action: get".into(),
             ]),
         AnalyzeReport::SingleMultiple { date, filter, activities } => {
-            let matching: Vec<_> = activities.iter().collect();
+            let matching: Vec<_> = activities.iter().map(|candidate| &candidate.summary).collect();
             let content = render::single_multiple_activities_blocks(&date, filter.as_deref(), &matching);
-            let first_key_phrase = matching[0].name.as_deref().unwrap_or("Workout")
-                .split(['-', '—', ':']).next().unwrap_or("Workout").trim();
-            let mut next_actions = vec![
-                format!("Retry with `description_contains` from the list above (e.g., `description_contains: \"{}\"`)", first_key_phrase),
-                "Use `analyze_training` with `target_type: period` to see all activities".into(),
-            ];
-            if matching.len() <= 3 {
-                next_actions.push(format!("Or specify activity ID directly if your MCP client supports it (e.g., `{}`)", matching[0].id));
-            }
-            IntentOutput::new(content).with_suggestions(vec![
-                "Choose one activity from the list and retry with its `description_contains` value".into(),
-                "For interval analysis, look for keywords like 'tempo', 'threshold', 'intervals', 'repeats', 'VO2'".into(),
-                "Note: Only workouts created with structured intervals will show interval data".into(),
-            ]).with_next_actions(next_actions)
+            let mut output = IntentOutput::new(content).with_next_actions(vec![
+                "Ask which activity the athlete meant, then call analyze_training with target_type 'single' and its activity_id. Omit date and description_contains.".into(),
+            ]);
+            output.metadata.extra.insert("activity_candidates".into(), serde_json::json!(
+                activities.iter().map(|candidate| serde_json::json!({
+                    "activity_id": candidate.summary.id,
+                    "name": candidate.summary.name,
+                    "local_start": candidate.summary.start_date_local,
+                    "sport_type": candidate.sport_type,
+                })).collect::<Vec<_>>()
+            ));
+            output
         }
         AnalyzeReport::PeriodEmpty { start, end, events } => {
             let events: Vec<_> = events.iter().collect();

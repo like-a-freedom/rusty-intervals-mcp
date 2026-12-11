@@ -13,7 +13,7 @@ pub(crate) struct SegmentTable {
 fn work_table_title(provenance: SegmentProvenance) -> &'static str {
     match provenance {
         SegmentProvenance::LocalStructured => "Work intervals — Local structured detector",
-        SegmentProvenance::LocalFartlek => "Fartlek surges — Local detector",
+        SegmentProvenance::LocalFartlek => "Observed surges — Local detector",
         SegmentProvenance::UpstreamIntervalsIcu => "Intervals — Intervals.icu upstream boundaries",
     }
 }

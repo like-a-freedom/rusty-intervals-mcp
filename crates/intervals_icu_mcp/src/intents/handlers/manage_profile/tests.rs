@@ -430,10 +430,12 @@ fn test_threshold_update_schema() {
     let props = schema.get("properties").unwrap().as_object().unwrap();
 
     let aet_hr = props.get("new_aet_hr").unwrap();
-    assert_eq!(aet_hr.get("type").and_then(|v| v.as_str()), Some("number"));
+    assert_eq!(aet_hr["type"], "integer");
+    assert_eq!(aet_hr["minimum"], 1);
 
     let lt_hr = props.get("new_lt_hr").unwrap();
-    assert_eq!(lt_hr.get("type").and_then(|v| v.as_str()), Some("number"));
+    assert_eq!(lt_hr["type"], "integer");
+    assert_eq!(lt_hr["minimum"], 1);
 }
 
 #[test]

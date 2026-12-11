@@ -54,6 +54,15 @@ pub struct ActivitySummary {
     pub training_load: Option<i32>,
 }
 
+/// Minimal activity evidence used to identify a recording on the calendar.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ActivityCandidate {
+    #[serde(flatten)]
+    pub summary: ActivitySummary,
+    #[serde(rename = "type")]
+    pub sport_type: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ActivityMessage {
     pub id: i64,
@@ -127,13 +136,47 @@ where
 #[async_trait::async_trait]
 pub trait IntervalsClient: Send + Sync + 'static {
     async fn get_athlete_profile(&self) -> Result<AthleteProfile>;
+    /// Read the athlete's current plan assignment, not a calendar prescription.
+    async fn get_training_plan_assignment(&self) -> Result<serde_json::Value> {
+        Err(IntervalsError::Config(ConfigError::Unsupported {
+            method: "get_training_plan_assignment",
+        }))
+    }
     async fn get_recent_activities(
         &self,
         limit: Option<u32>,
         days_back: Option<i32>,
     ) -> Result<Vec<ActivitySummary>>;
+    /// Fetch candidate recordings for a local calendar day.
+    async fn get_activity_candidates(
+        &self,
+        date: chrono::NaiveDate,
+    ) -> Result<Vec<ActivityCandidate>> {
+        let age_days = (chrono::Utc::now().date_naive() - date).num_days().max(0);
+        let days_back = i32::try_from(age_days + 7).unwrap_or(i32::MAX);
+        let limit = (days_back <= 30).then_some(50);
+        Ok(self
+            .get_recent_activities(limit, Some(days_back))
+            .await?
+            .into_iter()
+            .map(|summary| ActivityCandidate {
+                summary,
+                sport_type: None,
+            })
+            .collect())
+    }
     async fn create_event(&self, event: Event) -> Result<Event>;
     async fn get_event(&self, event_id: &str) -> Result<Event>;
+    /// Fetch event evidence, including structured workout targets when available.
+    async fn get_event_details(&self, event_id: &str) -> Result<serde_json::Value> {
+        Ok(serde_json::to_value(self.get_event(event_id).await?)?)
+    }
+    /// Fetch calendar events for one athlete-local date.
+    async fn get_events_on(&self, _date: chrono::NaiveDate) -> Result<Vec<Event>> {
+        Err(IntervalsError::Config(ConfigError::Unsupported {
+            method: "get_events_on",
+        }))
+    }
     async fn delete_event(&self, event_id: &str) -> Result<()>;
     async fn get_events(&self, days_back: Option<i32>, limit: Option<u32>) -> Result<Vec<Event>>;
     async fn bulk_create_events(&self, events: Vec<Event>) -> Result<Vec<Event>>;
@@ -149,6 +192,18 @@ pub trait IntervalsClient: Send + Sync + 'static {
         options: Option<BestEffortsOptions>,
     ) -> Result<serde_json::Value>;
     async fn get_activity_details(&self, activity_id: &str) -> Result<serde_json::Value>;
+    /// Fetch Intervals.icu analysis of a recorded submaximal fatigue test.
+    async fn get_submax_test_analysis(&self, _activity_id: &str) -> Result<serde_json::Value> {
+        Err(IntervalsError::Config(ConfigError::Unsupported {
+            method: "get_submax_test_analysis",
+        }))
+    }
+    /// Resolve an exact recorded activity within the configured athlete's activity list.
+    async fn get_athlete_activity(&self, _activity_id: &str) -> Result<Option<ActivitySummary>> {
+        Err(IntervalsError::Config(ConfigError::Unsupported {
+            method: "get_athlete_activity",
+        }))
+    }
     async fn get_activity_messages(&self, _activity_id: &str) -> Result<Vec<ActivityMessage>> {
         Err(IntervalsError::Config(ConfigError::Unsupported {
             method: "get_activity_messages",
@@ -272,10 +327,49 @@ pub trait IntervalsClient: Send + Sync + 'static {
         sport: &str,
     ) -> Result<serde_json::Value>;
     async fn get_workout_library(&self) -> Result<Vec<domains::workout::WorkoutItem>>;
+    /// Fetch workouts for a positive numeric folder ID.
+    ///
+    /// Non-numeric IDs retain the legacy library read. To require verified scope
+    /// and identify the upstream source, use `get_folder_workout_listing`.
     async fn get_workouts_in_folder(
         &self,
         folder_id: &str,
     ) -> Result<Vec<domains::workout::WorkoutItem>>;
+    /// List workouts with explicit evidence of which folder matched.
+    async fn get_folder_workout_listing(
+        &self,
+        folder_id: i32,
+    ) -> Result<domains::workout::FolderWorkoutListing> {
+        use domains::workout::FolderWorkoutListing;
+
+        match self.get_scoped_folder_workouts(folder_id).await {
+            Ok(workouts) => FolderWorkoutListing::scoped(folder_id, workouts),
+            Err(error) if FolderWorkoutListing::can_try_legacy(&error) => {
+                self.get_legacy_folder_workout_listing(folder_id).await
+            }
+            Err(error) => Err(error),
+        }
+    }
+    /// Fetch workouts from the documented folder-scoped route.
+    #[doc(hidden)]
+    async fn get_scoped_folder_workouts(
+        &self,
+        _folder_id: i32,
+    ) -> Result<Vec<domains::workout::WorkoutItem>> {
+        Err(IntervalsError::Config(ConfigError::Unsupported {
+            method: "get_scoped_folder_workouts",
+        }))
+    }
+    /// Read verified folder contents on an upstream without a scoped route.
+    #[doc(hidden)]
+    async fn get_legacy_folder_workout_listing(
+        &self,
+        _folder_id: i32,
+    ) -> Result<domains::workout::FolderWorkoutListing> {
+        Err(IntervalsError::Config(ConfigError::Unsupported {
+            method: "get_legacy_folder_workout_listing",
+        }))
+    }
     async fn create_folder(&self, folder: &serde_json::Value) -> Result<domains::workout::Folder>;
     async fn update_folder(
         &self,
@@ -310,6 +404,10 @@ pub trait IntervalsClient: Send + Sync + 'static {
         fields: &serde_json::Value,
     ) -> Result<serde_json::Value>;
     async fn apply_sport_settings(&self, sport_type: &str) -> Result<serde_json::Value>;
+    /// Check whether historical sport settings application is advertised upstream.
+    async fn supports_sport_settings_apply(&self) -> Result<bool> {
+        Ok(false)
+    }
     async fn create_sport_settings(
         &self,
         settings: &serde_json::Value,

@@ -14,6 +14,126 @@ use serde_json::json;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+#[tokio::test]
+async fn submax_analysis_dispatch_uses_activity_not_athlete_id() {
+    let spec = serde_json::from_str(include_str!(
+        "fixtures/intervals-icu-workout-openapi-2026-12-10.json"
+    ))
+    .unwrap();
+    let registry = intervals_icu_mcp::dynamic::parse_openapi_spec(
+        &spec,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    let upstream = MockServer::start().await;
+    let result = json!({"status":"INSUFFICIENT_DATA","baselineTests":0});
+    Mock::given(method("GET"))
+        .and(path("/api/v1/activity/i123/sft-analysis"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&result))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    let args = JsonObject::from_iter([("id".into(), json!("i123"))]);
+    let response = intervals_icu_mcp::dynamic::dispatch_operation(
+        &reqwest::Client::new(),
+        &upstream.uri(),
+        "i111",
+        "test-key",
+        registry.operation("getSFTAnalysis").unwrap(),
+        Some(&args),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.structured_content.unwrap(), result);
+}
+
+#[tokio::test]
+async fn training_context_dispatch_keeps_the_athlete_and_folder_paths_distinct() {
+    let spec = serde_json::from_str(include_str!(
+        "fixtures/intervals-icu-workout-openapi-2026-12-10.json"
+    ))
+    .unwrap();
+    let registry = intervals_icu_mcp::dynamic::parse_openapi_spec(
+        &spec,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    let mock = MockServer::start().await;
+    for (name, route, args, data) in [
+        (
+            "getAthleteTrainingPlan",
+            "/api/v1/athlete/i111/training-plan",
+            None,
+            json!({"training_plan_id":42}),
+        ),
+        (
+            "listFolderWorkouts",
+            "/api/v1/athlete/i111/folders/42/workouts",
+            Some(JsonObject::from_iter([("folderId".into(), json!(42))])),
+            json!([{"id":7,"name":"Easy","folder_id":42}]),
+        ),
+    ] {
+        let _mount = Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&data))
+            .expect(1)
+            .mount_as_scoped(&mock)
+            .await;
+        let result = intervals_icu_mcp::dynamic::dispatch_operation(
+            &reqwest::Client::new(),
+            &mock.uri(),
+            "i111",
+            "test-key",
+            registry.operation(name).unwrap(),
+            args.as_ref(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.structured_content.unwrap(), data);
+    }
+}
+
+#[tokio::test]
+async fn historical_events_dispatch_as_json_with_local_date_bounds() {
+    let spec = serde_json::from_str(include_str!(
+        "fixtures/intervals-icu-workout-openapi-2026-12-10.json"
+    ))
+    .unwrap();
+    let registry = intervals_icu_mcp::dynamic::parse_openapi_spec(
+        &spec,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    let operation = registry.operation("listEvents").unwrap();
+    let mock = MockServer::start().await;
+    let day = "2026-12-10";
+    let events = json!([{"id":42,"start_date_local":"2026-12-10T09:00:00","name":"Workout","category":"WORKOUT"}]);
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/events"))
+        .and(query_param("oldest", day))
+        .and(query_param("newest", day))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&events))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    let args =
+        JsonObject::from_iter([("oldest".into(), json!(day)), ("newest".into(), json!(day))]);
+    let response = intervals_icu_mcp::dynamic::dispatch_operation(
+        &reqwest::Client::new(),
+        &mock.uri(),
+        "i111",
+        "test-key",
+        operation,
+        Some(&args),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.structured_content.unwrap(), events);
+}
+
 /// Helper to create a test DynamicOperation
 fn create_test_operation(
     name: impl Into<String>,

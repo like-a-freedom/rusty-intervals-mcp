@@ -8,6 +8,24 @@ use crate::{IntervalsError, Result, ValidationError};
 use chrono::{Duration, Utc};
 
 impl ReqwestIntervalsClient {
+    pub(crate) async fn fetch_event_details(&self, event_id: &str) -> Result<serde_json::Value> {
+        let url = self.api_url(&["athlete", &self.athlete_id, "events", event_id]);
+        self.execute_json(self.request(reqwest::Method::GET, &url))
+            .await
+    }
+
+    pub(crate) async fn fetch_events_on(
+        &self,
+        date: chrono::NaiveDate,
+    ) -> Result<Vec<crate::Event>> {
+        let url = self.api_url(&["athlete", &self.athlete_id, "events"]);
+        let day = date.to_string();
+        self.execute_json(
+            self.request(reqwest::Method::GET, &url)
+                .query(&[("oldest", day.as_str()), ("newest", day.as_str())]),
+        )
+        .await
+    }
     pub(crate) async fn fetch_create_event(&self, event: crate::Event) -> Result<crate::Event> {
         let url = self.api_url(&["athlete", &self.athlete_id, "events"]);
 

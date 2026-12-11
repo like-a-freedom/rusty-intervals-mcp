@@ -1174,6 +1174,15 @@ async fn workout_library_and_folder_paths_match_spec() {
     Mock::given(method("GET"))
         .and(path("/api/v1/athlete/ath/folders"))
         .respond_with(ResponseTemplate::new(200).set_body_json(&library))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/ath/folders/10/workouts"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {"id": 11, "name": "Tempo", "type": "Run", "folder_id": 10}
+        ])))
+        .expect(1)
         .mount(&server)
         .await;
 
@@ -1187,9 +1196,9 @@ async fn workout_library_and_folder_paths_match_spec() {
     let lib = client.get_workout_library().await.expect("library");
     assert_eq!(lib.len(), 1);
 
-    // get_workouts_in_folder returns the full library (API limitation)
     let filtered = client.get_workouts_in_folder("10").await.expect("workouts");
     assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].id, 11);
 }
 
 #[tokio::test]
@@ -1558,10 +1567,9 @@ async fn get_upcoming_workouts_includes_oldest_and_newest() {
 }
 
 #[tokio::test]
-async fn get_workouts_in_folder_missing_folder_id_filters_none() {
+async fn get_workouts_in_folder_does_not_substitute_unrelated_legacy_items() {
     let server = MockServer::start().await;
 
-    // API returns full library - client doesn't filter server-side
     let library = serde_json::json!([
         { "id": 1, "name": "Item 1" },
         { "id": 2, "name": "Item 2", "folder_id": 99 }
@@ -1579,9 +1587,8 @@ async fn get_workouts_in_folder_missing_folder_id_filters_none() {
     )
     .expect("new");
 
-    let res = client.get_workouts_in_folder("123").await.expect("ok");
-    // API returns all items (no server-side filtering)
-    assert_eq!(res.len(), 2);
+    let error = client.get_workouts_in_folder("123").await.unwrap_err();
+    assert!(error.is_not_found());
 }
 
 #[tokio::test]

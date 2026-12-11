@@ -66,7 +66,9 @@ impl IntentRouter {
             .get(name)
             .ok_or_else(|| IntentError::UnknownIntent(name.to_string()))?;
 
-        let result = if handler.requires_idempotency_token() {
+        let threshold_update = name == "manage_profile"
+            && input.get("action").and_then(Value::as_str) == Some("update_thresholds");
+        let mut result = if handler.requires_idempotency_token() || threshold_update {
             if let Some(token) = handler.extract_idempotency_token(&input) {
                 let dry_run = input
                     .get("dry_run")
@@ -82,6 +84,9 @@ impl IntentRouter {
                         }
                         "modify_training" => {
                             super::handlers::ModifyTrainingHandler::validate_before_write(&input)
+                        }
+                        "manage_profile" => {
+                            super::handlers::ManageProfileHandler::validate_before_write(&input)
                         }
                         _ => Ok(()),
                     };
@@ -114,6 +119,15 @@ impl IntentRouter {
         } else {
             handler.execute(input, self.client.clone(), None).await
         };
+
+        // Live assignment evidence must never delay dispatch or completion of
+        // the journaled calendar mutation. Replays fetch current context only.
+        if name == "plan_training"
+            && let Ok(output) = &mut result
+        {
+            super::handlers::PlanTrainingHandler::add_live_context(output, self.client.as_ref())
+                .await;
+        }
 
         let duration = start.elapsed().as_secs_f64();
         let success = result.is_ok();
@@ -328,9 +342,11 @@ mod tests {
     async fn durable_journal_isolates_active_quotas_by_tenant_and_allows_replay() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::sync::Semaphore;
+        use tokio::task::JoinSet;
 
         struct QuotaHandler {
             calls: Arc<AtomicUsize>,
+            arrived: Arc<Semaphore>,
             release: Arc<Semaphore>,
         }
 
@@ -367,8 +383,9 @@ mod tests {
             ) -> Result<IntentOutput, IntentError> {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 if input.get("hold").and_then(Value::as_bool) == Some(true) {
+                    self.arrived.add_permits(1);
                     let permit = self.release.acquire().await.unwrap();
-                    drop(permit);
+                    permit.forget();
                 }
                 Ok(IntentOutput::markdown("handled"))
             }
@@ -382,10 +399,12 @@ mod tests {
         )
         .unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
+        let arrived = Arc::new(Semaphore::new(0));
         let release = Arc::new(Semaphore::new(0));
         let router = Arc::new(IntentRouter::new(
             vec![Box::new(QuotaHandler {
                 calls: calls.clone(),
+                arrived: arrived.clone(),
                 release: release.clone(),
             })],
             Arc::new(MockIntervalsClient::default()),
@@ -406,10 +425,12 @@ mod tests {
             .await
             .unwrap();
 
-        let mut active = Vec::new();
+        let mut active = JoinSet::new();
+        // Accumulate in-flight operations without racing SQLite writers. The
+        // quota applies to active handlers, regardless of reservation order.
         for index in 0..ACTIVE_PER_TENANT_LIMIT {
             let router = router.clone();
-            active.push(tokio::spawn(async move {
+            active.spawn(async move {
                 router
                     .route_with_base_url(
                         "quota_test",
@@ -419,15 +440,16 @@ mod tests {
                         Some("jwt-a"),
                     )
                     .await
-            }));
-        }
-        tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            while calls.load(Ordering::SeqCst) < ACTIVE_PER_TENANT_LIMIT + 1 {
-                tokio::task::yield_now().await;
+            });
+            tokio::select! {
+                arrival = tokio::time::timeout(std::time::Duration::from_secs(30), arrived.acquire()) => {
+                    arrival.expect("tenant A mutation should reach the handler").unwrap().forget();
+                }
+                early = active.join_next() => {
+                    panic!("tenant A mutation completed before release: {early:?}");
+                }
             }
-        })
-        .await
-        .expect("all tenant A mutations should reach the handler");
+        }
 
         let overflow = router
             .route_with_base_url(
@@ -485,9 +507,9 @@ mod tests {
         assert_eq!(replay.content, completed.content);
         assert_eq!(calls.load(Ordering::SeqCst), ACTIVE_PER_TENANT_LIMIT + 3);
 
-        release.add_permits(ACTIVE_PER_TENANT_LIMIT);
-        for task in active {
-            assert!(task.await.unwrap().is_ok());
+        for _ in 0..ACTIVE_PER_TENANT_LIMIT {
+            release.add_permits(1);
+            assert!(active.join_next().await.unwrap().unwrap().is_ok());
         }
     }
 
