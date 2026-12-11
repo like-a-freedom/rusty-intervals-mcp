@@ -47,9 +47,11 @@ Internal execution      — typed Intervals.icu client and optional dynamic disp
 ```
 
 The MCP capability boundary is intentionally smaller than the internal execution layer:
-`tools/list` returns exactly the nine curated intent tools. OpenAPI operation ids are
-private implementation capabilities used by server-owned orchestration and are neither
-listed nor accepted as `tools/call` names.
+`tools/list` returns the nine curated intent tools plus (when `MCP_READ_ONLY_QUERY_ENABLED`
+is enabled, the default) `discover_raw_data` and `query_raw_data` as a strictly `GET`-only,
+JSON-only, credential-redacted, 48 KB-capped read fallback. OpenAPI operation ids remain
+private implementation capabilities and are neither listed as individual MCP tools nor
+accepted as `tools/call` names. See [ADR-0013](adr/0013-read-only-dynamic-query-seam.md).
 
 Authentication runs **before** the `/mcp` governor, so missing or rejected JWTs do not reach its rate limiter. `/auth` and `/ui` have separate peer-IP buckets; `/health` and `/metrics` use neither the MCP JWT middleware nor a governor. See [rate limiting](HTTP_RELIABILITY.md#rate-limiting) for actual refill intervals.
 
@@ -100,6 +102,7 @@ The standard HTTP server publishes Prometheus metrics at `GET /metrics`; STDIO d
 | Idempotency | `mcp_idempotency_total{result}` |
 | Mutation journal | `mcp_operation_journal_errors_total`, `mcp_operation_journal_quota_rejections_total{quota}`, `mcp_operation_journal_unknown_operations`, `mcp_operation_journal_oldest_unknown_age_seconds` |
 | Dynamic dispatch | `mcp_dynamic_dispatch_total{method, outcome}` |
+| Read-only query seam | `mcp_raw_query_total{tool, outcome}` |
 
 HTTP metrics use the matched route template (or `unknown`), not the raw URL. The active gauge and latency histogram track requests until a response is produced, not the lifetime of a streaming response. UI actions also use `mcp_ui_action_total{action}` (without the `intervals_icu_` prefix).
 

@@ -8,7 +8,7 @@ A high-performance **Rust MCP server for Intervals.icu** designed around one ide
 ![Rust](https://img.shields.io/badge/rust-stable-orange.svg)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 
-> **Public contract:** 9 high-level intents + 1 resource  
+> **Public contract:** 9 high-level intents + 2 read-only raw query seam tools (`discover_raw_data`, `query_raw_data`) + 1 resource  
 > **Internal execution layer:** dynamic OpenAPI runtime that stays aligned with Intervals.icu  
 > **Design goal:** respect the agent's context window and return decision-ready coaching context
 
@@ -59,14 +59,14 @@ In other words: **dynamic under the hood, curated at the boundary**.
 
 ### 1. Intent-driven public interface
 
-The LLM sees **9 high-level intents** such as `analyze_training` or `modify_training`, not dozens of endpoint-shaped tools.
+The LLM sees **9 high-level intents** such as `analyze_training` or `modify_training`, plus two strictly read-only fallback tools (`discover_raw_data` and `query_raw_data`), rather than dozens of endpoint-shaped tools.
 
 ### 2. Dynamic OpenAPI runtime retained internally
 
-This is not a hand-maintained wrapper that goes stale. The server still loads the Intervals.icu OpenAPI spec dynamically and uses it as the execution layer behind the intent orchestration.
+This is not a hand-maintained wrapper that goes stale. The server still loads the Intervals.icu OpenAPI spec dynamically and uses it as the execution layer behind the intent orchestration and the read-only query seam.
 
-Those endpoint operations are private implementation capabilities: they are never returned
-by MCP `tools/list` and cannot be invoked by their operation ids through `tools/call`.
+Individual endpoint operations are private implementation capabilities: they are never returned
+by MCP `tools/list` and cannot be invoked directly by their operation ids through `tools/call`. Instead, `discover_raw_data` searches/inspects eligible `GET` operations and `query_raw_data` executes one `GET` operation with athlete ID auto-injection, credential redaction, array pagination, field projection, and a 48 KB response cap.
 
 ### 3. Token-efficiency by default
 
@@ -170,6 +170,17 @@ The public MCP contract is intentionally small and stable.
 | `manage_gear` | List, add, or retire gear | ✅ | “How much mileage is on my shoes?” |
 | `analyze_race` | Post-race analysis and follow-up guidance | ❌ | “How did my 50K go?” |
 | `track_progress` | Detect plateaus, surface TID drift, and rank coaching hypotheses | ❌ | “Why have I stopped improving?” |
+
+### Read-only dynamic query seam
+
+Enabled by default (`MCP_READ_ONLY_QUERY_ENABLED=true`; set to `false` or `0` to expose only the 9 curated intents):
+
+| Tool | Purpose | Mutating | Example ask |
+|---|---|---|---:|---|
+| `discover_raw_data` | Search eligible read-only (`GET`) Intervals.icu operations or inspect one operation's params and response fields | ❌ | “Which endpoint returns activity weather or power curves?” |
+| `query_raw_data` | Execute one discovered `GET` operation with field projection (`fields`), array pagination (`offset`/`limit`), credential redaction, and a 48 KB response cap | ❌ | “Fetch `gear.name` and weather fields for yesterday’s activity” |
+
+All mutations (`POST`/`PUT`/`PATCH`/`DELETE`), binary/file downloads (`.fit`, `.gpx`, `.csv`, `.zip`), non-JSON suffixes, and secret fields (`icu_api_key`, tokens, passwords) are blocked by policy at the seam.
 
 ### Resource
 
@@ -582,6 +593,7 @@ Optional authentication via `PROMETHEUS_METRICS_TOKEN` env var:
 | **Auth & Security** | `intervals_icu_mcp_tokens_issued_total{source}`, `intervals_icu_mcp_token_verifications_total{status}`, `intervals_icu_mcp_auth_failures_total{reason}` |
 | **Active Usage** | `intervals_icu_mcp_active_athletes` (gauge, no athlete ID label) |
 | **Mutation Journal** | `intervals_icu_mcp_operation_journal_errors_total`, `intervals_icu_mcp_operation_journal_quota_rejections_total{quota}`, `intervals_icu_mcp_operation_journal_unknown_operations`, `intervals_icu_mcp_operation_journal_oldest_unknown_age_seconds` |
+| **Read-Only Query Seam** | `intervals_icu_mcp_raw_query_total{tool,outcome}` (`discover_raw_data` / `query_raw_data`; outcomes: `success`, `policy_denied`, `too_large`, `validation_error`, `upstream_error`, `registry_unavailable`) |
 
 The journal metrics count storage errors and rejected reservations, and expose the total number and oldest age of unresolved unknown outcomes. The `quota` label uses only fixed values (`active_per_tenant`, `unknown_per_tenant`, `unresolved_global`, `completed_per_tenant`); tenant, token and operation identifiers are never metric labels. The unknown count and oldest timestamp are refreshed from SQLite at startup and after an operation becomes unknown. Each scrape calculates the age from that timestamp, so the gauge keeps advancing when the server is idle.
 
@@ -669,6 +681,7 @@ back to the typed client.
 | `INTERVALS_ICU_BASE_URL` | `https://intervals.icu` | Base URL for the upstream API |
 | `INTERVALS_ICU_OPENAPI_SPEC` | unset | Explicit OpenAPI source (HTTP(S) URL or local file) |
 | `INTERVALS_ICU_SPEC_REFRESH_SECS` | `300` | Refresh cadence for the cached OpenAPI runtime |
+| `MCP_READ_ONLY_QUERY_ENABLED` | `true` | Expose `discover_raw_data` and `query_raw_data` alongside the 9 curated intents; set to `0` or `false` to disable |
 | `INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED` | unset | When set to `1`/`true`, wraps the typed upstream client in `DynamicClientAdapter` so mapped `IntervalsClient` methods can dispatch through the live OpenAPI runtime. The adapter-only `get_athlete_training_plan` method is not called by a production handler. See ADR-0001. Default off — no behaviour change. |
 | `RUST_LOG` | `info` | Log level filter (standard `RUST_LOG` directives); noisy internals pinned to `warn` |
 | `RUST_LOG_FORMAT` | text | Set to `json` for structured one-JSON-object-per-line records; anything else gives dense single-line text with UTC millisecond timestamps |
@@ -687,14 +700,15 @@ back to the typed client.
 
 ### OpenAPI runtime behavior
 
-If `INTERVALS_ICU_OPENAPI_SPEC` is **unset**, the runtime:
+If `INTERVALS_ICU_OPENAPI_SPEC` is **unset**, the runtime uses a three-tier fallback chain:
 
-1. fetches `${INTERVALS_ICU_BASE_URL}/api/v1/docs`
-2. builds the internal registry dynamically
-3. keeps a cached version in memory
-4. falls back to a local `docs/intervals_icu_api.json` at the build-time source-tree path if remote loading fails and that file exists; it is not tracked, embedded, or bundled in the container images
+1. fetches `${INTERVALS_ICU_BASE_URL}/api/v1/docs` (reporting `spec_source: "live"`)
+2. falls back to a build-time bundled OpenAPI spec if compiled with `INTERVALS_ICU_FETCH_SPEC_AT_BUILD=1` (enabled in `Dockerfile`, reporting `spec_source: "bundled_fallback"`)
+3. falls back to a local `docs/intervals_icu_api.json` at the build-time source-tree path if that file exists (reporting `spec_source: "local_fallback"`)
 
-If `INTERVALS_ICU_OPENAPI_SPEC` is **set explicitly**, that source becomes authoritative and failures are surfaced instead of silently switching to a different spec.
+When any tier succeeds, the parsed registry is cached in memory and refreshed on `INTERVALS_ICU_SPEC_REFRESH_SECS`.
+
+If `INTERVALS_ICU_OPENAPI_SPEC` is **set explicitly**, that source becomes authoritative (`spec_source: "configured"`) and failures are surfaced instead of silently switching to a different spec.
 
 This gives the project the best of both worlds:
 
