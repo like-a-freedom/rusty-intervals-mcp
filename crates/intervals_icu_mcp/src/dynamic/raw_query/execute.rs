@@ -443,8 +443,7 @@ fn find_missing_required_param(
         .input_schema
         .get("required")
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
+        .map_or_default(|arr| arr.iter().filter_map(Value::as_str).collect());
 
     for spec in &op.params {
         if spec.auto_injected || is_format_suffix_param(&spec.name) {
@@ -484,8 +483,7 @@ fn collect_sample_keys(data: &Value) -> Vec<String> {
         Value::Array(items) => items.iter().find_map(Value::as_object),
         _ => None,
     };
-    obj.map(|map| map.keys().take(MAX_SAMPLE_KEYS).cloned().collect())
-        .unwrap_or_default()
+    obj.map_or_default(|map| map.keys().take(MAX_SAMPLE_KEYS).cloned().collect())
 }
 
 #[cfg(test)]

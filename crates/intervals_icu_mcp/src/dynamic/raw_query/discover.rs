@@ -157,16 +157,12 @@ pub fn execute_discover_raw_data(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase);
-    let query_tokens: Vec<String> = input
-        .query
-        .as_deref()
-        .map(|q| {
-            q.split_whitespace()
-                .map(str::to_ascii_lowercase)
-                .filter(|t| !t.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+    let query_tokens: Vec<String> = input.query.as_deref().map_or_default(|q| {
+        q.split_whitespace()
+            .map(str::to_ascii_lowercase)
+            .filter(|t| !t.is_empty())
+            .collect()
+    });
 
     let matched: Vec<&DynamicOperation> = eligible_ops
         .into_iter()
@@ -282,14 +278,13 @@ fn summarize_operation(op: &DynamicOperation) -> DiscoverOperationSummary {
     let required_set: BTreeSet<String> = schema
         .get("required")
         .and_then(Value::as_array)
-        .map(|arr| {
+        .map_or_default(|arr| {
             arr.iter()
                 .filter_map(Value::as_str)
                 .filter(|name| !is_format_suffix_param(name))
                 .map(ToOwned::to_owned)
                 .collect()
-        })
-        .unwrap_or_default();
+        });
 
     let mut required_params = Vec::new();
     let mut optional_params = Vec::new();

@@ -4,9 +4,9 @@ use std::process::Command;
 const DEFAULT_SPEC_URL: &str = "https://intervals.icu/api/v1/docs";
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=INTERVALS_ICU_FETCH_SPEC_AT_BUILD");
-    println!("cargo:rerun-if-env-changed=INTERVALS_ICU_BUILD_SPEC_URL");
-    println!("cargo:rustc-check-cfg=cfg(has_bundled_openapi_spec)");
+    println!("cargo::rerun-if-env-changed=INTERVALS_ICU_FETCH_SPEC_AT_BUILD");
+    println!("cargo::rerun-if-env-changed=INTERVALS_ICU_BUILD_SPEC_URL");
+    println!("cargo::rustc-check-cfg=cfg(has_bundled_openapi_spec)");
 
     let fetch_enabled = std::env::var("INTERVALS_ICU_FETCH_SPEC_AT_BUILD")
         .ok()
@@ -24,7 +24,7 @@ fn main() {
         panic!("INTERVALS_ICU_FETCH_SPEC_AT_BUILD=1 failed for {url}: {err}");
     }
 
-    println!("cargo:rustc-cfg=has_bundled_openapi_spec");
+    println!("cargo::rustc-cfg=has_bundled_openapi_spec");
 }
 
 fn fetch_and_validate_spec(url: &str, dest: &Path) -> Result<(), String> {
@@ -49,11 +49,9 @@ fn fetch_via_curl(url: &str, dest: &Path) -> Result<(), String> {
         ])
         .status()
         .map_err(|e| format!("curl launch error: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("curl exited with status {status}"))
-    }
+    status
+        .success()
+        .ok_or_else(|| format!("curl exited with status {status}"))
 }
 
 fn fetch_via_python(url: &str, dest: &Path) -> Result<(), String> {
@@ -63,11 +61,9 @@ fn fetch_via_python(url: &str, dest: &Path) -> Result<(), String> {
         .args(["-c", script, url, dest_str])
         .status()
         .map_err(|e| format!("python3 launch error: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("python3 exited with status {status}"))
-    }
+    status
+        .success()
+        .ok_or_else(|| format!("python3 exited with status {status}"))
 }
 
 fn validate_spec_json(dest: &Path) -> Result<(), String> {
@@ -81,11 +77,9 @@ fn validate_spec_json(dest: &Path) -> Result<(), String> {
         Ok(status) => Err(format!("OpenAPI JSON validation failed with {status}")),
         Err(_) => {
             let raw = std::fs::read_to_string(dest).map_err(|e| format!("read error: {e}"))?;
-            if raw.trim_start().starts_with('{') && raw.contains("\"paths\"") {
-                Ok(())
-            } else {
-                Err("downloaded OpenAPI spec does not contain a JSON 'paths' object".to_string())
-            }
+            (raw.trim_start().starts_with('{') && raw.contains("\"paths\"")).ok_or_else(|| {
+                "downloaded OpenAPI spec does not contain a JSON 'paths' object".to_string()
+            })
         }
     }
 }
