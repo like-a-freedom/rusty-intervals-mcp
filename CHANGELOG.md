@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-11
+
+### Added
+- Read-only dynamic query seam (`discover_raw_data` and `query_raw_data`, ADR-0013), enabled by default (`MCP_READ_ONLY_QUERY_ENABLED=true`). Searches the internal OpenAPI registry by intent, path, or tag and executes `GET`-only JSON queries with parameter validation, dot-path field projection, case-insensitive sensitive-key redaction, binary-response denial, and 48 KB payload/error caps.
+- Tiered OpenAPI spec fallback (live -> cached -> optional build-time bundle via `INTERVALS_ICU_FETCH_SPEC_AT_BUILD=1` -> embedded spec) and `raw_query` metrics (`validation_error` vs `upstream_error`, `spec_source`).
+- Period session table (`include_sessions`) and real two-window power-curve comparison in `analyze_training`.
+- 7-day daily wellness table and extended wellness metrics in `assess_recovery`.
+
+### Changed
+- Removed the 30-day period lookback cap in `analyze_training` and expanded the `analyze_race` `last_race` search window from 60 to 365 days.
+- Tightened MCP tool descriptions, schemas, and server instructions to reduce token overhead while preserving tool contracts.
+- Updated workspace dependencies to latest including `rmcp` 3.13.0, `rusqlite` 0.44.0, `reqwest` 0.13.5, `tokio` 1.54.1, `axum` 0.8.9, and `metrics` 0.25.1 (protocol compatibility and MSRV 1.99 unchanged). The independently versioned client crate is now `2.19.1`.
+
+### Fixed
+- `IntervalsClient::get_activity_candidates` default fallback now derives `days_back` from the requested local date instead of hardcoding 30 days.
+- `analyze_training` single-workout detail now maps terrain and extended execution fields accurately.
+
 ## [3.2.0] - 2026-12-11
 
 ### Added
