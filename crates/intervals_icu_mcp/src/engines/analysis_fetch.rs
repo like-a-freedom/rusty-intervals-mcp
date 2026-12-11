@@ -58,6 +58,9 @@ pub struct PeriodFetchRequest {
     /// bounded historical profile retrieval required for the endurance
     /// evidence report. Always false for summary-mode period analysis.
     pub include_endurance_evidence: bool,
+    /// When true and power/cycling data exists in the period, fetch athlete
+    /// activity power curves for real period-over-period anchor comparison.
+    pub include_power_curves: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +116,8 @@ pub struct FetchedAnalysisData {
     pub hr_histogram: Option<Value>,
     pub power_histogram: Option<Value>,
     pub pace_histogram: Option<Value>,
+    pub power_curves: Option<Value>,
+    pub power_curves_state: SourceFetchState,
     pub intervals_state: SourceFetchState,
     pub streams_state: SourceFetchState,
     /// Historical ride activities scanned for endurance evidence.

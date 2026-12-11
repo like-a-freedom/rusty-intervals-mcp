@@ -99,6 +99,10 @@ impl IntentHandler for AnalyzeTrainingHandler {
                     "default": false,
                     "description": "Include power/HR/pace histograms. Only valid when target_type is 'single'."
                 },
+                "include_sessions": {
+                    "type": "boolean",
+                    "description": "Include a compact table of activities in the period (date, id, name, type, duration, distance, load, avg HR). Capped at 60 rows; defaults to true when analysis_type is 'detailed', false for 'summary'."
+                },
                 "metrics": {
                     "type": "array",
                     "items": {"type": "string"},

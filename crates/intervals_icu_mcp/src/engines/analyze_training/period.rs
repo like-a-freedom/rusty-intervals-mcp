@@ -70,6 +70,7 @@ pub(crate) async fn fetch_period_stats(
             include_activity_details: true,
             include_comparison_window: false,
             include_endurance_evidence: false,
+            include_power_curves: false,
         },
     )
     .await
@@ -157,6 +158,7 @@ pub async fn analyze_period(
             include_activity_details: true,
             include_comparison_window: true,
             include_endurance_evidence: request.analysis_type != "summary",
+            include_power_curves: request.analysis_type != "summary",
         },
     )
     .await
@@ -232,6 +234,7 @@ pub async fn analyze_period(
         start: request.start,
         end: request.end,
         analysis_type: request.analysis_type,
+        include_sessions: request.include_sessions,
         filter: request.description_filter,
         requested: request.requested,
         fetched,

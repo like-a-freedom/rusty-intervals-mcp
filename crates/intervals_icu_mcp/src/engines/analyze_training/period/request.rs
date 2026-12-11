@@ -12,6 +12,7 @@ pub(super) struct PeriodRequest {
     pub(super) end: String,
     pub(super) requested: Vec<String>,
     pub(super) analysis_type: String,
+    pub(super) include_sessions: bool,
     pub(super) description_filter: Option<String>,
     pub(super) window: AnalysisWindow,
     pub(super) previous_window: AnalysisWindow,
@@ -43,6 +44,10 @@ pub(super) fn parse_period_request(input: &Value) -> Result<PeriodRequest, Inten
         .and_then(Value::as_str)
         .unwrap_or("detailed")
         .to_string();
+    let include_sessions = input
+        .get("include_sessions")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| analysis_type == "detailed");
     let include_histograms = input
         .get("include_histograms")
         .and_then(Value::as_bool)
@@ -68,6 +73,7 @@ pub(super) fn parse_period_request(input: &Value) -> Result<PeriodRequest, Inten
         end,
         requested,
         analysis_type,
+        include_sessions,
         description_filter,
         window,
         previous_window,

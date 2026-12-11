@@ -48,6 +48,7 @@ pub struct PeriodReport {
     pub start: String,
     pub end: String,
     pub analysis_type: String,
+    pub include_sessions: bool,
     pub filter: Option<String>,
     pub requested: Vec<String>,
     pub fetched: crate::engines::analysis_fetch::FetchedAnalysisData,

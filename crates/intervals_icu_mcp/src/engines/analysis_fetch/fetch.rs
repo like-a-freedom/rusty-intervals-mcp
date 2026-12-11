@@ -207,11 +207,87 @@ pub async fn fetch_period_data(
         fetched.comparison_activities = fetched.activities.clone();
     }
 
+    if request.include_power_curves
+        && let Some(sport) =
+            detect_power_curve_sport(&fetched.activities, &fetched.activity_details)
+    {
+        let days_back = (today - required_start).num_days().max(1) as i32 + 1;
+        match client.get_power_curves(Some(days_back), sport).await {
+            Ok(payload) => {
+                let has_curves = payload
+                    .get("curves")
+                    .and_then(Value::as_array)
+                    .is_some_and(|curves| !curves.is_empty());
+                if has_curves {
+                    fetched.power_curves = Some(payload);
+                    fetched.power_curves_state = SourceFetchState::Available;
+                } else {
+                    fetched.power_curves_state = SourceFetchState::Empty;
+                }
+            }
+            Err(error) => {
+                tracing::debug!(error = %error, sport, "Activity power curves unavailable");
+                fetched.power_curves_state = SourceFetchState::Failed {
+                    reason: error.to_string(),
+                };
+            }
+        }
+    }
+
     if request.include_endurance_evidence {
         super::collect_endurance_evidence(client, request, &mut fetched).await;
     }
 
     Ok(fetched)
+}
+
+fn detect_power_curve_sport(
+    activities: &[ActivitySummary],
+    details: &std::collections::HashMap<String, Value>,
+) -> Option<&'static str> {
+    let mut has_cycling = false;
+    let mut has_running_power = false;
+
+    for activity in activities {
+        if crate::engines::interval_analysis::is_planned_workout_id(&activity.id) {
+            continue;
+        }
+        let Some(detail) = details.get(&activity.id).and_then(Value::as_object) else {
+            continue;
+        };
+        let activity_type = detail.get("type").and_then(Value::as_str).unwrap_or("");
+        let has_power = detail
+            .get("average_watts")
+            .and_then(Value::as_f64)
+            .is_some()
+            || detail
+                .get("icu_weighted_avg_watts")
+                .and_then(Value::as_f64)
+                .is_some()
+            || detail.get("device_watts").and_then(Value::as_bool) == Some(true);
+
+        if matches!(
+            activity_type,
+            "Ride" | "VirtualRide" | "MountainBikeRide" | "GravelRide" | "EBikeRide"
+        ) {
+            has_cycling = true;
+            if has_power {
+                return Some("Ride");
+            }
+        } else if has_power && matches!(activity_type, "Run" | "TrailRun" | "VirtualRun") {
+            has_running_power = true;
+        } else if has_power {
+            has_cycling = true;
+        }
+    }
+
+    if has_cycling {
+        Some("Ride")
+    } else if has_running_power {
+        Some("Run")
+    } else {
+        None
+    }
 }
 
 pub async fn fetch_recovery_data(

@@ -2903,3 +2903,346 @@ async fn analyze_single_multiple_activities_hint_shows_activity_id() {
         "expected activity_id retry hint in output: {rendered}"
     );
 }
+
+// ── Task 1.2: period session listing & real power-curve comparison ─
+
+#[test]
+fn test_input_schema_includes_include_sessions_boolean() {
+    let handler = AnalyzeTrainingHandler::new();
+    let schema = handler.input_schema();
+    let props = schema["properties"].as_object().unwrap();
+    let include_sessions = props
+        .get("include_sessions")
+        .expect("include_sessions property should exist");
+    assert_eq!(include_sessions["type"], "boolean");
+}
+
+#[tokio::test]
+async fn analyze_period_detailed_renders_sessions_table_and_honors_override() {
+    let client = Arc::new(
+        MockIntervalsClient::builder()
+            .with_activities(vec![ActivitySummary {
+                id: "s-1".into(),
+                name: Some("Tempo Ride".into()),
+                start_date_local: "2026-03-03T07:30:00".into(),
+                moving_time: Some(3600),
+                distance: Some(32500.0),
+                training_load: Some(74),
+                ..Default::default()
+            }])
+            .with_activity_detail(
+                "s-1",
+                json!({
+                    "type": "Ride",
+                    "moving_time": 3600,
+                    "distance": 32500.0,
+                    "icu_training_load": 74,
+                    "average_heartrate": 148.0
+                }),
+            ),
+    );
+
+    // Default for detailed is true
+    let detailed = AnalyzeTrainingHandler::new()
+        .execute(
+            json!({
+                "target_type": "period",
+                "period_start": "2026-03-01",
+                "period_end": "2026-03-07",
+                "analysis_type": "detailed"
+            }),
+            client.clone(),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let session_table = detailed.content.iter().find_map(|block| match block {
+        ContentBlock::Table { headers, rows }
+            if headers.first().map(String::as_str) == Some("Date")
+                && headers.get(1).map(String::as_str) == Some("ID") =>
+        {
+            Some((headers, rows))
+        }
+        _ => None,
+    });
+    let (headers, rows) = session_table.expect("detailed period must include Sessions table");
+    assert_eq!(
+        headers,
+        &vec![
+            "Date", "ID", "Name", "Type", "Duration", "Distance", "Load", "Avg HR"
+        ]
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0],
+        vec![
+            "2026-03-03",
+            "s-1",
+            "Tempo Ride",
+            "Ride",
+            "1:00:00",
+            "32.5 km",
+            "74",
+            "148 bpm"
+        ]
+    );
+
+    // Explicit include_sessions: false suppresses it even in detailed mode
+    let suppressed = AnalyzeTrainingHandler::new()
+        .execute(
+            json!({
+                "target_type": "period",
+                "period_start": "2026-03-01",
+                "period_end": "2026-03-07",
+                "analysis_type": "detailed",
+                "include_sessions": false
+            }),
+            client.clone(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !suppressed.content.iter().any(|block| matches!(
+            block,
+            ContentBlock::Table { headers, .. } if headers.get(1).map(String::as_str) == Some("ID")
+        )),
+        "include_sessions: false must suppress session table"
+    );
+
+    // Summary omits by default, honors include_sessions: true
+    let summary_default = AnalyzeTrainingHandler::new()
+        .execute(
+            json!({
+                "target_type": "period",
+                "period_start": "2026-03-01",
+                "period_end": "2026-03-07",
+                "analysis_type": "summary"
+            }),
+            client.clone(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!summary_default.content.iter().any(|block| matches!(
+        block,
+        ContentBlock::Table { headers, .. } if headers.get(1).map(String::as_str) == Some("ID")
+    )));
+
+    let summary_with_sessions = AnalyzeTrainingHandler::new()
+        .execute(
+            json!({
+                "target_type": "period",
+                "period_start": "2026-03-01",
+                "period_end": "2026-03-07",
+                "analysis_type": "summary",
+                "include_sessions": true
+            }),
+            client,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(summary_with_sessions.content.iter().any(|block| matches!(
+        block,
+        ContentBlock::Table { headers, .. } if headers.get(1).map(String::as_str) == Some("ID")
+    )));
+}
+
+#[tokio::test]
+async fn analyze_period_sessions_table_caps_at_60_most_recent_with_disclosure() {
+    let start = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+    let activities: Vec<ActivitySummary> = (0..65)
+        .map(|i| {
+            let d = start + chrono::Duration::days(i);
+            ActivitySummary {
+                id: format!("act-{i:02}"),
+                name: Some(format!("Session {i:02}")),
+                start_date_local: format!("{d}T08:00:00"),
+                moving_time: Some(1800),
+                distance: Some(10_000.0),
+                training_load: Some(40),
+                ..Default::default()
+            }
+        })
+        .collect();
+    let client = Arc::new(MockIntervalsClient::builder().with_activities(activities));
+
+    let output = AnalyzeTrainingHandler::new()
+        .execute(
+            json!({
+                "target_type": "period",
+                "period_start": "2026-01-01",
+                "period_end": "2026-03-31",
+                "analysis_type": "summary",
+                "include_sessions": true
+            }),
+            client,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let rows = output
+        .content
+        .iter()
+        .find_map(|block| match block {
+            ContentBlock::Table { headers, rows }
+                if headers.get(1).map(String::as_str) == Some("ID") =>
+            {
+                Some(rows)
+            }
+            _ => None,
+        })
+        .expect("sessions table");
+    assert_eq!(rows.len(), 60);
+    let ids: Vec<&str> = rows.iter().map(|r| r[1].as_str()).collect();
+    assert!(ids.contains(&"act-64"), "must retain most recent session");
+    assert!(
+        !ids.contains(&"act-00"),
+        "must drop oldest sessions beyond 60"
+    );
+
+    let text = output
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::Markdown { markdown } => Some(markdown.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("60") && text.contains("65"), "{text}");
+    assert!(
+        text.contains("period_start") && text.contains("period_end"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn analyze_period_uses_real_power_curves_for_comparison() {
+    let client = Arc::new(
+        MockIntervalsClient::builder()
+            .with_activities(vec![
+                ActivitySummary {
+                    id: "prev-ride".into(),
+                    name: Some("Prev Ride".into()),
+                    start_date_local: "2026-02-24T08:00:00".into(),
+                    moving_time: Some(3600),
+                    ..Default::default()
+                },
+                ActivitySummary {
+                    id: "cur-ride".into(),
+                    name: Some("Cur Ride".into()),
+                    start_date_local: "2026-03-03T08:00:00".into(),
+                    moving_time: Some(3600),
+                    ..Default::default()
+                },
+            ])
+            .with_activity_detail(
+                "prev-ride",
+                json!({"type": "Ride", "moving_time": 3600, "average_watts": 220.0}),
+            )
+            .with_activity_detail(
+                "cur-ride",
+                json!({"type": "Ride", "moving_time": 3600, "average_watts": 240.0}),
+            )
+            .with_wellness(json!([{"eftp": 280.0, "wPrime": 20000.0}]))
+            .with_power_curves(json!({
+                "secs": [30, 60, 300, 1200, 3600],
+                "curves": [
+                    {
+                        "id": "prev-ride",
+                        "start_date_local": "2026-02-24T08:00:00",
+                        "watts": [500, 400, 320, 280, 240]
+                    },
+                    {
+                        "id": "cur-ride",
+                        "start_date_local": "2026-03-03T08:00:00",
+                        "watts": [520, 420, 352, 308, 252]
+                    }
+                ]
+            })),
+    );
+
+    let output = AnalyzeTrainingHandler::new()
+        .execute(
+            json!({
+                "target_type": "period",
+                "period_start": "2026-03-01",
+                "period_end": "2026-03-07",
+                "analysis_type": "detailed"
+            }),
+            client,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let markdown = output
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::Markdown { markdown } => Some(markdown.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        markdown.contains("Power Curve Comparison"),
+        "expected Power Curve Comparison block:\n{markdown}"
+    );
+    assert!(
+        markdown.contains("20m: +10.0%"),
+        "expected +10.0% 20m delta from real power curves:\n{markdown}"
+    );
+}
+
+#[tokio::test]
+async fn analyze_period_power_curves_degrades_cleanly_when_unavailable() {
+    let client = Arc::new(
+        MockIntervalsClient::builder()
+            .with_activities(vec![ActivitySummary {
+                id: "cur-ride".into(),
+                name: Some("Cur Ride".into()),
+                start_date_local: "2026-03-03T08:00:00".into(),
+                moving_time: Some(3600),
+                ..Default::default()
+            }])
+            .with_activity_detail(
+                "cur-ride",
+                json!({"type": "Ride", "moving_time": 3600, "average_watts": 240.0}),
+            )
+            .with_wellness(json!([{"eftp": 280.0, "wPrime": 20000.0}]))
+            .with_power_curves_error("unavailable"),
+    );
+
+    let output = AnalyzeTrainingHandler::new()
+        .execute(
+            json!({
+                "target_type": "period",
+                "period_start": "2026-03-01",
+                "period_end": "2026-03-07",
+                "analysis_type": "detailed"
+            }),
+            client,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let markdown = output
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::Markdown { markdown } => Some(markdown.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        markdown.contains("Power Curve Comparison") && markdown.contains("unavailable"),
+        "expected explicit unavailable note for power curves:\n{markdown}"
+    );
+}

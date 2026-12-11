@@ -263,6 +263,39 @@ pub(crate) fn interval_sessions_blocks(rows: Vec<Vec<String>>) -> Vec<ContentBlo
     ]
 }
 
+pub(crate) fn period_sessions_blocks(
+    rows: Vec<Vec<String>>,
+    total_sessions: usize,
+    cap: usize,
+) -> Vec<ContentBlock> {
+    let mut blocks = vec![ContentBlock::markdown("Sessions".to_string())];
+    if total_sessions > cap {
+        blocks.push(ContentBlock::markdown(format!(
+            "  Showing {cap} most recent of {total_sessions} sessions. Narrow period_start and period_end to inspect earlier sessions."
+        )));
+    }
+    blocks.push(ContentBlock::table(
+        vec![
+            "Date".into(),
+            "ID".into(),
+            "Name".into(),
+            "Type".into(),
+            "Duration".into(),
+            "Distance".into(),
+            "Load".into(),
+            "Avg HR".into(),
+        ],
+        rows,
+    ));
+    blocks
+}
+
+pub(crate) fn power_curve_unavailable_block(reason: &str) -> ContentBlock {
+    ContentBlock::markdown(format!(
+        "Power Curve Comparison\n  Power curve comparison unavailable: {reason}"
+    ))
+}
+
 pub(crate) fn build_load_data_quality_section(series: &ComparableLoadSeries) -> ContentBlock {
     let mut lines = vec!["Training Load Data Quality".to_string()];
 

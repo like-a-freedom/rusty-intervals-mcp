@@ -213,6 +213,9 @@ pub mod mock {
         pub upcoming_workouts: Option<Value>,
         pub upcoming_workouts_error: Option<IntervalsError>,
         pub upcoming_workouts_calls: Arc<AtomicUsize>,
+        pub power_curves: Option<Value>,
+        pub power_curves_error: Option<String>,
+        pub power_curves_calls: Arc<Mutex<Vec<(Option<i32>, String)>>>,
         /// Injectable error for `get_activity_messages`.
         pub activity_messages_error: Option<IntervalsError>,
         /// Observations shared with the test. `Arc` so the test can keep its own
@@ -344,6 +347,16 @@ pub mod mock {
 
         pub fn with_gear_list(mut self, list: Value) -> Self {
             self.gear_list = Some(list);
+            self
+        }
+
+        pub fn with_power_curves(mut self, curves: Value) -> Self {
+            self.power_curves = Some(curves);
+            self
+        }
+
+        pub fn with_power_curves_error(mut self, error: impl Into<String>) -> Self {
+            self.power_curves_error = Some(error.into());
             self
         }
 
@@ -1868,10 +1881,17 @@ pub mod mock {
 
         async fn get_power_curves(
             &self,
-            _days_back: Option<i32>,
-            _sport: &str,
+            days_back: Option<i32>,
+            sport: &str,
         ) -> Result<Value, IntervalsError> {
-            Ok(json!([]))
+            self.power_curves_calls
+                .lock()
+                .unwrap()
+                .push((days_back, sport.to_string()));
+            if let Some(err) = &self.power_curves_error {
+                return Err(IntervalsError::from_status(503, err.clone()));
+            }
+            Ok(self.power_curves.clone().unwrap_or_else(|| json!([])))
         }
 
         async fn get_gap_histogram(&self, _activity_id: &str) -> Result<Value, IntervalsError> {

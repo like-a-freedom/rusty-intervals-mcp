@@ -18,6 +18,7 @@ pub(crate) fn render_period(report: PeriodReport) -> IntentOutput {
         start,
         end,
         analysis_type,
+        include_sessions,
         filter,
         requested,
         fetched,
@@ -90,6 +91,7 @@ pub(crate) fn render_period(report: PeriodReport) -> IntentOutput {
             period: &period_activities,
             previous_period: &previous_activities,
             fetched: &fetched,
+            window: &window,
         };
         power::append_power_curve_section(&mut content, &mut period_context, &power_input);
         power::append_cp_diagnostics_section(&mut content, &period_context);
@@ -107,6 +109,7 @@ pub(crate) fn render_period(report: PeriodReport) -> IntentOutput {
         &mut content,
         &sessions::SessionSectionsInput {
             analysis_type,
+            include_sessions,
             description_filter,
             period: &period_activities,
             fetched: &fetched,

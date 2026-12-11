@@ -528,6 +528,7 @@ async fn fetch_period_data_reuses_single_upcoming_fetch_for_calendar_and_planned
         include_activity_details: false,
         include_comparison_window: false,
         include_endurance_evidence: false,
+        include_power_curves: false,
     };
 
     let fetched = fetch_period_data(&client as &dyn IntervalsClient, &request)
@@ -571,6 +572,7 @@ async fn period_fetch_retains_all_in_window_activities() {
         include_activity_details: false,
         include_comparison_window: false,
         include_endurance_evidence: false,
+        include_power_curves: false,
     };
 
     let fetched = fetch_period_data(&client as &dyn IntervalsClient, &request)
@@ -594,6 +596,7 @@ async fn period_fetch_requests_complete_historical_activity_list() {
         include_activity_details: false,
         include_comparison_window: false,
         include_endurance_evidence: false,
+        include_power_curves: false,
     };
 
     fetch_period_data(&client as &dyn IntervalsClient, &request)
@@ -621,6 +624,7 @@ async fn period_fetch_limits_details_to_required_window() {
         include_activity_details: true,
         include_comparison_window: false,
         include_endurance_evidence: false,
+        include_power_curves: false,
     };
 
     let fetched = fetch_period_data(&client as &dyn IntervalsClient, &request)
@@ -651,6 +655,7 @@ async fn period_fetch_reports_partial_detail_coverage() {
         include_activity_details: true,
         include_comparison_window: false,
         include_endurance_evidence: false,
+        include_power_curves: false,
     };
 
     let fetched = fetch_period_data(&client as &dyn IntervalsClient, &request)
@@ -678,6 +683,7 @@ async fn fetch_period_data_degrades_gracefully_when_upcoming_workouts_are_rate_l
         include_activity_details: false,
         include_comparison_window: false,
         include_endurance_evidence: false,
+        include_power_curves: false,
     };
 
     let fetched = fetch_period_data(&client as &dyn IntervalsClient, &request)
@@ -707,6 +713,7 @@ fn historical_period_lookback_is_anchored_to_today() {
         include_activity_details: false,
         include_comparison_window: false,
         include_endurance_evidence: false,
+        include_power_curves: false,
     };
 
     let (start, end) = required_activity_window(&request);
@@ -725,6 +732,7 @@ fn comparison_fetch_includes_the_full_previous_window() {
         include_activity_details: false,
         include_comparison_window: true,
         include_endurance_evidence: false,
+        include_power_curves: false,
     };
 
     let (start, end) = required_activity_window(&request);
@@ -742,6 +750,7 @@ fn period_fetch_request_clone() {
         include_activity_details: true,
         include_comparison_window: false,
         include_endurance_evidence: false,
+        include_power_curves: false,
     };
     let _cloned = request.clone();
 }
@@ -756,6 +765,7 @@ fn period_fetch_request_debug() {
         include_activity_details: true,
         include_comparison_window: false,
         include_endurance_evidence: false,
+        include_power_curves: false,
     };
     let debug_str = format!("{:?}", request);
     assert!(debug_str.contains("PeriodFetchRequest"));
