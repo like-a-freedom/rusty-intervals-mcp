@@ -51,6 +51,14 @@ impl IntentHandler for TrackProgressHandler {
         "track_progress"
     }
 
+    fn title(&self) -> &'static str {
+        "Track Training Progress"
+    }
+
+    fn annotations(&self) -> crate::intents::ToolAnnotationsSpec {
+        crate::intents::ToolAnnotationsSpec::read_only_open_world()
+    }
+
     fn description(&self) -> &'static str {
         "Detect plateaus over one trailing 4-24 week window and rank root-cause hypotheses from CTL, \
          ACWR/monotony/strain, HRV, TID drift, and a Fitness Snapshot.\n\n\

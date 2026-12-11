@@ -88,6 +88,14 @@ impl IntentHandler for ManageProfileHandler {
         "manage_profile"
     }
 
+    fn title(&self) -> &'static str {
+        "Manage Athlete Profile & Thresholds"
+    }
+
+    fn annotations(&self) -> crate::intents::ToolAnnotationsSpec {
+        crate::intents::ToolAnnotationsSpec::destructive_open_world()
+    }
+
     fn description(&self) -> &'static str {
         "Manages athlete profile, zones, thresholds, and fitness metrics (view or update AeT/LT thresholds). \
          Requires `idempotency_token` for `update_thresholds`."

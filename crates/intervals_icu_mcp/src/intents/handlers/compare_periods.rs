@@ -26,6 +26,14 @@ impl IntentHandler for ComparePeriodsHandler {
         "compare_periods"
     }
 
+    fn title(&self) -> &'static str {
+        "Compare Training Periods"
+    }
+
+    fn annotations(&self) -> crate::intents::ToolAnnotationsSpec {
+        crate::intents::ToolAnnotationsSpec::read_only_open_world()
+    }
+
     fn description(&self) -> &'static str {
         "Compare two training periods (volume, time, distance, elevation, count, TSS, pace, HR, intensity, zones, ETVS). \
          Periods are auto-ordered by start date; Δ reports (later - earlier) / earlier and labels follow each period into the table.\n\n\

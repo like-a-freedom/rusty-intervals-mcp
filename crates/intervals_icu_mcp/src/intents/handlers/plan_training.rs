@@ -144,6 +144,14 @@ impl IntentHandler for PlanTrainingHandler {
         "plan_training"
     }
 
+    fn title(&self) -> &'static str {
+        "Plan Training Block"
+    }
+
+    fn annotations(&self) -> crate::intents::ToolAnnotationsSpec {
+        crate::intents::ToolAnnotationsSpec::additive_idempotent_open_world()
+    }
+
     fn description(&self) -> &'static str {
         "Plans training across a date range with periodized phases, +7-10% progression, recovery weeks, \
          calendar conflict checks, Banister TSB forecast, and adaptive fitness/wellness calibration.\n\n\

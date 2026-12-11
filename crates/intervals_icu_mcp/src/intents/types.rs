@@ -123,11 +123,62 @@ impl Default for IdempotencyCache {
     }
 }
 
+/// Protocol-agnostic tool behavior hints mapped to MCP `ToolAnnotations` at the
+/// transport boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolAnnotationsSpec {
+    pub read_only: bool,
+    pub destructive: bool,
+    pub idempotent: bool,
+    pub open_world: bool,
+}
+
+impl ToolAnnotationsSpec {
+    #[must_use]
+    pub const fn new(
+        read_only: bool,
+        destructive: bool,
+        idempotent: bool,
+        open_world: bool,
+    ) -> Self {
+        Self {
+            read_only,
+            destructive,
+            idempotent,
+            open_world,
+        }
+    }
+
+    /// Preset for read-only coaching analysis intents.
+    #[must_use]
+    pub const fn read_only_open_world() -> Self {
+        Self::new(true, false, true, true)
+    }
+
+    /// Preset for additive idempotent write intents (e.g., `plan_training`).
+    #[must_use]
+    pub const fn additive_idempotent_open_world() -> Self {
+        Self::new(false, false, true, true)
+    }
+
+    /// Preset for mutating intents that can modify/delete/retire upstream data.
+    #[must_use]
+    pub const fn destructive_open_world() -> Self {
+        Self::new(false, true, false, true)
+    }
+}
+
 /// Intent handler trait
 #[async_trait::async_trait]
 pub trait IntentHandler: Send + Sync {
     fn name(&self) -> &'static str;
+    fn title(&self) -> &'static str {
+        self.name()
+    }
     fn description(&self) -> &'static str;
+    fn annotations(&self) -> ToolAnnotationsSpec {
+        ToolAnnotationsSpec::read_only_open_world()
+    }
     fn input_schema(&self) -> serde_json::Value;
     async fn execute(
         &self,
@@ -150,9 +201,13 @@ pub trait IntentHandler: Send + Sync {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolDefinition {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub title: Option<String>,
     pub description: String,
     pub input_schema: Value,
     pub output_schema: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub annotations: Option<ToolAnnotationsSpec>,
 }
 
 impl ToolDefinition {
@@ -163,14 +218,26 @@ impl ToolDefinition {
     ) -> Self {
         Self {
             name: name.into(),
+            title: None,
             description: description.into(),
             input_schema,
             output_schema: None,
+            annotations: None,
         }
+    }
+
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
     }
 
     pub fn with_output_schema(mut self, output_schema: Value) -> Self {
         self.output_schema = Some(output_schema);
+        self
+    }
+
+    pub fn with_annotations(mut self, annotations: ToolAnnotationsSpec) -> Self {
+        self.annotations = Some(annotations);
         self
     }
 }

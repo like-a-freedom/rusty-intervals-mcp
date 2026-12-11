@@ -29,6 +29,14 @@ impl IntentHandler for AnalyzeTrainingHandler {
         "analyze_training"
     }
 
+    fn title(&self) -> &'static str {
+        "Analyze Training"
+    }
+
+    fn annotations(&self) -> crate::intents::ToolAnnotationsSpec {
+        crate::intents::ToolAnnotationsSpec::read_only_open_world()
+    }
+
     fn description(&self) -> &'static str {
         "Analyzes training for a single workout or a period. Returns power anchors (eFTP, W', pMax), \
          ESPE durability/bias, W' depletion (WDRM), aerobic decoupling (ISDM), Z2 HR stability, \

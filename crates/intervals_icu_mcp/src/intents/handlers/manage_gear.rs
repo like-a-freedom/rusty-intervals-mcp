@@ -21,6 +21,14 @@ impl IntentHandler for ManageGearHandler {
         "manage_gear"
     }
 
+    fn title(&self) -> &'static str {
+        "Manage Athlete Gear"
+    }
+
+    fn annotations(&self) -> crate::intents::ToolAnnotationsSpec {
+        crate::intents::ToolAnnotationsSpec::destructive_open_world()
+    }
+
     fn description(&self) -> &'static str {
         "Manages athlete gear (view, add, retire) to track shoe mileage, bikes, and wear. \
          Requires `idempotency_token` for `add` and `retire`."

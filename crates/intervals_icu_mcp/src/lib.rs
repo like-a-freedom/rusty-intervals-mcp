@@ -224,15 +224,29 @@ impl IntervalsMcpHandler {
                 .as_ref()
                 .map(|schema| std::sync::Arc::new(schema.as_object().cloned().unwrap_or_default()));
 
+            let title = tool_def
+                .title
+                .clone()
+                .unwrap_or_else(|| tool_def.name.clone());
             let mut tool = rmcp::model::Tool::new(
                 tool_def.name.clone(),
                 tool_def.description.clone(),
                 input_schema_arc,
             )
-            .with_title(tool_def.name.clone());
+            .with_title(title);
 
             if let Some(output_schema) = output_schema_arc {
                 tool = tool.with_raw_output_schema(output_schema);
+            }
+
+            if let Some(ann) = tool_def.annotations {
+                tool = tool.annotate(
+                    rmcp::model::ToolAnnotations::new()
+                        .read_only(ann.read_only)
+                        .destructive(ann.destructive)
+                        .idempotent(ann.idempotent)
+                        .open_world(ann.open_world),
+                );
             }
 
             public_tools.push(tool);
@@ -1606,5 +1620,113 @@ mod tests {
             crate::dynamic::DynamicRuntime::from_env(),
         );
         assert!(handler.tool_count() > 0);
+    }
+
+    #[test]
+    fn public_tools_expose_human_readable_titles_and_exact_annotations() {
+        use intervals_icu_client::IntervalsClient;
+        use std::collections::HashMap;
+        use std::sync::Arc;
+
+        let client: Arc<dyn IntervalsClient> =
+            Arc::new(crate::test_support::mock::MockIntervalsClient::default());
+        let handler = IntervalsMcpHandler::new(client);
+        let tools: HashMap<String, rmcp::model::Tool> = handler
+            .public_tools()
+            .into_iter()
+            .map(|tool| (tool.name.to_string(), tool))
+            .collect();
+
+        let expected = [
+            (
+                "analyze_training",
+                "Analyze Training",
+                true,
+                false,
+                true,
+                true,
+            ),
+            ("analyze_race", "Analyze Race", true, false, true, true),
+            (
+                "assess_recovery",
+                "Assess Recovery",
+                true,
+                false,
+                true,
+                true,
+            ),
+            (
+                "compare_periods",
+                "Compare Training Periods",
+                true,
+                false,
+                true,
+                true,
+            ),
+            (
+                "track_progress",
+                "Track Training Progress",
+                true,
+                false,
+                true,
+                true,
+            ),
+            (
+                "plan_training",
+                "Plan Training Block",
+                false,
+                false,
+                true,
+                true,
+            ),
+            (
+                "modify_training",
+                "Modify Training Calendar",
+                false,
+                true,
+                false,
+                true,
+            ),
+            (
+                "manage_profile",
+                "Manage Athlete Profile & Thresholds",
+                false,
+                true,
+                false,
+                true,
+            ),
+            (
+                "manage_gear",
+                "Manage Athlete Gear",
+                false,
+                true,
+                false,
+                true,
+            ),
+        ];
+
+        for (name, title, read_only, destructive, idempotent, open_world) in expected {
+            let tool = tools
+                .get(name)
+                .unwrap_or_else(|| panic!("missing tool {name}"));
+            assert_eq!(
+                tool.title.as_deref(),
+                Some(title),
+                "unexpected title for {name}"
+            );
+            assert_ne!(tool.title.as_deref(), Some(name));
+            let ann = tool
+                .annotations
+                .as_ref()
+                .unwrap_or_else(|| panic!("missing annotations for {name}"));
+            assert_eq!(ann.read_only_hint, Some(read_only), "{name} read_only");
+            assert_eq!(
+                ann.destructive_hint,
+                Some(destructive),
+                "{name} destructive"
+            );
+            assert_eq!(ann.idempotent_hint, Some(idempotent), "{name} idempotent");
+            assert_eq!(ann.open_world_hint, Some(open_world), "{name} open_world");
+        }
     }
 }

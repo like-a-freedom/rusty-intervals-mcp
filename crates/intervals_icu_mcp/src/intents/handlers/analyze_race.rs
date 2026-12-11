@@ -57,6 +57,14 @@ impl IntentHandler for AnalyzeRaceHandler {
         "analyze_race"
     }
 
+    fn title(&self) -> &'static str {
+        "Analyze Race"
+    }
+
+    fn annotations(&self) -> crate::intents::ToolAnnotationsSpec {
+        crate::intents::ToolAnnotationsSpec::read_only_open_world()
+    }
+
     fn description(&self) -> &'static str {
         "Post-race analysis: results, execution, plan comparison, efficiency factor, aerobic decoupling, \
          segment detection, post-race load, and 5-factor Race Readiness score (0-100). \

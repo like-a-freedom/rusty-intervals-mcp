@@ -209,6 +209,14 @@ impl IntentHandler for ModifyTrainingHandler {
         "modify_training"
     }
 
+    fn title(&self) -> &'static str {
+        "Modify Training Calendar"
+    }
+
+    fn annotations(&self) -> crate::intents::ToolAnnotationsSpec {
+        crate::intents::ToolAnnotationsSpec::destructive_open_world()
+    }
+
     fn description(&self) -> &'static str {
         "Modifies or creates calendar training events (modify, create, delete workouts, races, sick days, \
          injuries, notes, plan markers). For creates, set `new_category` (usually `Workout`) and `new_type` \

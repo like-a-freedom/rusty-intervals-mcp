@@ -82,6 +82,14 @@ impl IntentHandler for AssessRecoveryHandler {
         "assess_recovery"
     }
 
+    fn title(&self) -> &'static str {
+        "Assess Recovery"
+    }
+
+    fn annotations(&self) -> crate::intents::ToolAnnotationsSpec {
+        crate::intents::ToolAnnotationsSpec::read_only_open_world()
+    }
+
     fn description(&self) -> &'static str {
         "Assesses recovery status, readiness to train, and red flags. Returns HRV ratio/trend/recovery index, \
          7-day daily wellness table (sleep, RHR, HRV, soreness, fatigue, mood, readiness, injury, \

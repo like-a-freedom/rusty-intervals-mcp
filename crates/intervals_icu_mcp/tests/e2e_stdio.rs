@@ -867,8 +867,36 @@ async fn e2e_stdio_lists_tools_and_calls_profile() {
     assert_eq!(actual_names, expected_names);
     assert_eq!(tools.tools.len(), expected_tool_names.len());
 
-    // Every public tool must carry complete input and output schemas.
+    // Every public tool must carry complete input/output schemas, human-readable title, and annotations.
     for tool in &tools.tools {
+        let title = tool
+            .title
+            .as_deref()
+            .unwrap_or_else(|| panic!("{} should expose a title", tool.name));
+        assert!(
+            !title.trim().is_empty(),
+            "{} title should be non-empty",
+            tool.name
+        );
+        assert_ne!(
+            title,
+            tool.name.as_ref(),
+            "{} title should be human-readable, not raw tool name",
+            tool.name
+        );
+        let annotations = tool
+            .annotations
+            .as_ref()
+            .unwrap_or_else(|| panic!("{} should expose tool annotations", tool.name));
+        assert!(
+            annotations.read_only_hint.is_some()
+                && annotations.destructive_hint.is_some()
+                && annotations.idempotent_hint.is_some()
+                && annotations.open_world_hint.is_some(),
+            "{} annotations should set all 4 MCP hints: {annotations:?}",
+            tool.name
+        );
+
         assert!(
             !tool.input_schema.is_empty(),
             "{} should expose a non-empty input schema",

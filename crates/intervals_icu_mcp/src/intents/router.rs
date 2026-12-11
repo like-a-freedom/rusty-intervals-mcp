@@ -156,7 +156,9 @@ impl IntentRouter {
             .values()
             .map(|h| {
                 ToolDefinition::new(h.name(), h.description(), h.input_schema())
+                    .with_title(h.title())
                     .with_output_schema(output_schema.clone())
+                    .with_annotations(h.annotations())
             })
             .collect()
     }
