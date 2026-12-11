@@ -12,7 +12,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 - Read race plans from the linked historical event or the race's local day.
 - Use the documented channel selector for selected activity streams.
-- Check support before applying thresholds to past activities and journal threshold updates for safe retries.
+- Journal threshold updates and check support before applying to past activities. Send positive integer BPM values and a nonblank token. Check `metadata.threshold_update.thresholds_updated` for no-op results and set `apply_to_activities: false` for a threshold-only update.
 - Scope workout-library reads to the requested numeric folder, with a filtered legacy fallback.
 - Recognize the upstream default activity response and wildcard JSON response metadata in the internal OpenAPI registry.
 

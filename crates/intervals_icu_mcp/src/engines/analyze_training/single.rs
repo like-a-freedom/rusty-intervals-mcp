@@ -135,6 +135,11 @@ pub(crate) async fn resolve_single_activity(
         let id = id.as_str().filter(|id| !id.is_empty()).ok_or_else(|| {
             IntentError::validation("Supply one recorded activity ID as a string.")
         })?;
+        intervals_icu_client::utils::validate_single_activity_id(id).map_err(|_| {
+            IntentError::validation(
+                "Supply one recorded activity ID from this athlete's activity list.",
+            )
+        })?;
         let activity = client.get_athlete_activity(id).await
             .map_err(|error| {
                 if matches!(error, intervals_icu_client::IntervalsError::Validation(_)) {

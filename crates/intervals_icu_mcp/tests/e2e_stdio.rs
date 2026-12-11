@@ -1037,6 +1037,43 @@ struct WorkoutMcp {
 }
 
 #[tokio::test]
+async fn stdio_hidden_activity_without_interval_bounds_does_not_invent_evidence() {
+    let mcp = WorkoutMcp::start_with_intervals(json!({
+        "icu_intervals":[{"moving_time":120,"average_watts":200}]
+    }))
+    .await;
+    let _detail = Mock::given(method("GET"))
+        .and(path("/api/v1/activity/i123"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id":"i123","source":"STRAVA","_note":"Activity details hidden"
+        })))
+        .with_priority(1)
+        .expect(2)
+        .mount_as_scoped(&mcp.upstream)
+        .await;
+    let intervals = mcp.analyze().await;
+    assert!(!intervals.to_string().contains("work intervals"));
+    let detailed = mcp
+        .call(json!({
+            "target_type":"single","activity_id":"i123","analysis_type":"detailed"
+        }))
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert!(detailed["metadata"]["workout_evidence"].is_null());
+    assert!(
+        mcp.upstream
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| !request.url.path().ends_with("/sft-analysis"))
+    );
+    mcp.service.cancel().await.unwrap();
+}
+
+#[tokio::test]
 async fn stdio_reports_recorded_strength_and_conditional_submax_evidence() {
     for dynamic in [false, true] {
         let ordinary =
@@ -1638,6 +1675,19 @@ async fn stdio_discovers_candidates_compares_the_selected_workout_and_reads_its_
         assert_eq!(candidates[1]["sport_type"], "Ride");
         assert!(results["next_actions"].to_string().contains("activity_id"));
         let selected = &candidates[0]["activity_id"];
+        assert_eq!(
+            mcp.tool.input_schema["properties"]["activity_id"]["pattern"],
+            "^[A-Za-z0-9._~-]+$"
+        );
+        assert!(
+            mcp.call(json!({
+                "target_type":"single","activity_id":"i123,i124","analysis_type":"intervals"
+            }))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("one recorded activity ID")
+        );
         assert!(
             mcp.call(json!({
                 "target_type":"single","activity_id":selected,"analysis_type":"intervals","date":"2026-12-10"

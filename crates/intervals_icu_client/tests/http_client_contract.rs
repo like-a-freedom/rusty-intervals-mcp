@@ -507,6 +507,22 @@ async fn live_openapi_spec_contract_smoke() {
         spec_operation(&spec, "/api/v1/activity/{id}/sft-analysis", "get")["operationId"],
         "getSFTAnalysis"
     );
+    assert_eq!(
+        spec_operation(&spec, "/api/v1/activity/{id}/intervals", "get")["operationId"],
+        "getIntervals"
+    );
+    let schemas = &spec["components"]["schemas"];
+    assert_eq!(
+        schemas["Activity"]["properties"]["strength"]["$ref"],
+        "#/components/schemas/Strength"
+    );
+    assert_eq!(
+        schemas["Activity"]["properties"]["submax_fatigue_test"]["$ref"],
+        "#/components/schemas/SubmaxFatigueTest"
+    );
+    for measurement in ["kg", "meters", "rpe"] {
+        assert_eq!(schemas["Set"]["properties"][measurement]["type"], "number");
+    }
 
     assert_query_param(
         &spec,

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use intervals_icu_client::IntervalsClient;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const MAX_EXERCISES: usize = 15;
@@ -32,7 +32,7 @@ pub(crate) struct SubmaxEvidence {
     pub reasons: Vec<String>,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 pub(crate) enum SubmaxStatus {
     #[serde(rename = "GREEN")]
     Green,
@@ -44,9 +44,9 @@ pub(crate) enum SubmaxStatus {
     Red,
     #[serde(rename = "INSUFFICIENT_DATA")]
     InsufficientData,
-    #[serde(rename = "ignored")]
+    #[serde(rename = "ignored", skip_deserializing)]
     Ignored,
-    #[serde(rename = "unavailable")]
+    #[serde(rename = "unavailable", skip_deserializing)]
     Unavailable,
 }
 
@@ -60,17 +60,6 @@ impl SubmaxStatus {
             Self::InsufficientData => "INSUFFICIENT_DATA",
             Self::Ignored => "ignored",
             Self::Unavailable => "unavailable",
-        }
-    }
-
-    fn from_upstream(status: &Value) -> Self {
-        match status.as_str() {
-            Some("GREEN") => Self::Green,
-            Some("WITHIN_NOISE") => Self::WithinNoise,
-            Some("AMBER") => Self::Amber,
-            Some("RED") => Self::Red,
-            Some("INSUFFICIENT_DATA") => Self::InsufficientData,
-            _ => Self::Unavailable,
         }
     }
 }
@@ -164,7 +153,7 @@ async fn submax_evidence(
         Ok(Ok(value)) => value,
         _ => Value::Null,
     };
-    let status = SubmaxStatus::from_upstream(&raw["status"]);
+    let status = SubmaxStatus::deserialize(&raw["status"]).unwrap_or(SubmaxStatus::Unavailable);
     let reasons = raw["reasons"]
         .as_array()
         .into_iter()

@@ -76,6 +76,8 @@ impl IntentHandler for AnalyzeTrainingHandler {
                 "activity_id": {
                     "type": "string",
                     "minLength": 1,
+                    "pattern": "^[A-Za-z0-9._~-]+$",
+                    "not": {"enum": [".", ".."]},
                     "description": "Exact recorded activity ID returned by analysis. Use instead of date for a single workout or stream window."
                 },
                 "compare_with_plan": {

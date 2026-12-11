@@ -4,12 +4,12 @@ use crate::intents::{ContentBlock, IntentOutput};
 pub(super) fn append(output: &mut IntentOutput, evidence: &WorkoutEvidence) {
     if let Some(strength) = &evidence.strength {
         let note = if strength.truncated {
-            "The preview is limited to 15 exercises and 40 sets. See the recorded workout in Intervals.icu for the remainder."
+            "Only a bounded preview is shown. See the recorded workout in Intervals.icu for the remainder."
         } else {
             "Missing units or ratings are not inferred."
         };
         output.content.push(ContentBlock::markdown(format!(
-            "Recorded strength sets\n{} exercises with recorded set types, units and optional RPE. {note}",
+            "Recorded strength exercises\n{} exercises. Set types, units and RPE are included where recorded. {note}",
             strength.exercises.len(),
         )));
     }

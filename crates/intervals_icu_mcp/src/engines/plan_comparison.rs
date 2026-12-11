@@ -266,7 +266,19 @@ pub(crate) fn compare(
             })
             .collect::<Vec<_>>()
     } else {
-        Vec::new()
+        work.iter()
+            .enumerate()
+            .map(|(index, effort)| ObservedEffort {
+                start_s: effort.range.start,
+                duration_s: effort.range.end - effort.range.start,
+                recorded_pace_s_per_km: None,
+                recorded_power_w: None,
+                speed_coverage: None,
+                power_coverage: None,
+                planned_effort: by_order.then_some(index + 1),
+                in_target_range: None,
+            })
+            .collect()
     };
     let coverage = if planned_set.is_none() {
         ComparisonCoverage::TargetsUnavailable
@@ -286,5 +298,50 @@ pub(crate) fn compare(
         planned_set,
         boundary_source,
         observed_efforts,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domains::interval_detection::{RawStream, detect_intervals};
+
+    #[test]
+    fn known_efforts_survive_missing_metric_samples() {
+        let local = SingleIntervalAnalysis::Local(detect_intervals(&RawStream {
+            time_s: (0..2399).map(f64::from).collect(),
+            speed: (0..2399)
+                .map(|t| {
+                    if [600, 840, 1080, 1320]
+                        .iter()
+                        .any(|&start| (start..start + 120).contains(&t))
+                    {
+                        4.0
+                    } else {
+                        2.4
+                    }
+                })
+                .collect(),
+            heartrate: Vec::new(),
+            power: None,
+        }));
+        let evidence = compare(PlanMatch::missing(), Some(&local), None);
+        let effort_bounds: Vec<_> = evidence
+            .observed_efforts
+            .iter()
+            .map(|work| (work.start_s, work.duration_s))
+            .collect();
+        assert_eq!(
+            effort_bounds,
+            [
+                (600.0, 120.0),
+                (840.0, 120.0),
+                (1080.0, 120.0),
+                (1320.0, 120.0)
+            ]
+        );
+        assert!(evidence.observed_efforts.iter().all(|work|
+            work.recorded_pace_s_per_km.is_none() && work.in_target_range.is_none()
+        ));
     }
 }

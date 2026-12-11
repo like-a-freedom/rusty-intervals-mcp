@@ -226,7 +226,10 @@ operation. The tool does not copy an assigned plan's workouts.
 Threshold updates through `manage_profile` use the operation journal. If the
 upstream contract cannot verify historical application, a request to apply to
 history stops before writing. Set `apply_to_activities: false` for a threshold-only
-update.
+update. Send positive integer BPM values and a nonblank token. When the preflight
+finds that no update can start, inspect
+`metadata.threshold_update.thresholds_updated` even if the tool returns a report
+rather than an MCP error.
 
 ### Public contract rules
 
