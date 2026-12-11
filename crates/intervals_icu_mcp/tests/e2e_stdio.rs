@@ -443,6 +443,8 @@ async fn e2e_stdio_lists_tools_and_calls_profile() {
         "manage_gear",
         "analyze_race",
         "track_progress",
+        "discover_raw_data",
+        "query_raw_data",
     ];
 
     let actual_names: std::collections::BTreeSet<String> = tools
@@ -456,7 +458,7 @@ async fn e2e_stdio_lists_tools_and_calls_profile() {
     assert_eq!(actual_names, expected_names);
     assert_eq!(tools.tools.len(), expected_tool_names.len());
 
-    // Every public tool must carry its complete intent schema.
+    // Every public tool must carry complete input and output schemas.
     for tool in &tools.tools {
         assert!(
             !tool.input_schema.is_empty(),
@@ -496,24 +498,37 @@ async fn e2e_stdio_lists_tools_and_calls_profile() {
             .get("properties")
             .and_then(serde_json::Value::as_object)
             .unwrap_or_else(|| panic!("{} output schema should include properties", tool.name));
-        assert!(
-            output_properties.contains_key("content"),
-            "{} output schema should expose content blocks",
-            tool.name
-        );
-        assert!(
-            output_properties.contains_key("suggestions"),
-            "{} output schema should expose suggestions",
-            tool.name
-        );
-        assert!(
-            output_properties.contains_key("next_actions"),
-            "{} output schema should expose next_actions",
-            tool.name
-        );
+        match tool.name.as_ref() {
+            "discover_raw_data" => {
+                assert!(output_properties.contains_key("mode"));
+                assert!(output_properties.contains_key("meta"));
+            }
+            "query_raw_data" => {
+                assert!(output_properties.contains_key("operation_id"));
+                assert!(output_properties.contains_key("data"));
+                assert!(output_properties.contains_key("meta"));
+            }
+            _ => {
+                assert!(
+                    output_properties.contains_key("content"),
+                    "{} output schema should expose content blocks",
+                    tool.name
+                );
+                assert!(
+                    output_properties.contains_key("suggestions"),
+                    "{} output schema should expose suggestions",
+                    tool.name
+                );
+                assert!(
+                    output_properties.contains_key("next_actions"),
+                    "{} output schema should expose next_actions",
+                    tool.name
+                );
+            }
+        }
     }
 
-    // Raw OpenAPI operation ids must not bypass the public intent boundary.
+    // Raw OpenAPI operation ids must not bypass the public tool boundary.
     let raw_call = service
         .call_tool(CallToolRequestParams::new("rawGetProfile"))
         .await;
@@ -534,11 +549,163 @@ async fn e2e_stdio_lists_tools_and_calls_profile() {
     );
 
     // Note: Full intent execution testing requires mock API endpoints for all internal calls
-    // This test verifies the MCP layer correctly exposes only intent tools
+    // This test verifies the MCP layer exposes only the curated intents + read-only query seam
     // Integration tests in e2e_http.rs cover full intent execution with mocked APIs
 
     tokio::time::timeout(std::time::Duration::from_secs(10), service.cancel())
         .await
         .expect("cancel timeout")
         .expect("cancel");
+}
+
+#[tokio::test]
+async fn e2e_stdio_respects_read_only_query_disabled_flag() {
+    let state = tempfile::tempdir().unwrap();
+    let db = state.path().join("state.sqlite3");
+    let upstream = MockServer::start().await;
+
+    let mut cmd = stdio_command(&db, &upstream.uri(), "ath123");
+    cmd.env("MCP_READ_ONLY_QUERY_ENABLED", "false");
+    let transport = TokioChildProcess::new(cmd).unwrap();
+    let service = ().serve(transport).await.unwrap();
+
+    let tools = service.list_tools(Default::default()).await.unwrap();
+    let names: std::collections::BTreeSet<String> =
+        tools.tools.iter().map(|t| t.name.to_string()).collect();
+    assert_eq!(names.len(), 9);
+    assert!(!names.contains("discover_raw_data"));
+    assert!(!names.contains("query_raw_data"));
+
+    let err = service
+        .call_tool(CallToolRequestParams::new("discover_raw_data"))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Unknown intent"), "{err}");
+
+    service.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn e2e_stdio_discovers_and_queries_raw_data_with_redaction() {
+    let state = tempfile::tempdir().unwrap();
+    let db = state.path().join("state.sqlite3");
+    let upstream = MockServer::start().await;
+
+    let openapi = serde_json::json!({
+        "openapi": "3.0.0",
+        "info": { "title": "Test API", "version": "1" },
+        "paths": {
+            "/api/v1/athlete/{id}/weather-forecast": {
+                "get": {
+                    "operationId": "getWeatherForecast",
+                    "tags": ["Weather"],
+                    "summary": "Get weather forecast",
+                    "parameters": [
+                        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+                    ],
+                    "responses": {
+                        "200": {
+                            "description": "ok",
+                            "content": {
+                                "*/*": {
+                                    "schema": {
+                                        "type": "object",
+                                        "properties": {
+                                            "temp": { "type": "number" },
+                                            "wind_kph": { "type": "number" },
+                                            "icu_api_key": { "type": "string" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "/api/v1/athlete/{id}/events": {
+                "post": {
+                    "operationId": "createEvent",
+                    "tags": ["Events"],
+                    "summary": "Create event",
+                    "parameters": [
+                        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+                    ],
+                    "responses": { "200": { "description": "ok" } }
+                }
+            }
+        }
+    });
+    Mock::given(method("GET"))
+        .and(path("/api/v1/docs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(openapi))
+        .mount(&upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/ath777/weather-forecast"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "temp": 18.5,
+            "wind_kph": 12.0,
+            "icu_api_key": "secret-leak-token",
+            "extra_unused": "skip-me"
+        })))
+        .mount(&upstream)
+        .await;
+
+    let transport = TokioChildProcess::new(stdio_command(&db, &upstream.uri(), "ath777")).unwrap();
+    let service = ().serve(transport).await.unwrap();
+
+    let discovered = service
+        .call_tool(
+            CallToolRequestParams::new("discover_raw_data").with_arguments(
+                serde_json::json!({ "query": "weather" })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_ne!(discovered.is_error, Some(true));
+    let discovered_json = discovered.structured_content.unwrap();
+    assert_eq!(discovered_json["mode"], "search");
+    let ops = discovered_json["operations"].as_array().unwrap();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0]["operation_id"], "getWeatherForecast");
+
+    let queried = service
+        .call_tool(
+            CallToolRequestParams::new("query_raw_data").with_arguments(
+                serde_json::json!({
+                    "operation_id": "getWeatherForecast",
+                    "fields": ["temp", "icu_api_key"]
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_ne!(queried.is_error, Some(true));
+    let queried_json = queried.structured_content.unwrap();
+    assert_eq!(queried_json["data"]["temp"], 18.5);
+    assert!(queried_json["data"].get("icu_api_key").is_none());
+    assert!(queried_json["data"].get("extra_unused").is_none());
+
+    let denied_write = service
+        .call_tool(
+            CallToolRequestParams::new("query_raw_data").with_arguments(
+                serde_json::json!({ "operation_id": "createEvent" })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied_write.is_error, Some(true));
+    let denied_json = denied_write.structured_content.unwrap();
+    assert_eq!(denied_json["error"], "write_operation_denied");
+
+    service.cancel().await.unwrap();
 }

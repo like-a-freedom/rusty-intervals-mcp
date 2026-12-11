@@ -319,3 +319,127 @@ async fn test_rate_limit_metrics_are_recorded() {
         output
     );
 }
+
+#[tokio::test]
+#[serial]
+async fn raw_query_metrics_expose_tool_and_outcome_labels() {
+    use rmcp::ServiceExt;
+    use rmcp::model::CallToolRequestParams;
+    use secrecy::SecretString;
+    use std::sync::Arc;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    ensure_recorder_initialized();
+
+    let upstream = MockServer::start().await;
+    let openapi = serde_json::json!({
+        "openapi": "3.0.0",
+        "info": { "title": "Metrics API", "version": "1" },
+        "paths": {
+            "/api/v1/athlete/{id}/weather": {
+                "get": {
+                    "operationId": "getAthleteWeather",
+                    "tags": ["Weather"],
+                    "summary": "Get weather",
+                    "parameters": [
+                        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+                    ],
+                    "responses": { "200": { "description": "ok" } }
+                }
+            }
+        }
+    });
+    Mock::given(method("GET"))
+        .and(path("/api/v1/docs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(openapi))
+        .mount(&upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/ath1/weather"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "temp": 20.0
+        })))
+        .mount(&upstream)
+        .await;
+
+    let client = intervals_icu_client::http_client::ReqwestIntervalsClient::new(
+        &upstream.uri(),
+        "ath1".to_string(),
+        SecretString::new("key".into()),
+    )
+    .expect("client");
+    let runtime = intervals_icu_mcp::dynamic::DynamicRuntime::new(
+        intervals_icu_mcp::dynamic::DynamicRuntimeConfig::builder()
+            .base_url(upstream.uri())
+            .athlete_id("ath1")
+            .api_key("key")
+            .build(),
+    );
+    let handler =
+        intervals_icu_mcp::IntervalsMcpHandler::with_dynamic_runtime(Arc::new(client), runtime);
+
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let server_task = tokio::spawn(async move {
+        let server = rmcp::serve_server(handler, server_io).await.unwrap();
+        let _ = server.waiting().await;
+    });
+    let service = ().serve(client_io).await.unwrap();
+
+    let discover_res = service
+        .call_tool(
+            CallToolRequestParams::new("discover_raw_data").with_arguments(
+                serde_json::json!({ "query": "weather" })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_ne!(discover_res.is_error, Some(true));
+
+    let query_res = service
+        .call_tool(
+            CallToolRequestParams::new("query_raw_data").with_arguments(
+                serde_json::json!({ "operation_id": "getAthleteWeather" })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_ne!(query_res.is_error, Some(true));
+
+    // Also verify non-success outcome metric label
+    intervals_icu_mcp::metrics::record_raw_query("query_raw_data", "too_large");
+
+    let output = intervals_icu_mcp::metrics::get_prometheus_handle()
+        .expect("Prometheus handle should be available after init")
+        .render();
+
+    assert!(
+        output.contains("intervals_icu_mcp_raw_query_total"),
+        "Should contain raw_query_total counter: {output}"
+    );
+    assert!(
+        output.contains("tool=\"discover_raw_data\""),
+        "Should contain discover_raw_data label: {output}"
+    );
+    assert!(
+        output.contains("tool=\"query_raw_data\""),
+        "Should contain query_raw_data label: {output}"
+    );
+    assert!(
+        output.contains("outcome=\"success\""),
+        "Should contain success outcome label: {output}"
+    );
+    assert!(
+        output.contains("outcome=\"too_large\""),
+        "Should contain too_large outcome label: {output}"
+    );
+
+    service.cancel().await.unwrap();
+    server_task.abort();
+}

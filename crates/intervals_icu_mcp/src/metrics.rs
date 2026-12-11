@@ -309,6 +309,19 @@ pub fn record_dynamic_dispatch(method: &str, outcome: &str) {
     .increment(1);
 }
 
+/// Record a read-only raw query seam invocation (`discover_raw_data` or `query_raw_data`).
+///
+/// Outcomes: `success`, `policy_denied`, `too_large`, `validation_error`,
+/// `upstream_error`, `registry_unavailable`.
+pub fn record_raw_query(tool: &str, outcome: &str) {
+    counter!(
+        "intervals_icu_mcp_raw_query_total",
+        "tool" => tool.to_owned(),
+        "outcome" => outcome.to_owned()
+    )
+    .increment(1);
+}
+
 /// Record HTTP request with duration.
 pub fn record_http_request(method: &str, path: &str, status: u16, duration_secs: f64) {
     let status_str = format!("{status}");

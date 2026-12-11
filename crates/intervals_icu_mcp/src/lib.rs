@@ -201,7 +201,49 @@ impl IntervalsMcpHandler {
 
     #[must_use]
     pub fn tool_count(&self) -> usize {
-        self.intent_router.tool_definitions().len()
+        self.intent_router.tool_definitions().len() + if read_only_query_enabled() { 2 } else { 0 }
+    }
+
+    #[must_use]
+    fn public_tools(&self) -> Vec<rmcp::model::Tool> {
+        let intent_tools = self.intent_router.tool_definitions();
+        let extra = if read_only_query_enabled() { 2 } else { 0 };
+        let mut public_tools: Vec<rmcp::model::Tool> =
+            Vec::with_capacity(intent_tools.len() + extra);
+
+        for tool_def in &intent_tools {
+            let input_schema_arc = std::sync::Arc::new(
+                tool_def
+                    .input_schema
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+            let output_schema_arc = tool_def
+                .output_schema
+                .as_ref()
+                .map(|schema| std::sync::Arc::new(schema.as_object().cloned().unwrap_or_default()));
+
+            let mut tool = rmcp::model::Tool::new(
+                tool_def.name.clone(),
+                tool_def.description.clone(),
+                input_schema_arc,
+            )
+            .with_title(tool_def.name.clone());
+
+            if let Some(output_schema) = output_schema_arc {
+                tool = tool.with_raw_output_schema(output_schema);
+            }
+
+            public_tools.push(tool);
+        }
+
+        if read_only_query_enabled() {
+            public_tools.push(dynamic::raw_query::discover_raw_data_tool());
+            public_tools.push(dynamic::raw_query::query_raw_data_tool());
+        }
+
+        public_tools
     }
 
     pub async fn preload_dynamic_registry(&self) -> usize {
@@ -261,6 +303,72 @@ impl IntervalsMcpHandler {
     }
 
     #[must_use]
+    fn cached_dynamic_runtime(&self, base_url: &str) -> Option<Arc<dynamic::DynamicRuntime>> {
+        let mut runtimes = self.dynamic_runtimes.lock().ok()?;
+        let key = base_url.trim_end_matches('/').to_owned();
+        if !runtimes.contains_key(&key) {
+            if runtimes.len() >= 128 {
+                let evicted = runtimes
+                    .iter()
+                    .find(|(_, runtime)| Arc::strong_count(runtime) == 1)
+                    .map(|(key, _)| key.clone())?;
+                runtimes.remove(&evicted);
+            }
+            runtimes.insert(
+                key.clone(),
+                Arc::new(self.dynamic_runtime.for_request(base_url)),
+            );
+        }
+        runtimes.get(&key).cloned()
+    }
+
+    #[must_use]
+    fn transport_for_request(
+        &self,
+        base_url: &str,
+        athlete_id: &str,
+    ) -> Option<intervals_icu_client::http_client::IntervalsTransport> {
+        let mut transports = self.transports.lock().ok()?;
+        let key = (
+            base_url.trim_end_matches('/').to_owned(),
+            athlete_id.to_owned(),
+        );
+        if !transports.contains_key(&key) {
+            if transports.len() >= 128 {
+                let evicted = transports
+                    .iter()
+                    .find(|(_, transport)| !transport.is_in_use())
+                    .map(|(key, _)| key.clone())?;
+                transports.remove(&evicted);
+            }
+            transports.insert(
+                key.clone(),
+                intervals_icu_client::http_client::IntervalsTransport::new().ok()?,
+            );
+        }
+        transports.get(&key).cloned()
+    }
+
+    #[must_use]
+    fn dynamic_runtime_for_request(
+        &self,
+        extensions: &rmcp::model::Extensions,
+    ) -> Option<(dynamic::DynamicRuntime, DecryptedCredentials)> {
+        let credentials = Self::request_credentials(extensions)?;
+        let base_url = Self::request_base_url(extensions)
+            .unwrap_or_else(|| "https://intervals.icu".to_string());
+        let runtime = self.cached_dynamic_runtime(&base_url)?;
+        let transport = self.transport_for_request(&base_url, &credentials.athlete_id)?;
+        let typed = intervals_icu_client::http_client::ReqwestIntervalsClient::with_transport(
+            &base_url,
+            credentials.athlete_id.clone(),
+            credentials.api_key.clone(),
+            &transport,
+        );
+        Some((runtime.with_typed_client(typed), credentials))
+    }
+
+    #[must_use]
     fn client_for_extensions(
         &self,
         extensions: &rmcp::model::Extensions,
@@ -270,46 +378,11 @@ impl IntervalsMcpHandler {
             .unwrap_or_else(|| "https://intervals.icu".to_string());
 
         let runtime = if dynamic_dispatch_enabled() {
-            let mut runtimes = self.dynamic_runtimes.lock().ok()?;
-            let key = base_url.trim_end_matches('/').to_owned();
-            if !runtimes.contains_key(&key) {
-                if runtimes.len() >= 128 {
-                    let evicted = runtimes
-                        .iter()
-                        .find(|(_, runtime)| Arc::strong_count(runtime) == 1)
-                        .map(|(key, _)| key.clone())?;
-                    runtimes.remove(&evicted);
-                }
-                runtimes.insert(
-                    key.clone(),
-                    Arc::new(self.dynamic_runtime.for_request(&base_url)),
-                );
-            }
-            runtimes.get(&key).cloned()
+            self.cached_dynamic_runtime(&base_url)
         } else {
             None
         };
-        let transport = {
-            let mut transports = self.transports.lock().ok()?;
-            let key = (
-                base_url.trim_end_matches('/').to_owned(),
-                credentials.athlete_id.clone(),
-            );
-            if !transports.contains_key(&key) {
-                if transports.len() >= 128 {
-                    let evicted = transports
-                        .iter()
-                        .find(|(_, transport)| !transport.is_in_use())
-                        .map(|(key, _)| key.clone())?;
-                    transports.remove(&evicted);
-                }
-                transports.insert(
-                    key.clone(),
-                    intervals_icu_client::http_client::IntervalsTransport::new().ok()?,
-                );
-            }
-            transports.get(&key)?.clone()
-        };
+        let transport = self.transport_for_request(&base_url, &credentials.athlete_id)?;
         let typed = intervals_icu_client::http_client::ReqwestIntervalsClient::with_transport(
             &base_url,
             credentials.athlete_id.clone(),
@@ -325,6 +398,192 @@ impl IntervalsMcpHandler {
             )),
             None => client,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn call_raw_query_tool(
+        &self,
+        tool_name: &str,
+        args: rmcp::model::JsonObject,
+        context: &RequestContext<RoleServer>,
+        athlete_id: Option<&str>,
+        request_id: Option<&str>,
+        client_name: &str,
+        client_version: &str,
+        started: std::time::Instant,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let (runtime, credentials) = if Self::request_credentials(&context.extensions).is_some() {
+            let Some((runtime, credentials)) =
+                self.dynamic_runtime_for_request(&context.extensions)
+            else {
+                return Err(ErrorData::internal_error(
+                    "failed to create request dynamic runtime",
+                    None,
+                ));
+            };
+            (runtime, Some(credentials))
+        } else {
+            (self.dynamic_runtime.clone(), None)
+        };
+
+        let (registry, spec_source) = match runtime.ensure_registry_with_source().await {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                let elapsed = started.elapsed();
+                metrics::record_raw_query(tool_name, "registry_unavailable");
+                metrics::record_tool_call(tool_name, false, elapsed.as_secs_f64());
+                tracing::warn!(
+                    athlete_id = athlete_id.unwrap_or("unknown"),
+                    client_name = %client_name,
+                    client_version = %client_version,
+                    tool = %tool_name,
+                    request_id = request_id.unwrap_or("unknown"),
+                    outcome = "registry_unavailable",
+                    latency_ms = elapsed.as_millis(),
+                    error = ?err,
+                    "raw query registry load failed"
+                );
+                return Err(err);
+            }
+        };
+
+        if let Some(aid) = athlete_id {
+            metrics::record_athlete_activity(aid);
+        }
+
+        match tool_name {
+            "discover_raw_data" => {
+                let result = dynamic::raw_query::execute_discover_raw_data(
+                    &registry,
+                    spec_source,
+                    Some(args),
+                );
+                let elapsed = started.elapsed();
+                let latency_ms = elapsed.as_millis();
+                match result {
+                    Ok(response) => {
+                        let (is_error, response_bytes) = match &response {
+                            rmcp::model::CallToolResponse::Complete(result) => (
+                                result.is_error == Some(true),
+                                intents::types::structured_response_bytes(result),
+                            ),
+                            _ => (false, 0),
+                        };
+                        let outcome = if is_error { "policy_denied" } else { "success" };
+                        metrics::record_raw_query(tool_name, outcome);
+                        metrics::record_tool_call(
+                            tool_name,
+                            outcome == "success",
+                            elapsed.as_secs_f64(),
+                        );
+                        tracing::info!(
+                            athlete_id = athlete_id.unwrap_or("unknown"),
+                            client_name = %client_name,
+                            client_version = %client_version,
+                            tool = %tool_name,
+                            spec_source = spec_source.as_str(),
+                            request_id = request_id.unwrap_or("unknown"),
+                            outcome,
+                            latency_ms,
+                            response_bytes,
+                            "raw query tool completed"
+                        );
+                        Ok(response)
+                    }
+                    Err(err) => {
+                        metrics::record_raw_query(tool_name, "validation_error");
+                        metrics::record_tool_call(tool_name, false, elapsed.as_secs_f64());
+                        tracing::warn!(
+                            athlete_id = athlete_id.unwrap_or("unknown"),
+                            client_name = %client_name,
+                            client_version = %client_version,
+                            tool = %tool_name,
+                            spec_source = spec_source.as_str(),
+                            request_id = request_id.unwrap_or("unknown"),
+                            outcome = "validation_error",
+                            latency_ms,
+                            error = ?err,
+                            "raw query tool failed"
+                        );
+                        Err(err)
+                    }
+                }
+            }
+            "query_raw_data" => {
+                let result = dynamic::raw_query::execute_query_raw_data(
+                    &runtime,
+                    credentials.as_ref(),
+                    &registry,
+                    spec_source,
+                    Some(args),
+                )
+                .await;
+                let elapsed = started.elapsed();
+                let latency_ms = elapsed.as_millis();
+                match result {
+                    Ok((response, telemetry)) => {
+                        let outcome = telemetry.outcome.as_str();
+                        let success =
+                            telemetry.outcome == dynamic::raw_query::RawQueryOutcome::Success;
+                        metrics::record_raw_query(tool_name, outcome);
+                        metrics::record_tool_call(tool_name, success, elapsed.as_secs_f64());
+                        if success && latency_ms < SLOW_TOOL_CALL_MS {
+                            tracing::info!(
+                                athlete_id = athlete_id.unwrap_or("unknown"),
+                                client_name = %client_name,
+                                client_version = %client_version,
+                                tool = %tool_name,
+                                operation_id = %telemetry.operation_id,
+                                spec_source = telemetry.spec_source.as_str(),
+                                request_id = request_id.unwrap_or("unknown"),
+                                outcome,
+                                latency_ms,
+                                response_bytes = telemetry.response_bytes,
+                                redacted_count = telemetry.redacted_count,
+                                "raw query tool completed"
+                            );
+                        } else {
+                            tracing::warn!(
+                                athlete_id = athlete_id.unwrap_or("unknown"),
+                                client_name = %client_name,
+                                client_version = %client_version,
+                                tool = %tool_name,
+                                operation_id = %telemetry.operation_id,
+                                spec_source = telemetry.spec_source.as_str(),
+                                request_id = request_id.unwrap_or("unknown"),
+                                outcome,
+                                latency_ms,
+                                response_bytes = telemetry.response_bytes,
+                                redacted_count = telemetry.redacted_count,
+                                "raw query tool completed"
+                            );
+                        }
+                        Ok(response)
+                    }
+                    Err(err) => {
+                        metrics::record_raw_query(tool_name, "validation_error");
+                        metrics::record_tool_call(tool_name, false, elapsed.as_secs_f64());
+                        tracing::warn!(
+                            athlete_id = athlete_id.unwrap_or("unknown"),
+                            client_name = %client_name,
+                            client_version = %client_version,
+                            tool = %tool_name,
+                            spec_source = spec_source.as_str(),
+                            request_id = request_id.unwrap_or("unknown"),
+                            outcome = "validation_error",
+                            latency_ms,
+                            error = ?err,
+                            "raw query tool failed"
+                        );
+                        Err(err)
+                    }
+                }
+            }
+            _ => Err(ErrorData::invalid_request(
+                format!("Unknown intent '{tool_name}'"),
+                None,
+            )),
+        }
     }
 }
 
@@ -348,22 +607,30 @@ impl ServerHandler for IntervalsMcpHandler {
             client_version = %request.client_info.version,
             "MCP client initialized"
         );
+        let negotiated = self.negotiate_initialize(&request)?;
         context.peer.set_peer_info(request);
-        Ok(self.get_info())
+        Ok(negotiated)
     }
 
     fn get_info(&self) -> ServerConfig {
+        let instructions = if read_only_query_enabled() {
+            "Intervals.icu MCP server with intent-driven architecture. \
+             Provides 9 high-level intents for training planning, analysis, and management, \
+             plus discover_raw_data and query_raw_data as a strictly read-only (GET-only, \
+             credential-redacted, 48 KB-capped) fallback for unrendered Intervals.icu endpoints or fields. \
+             The dynamic OpenAPI registry remains private server state and raw endpoints are not exposed as individual MCP tools."
+        } else {
+            "Intervals.icu MCP server with intent-driven architecture. \
+             Provides 9 high-level intents for training planning, analysis, and management. \
+             The dynamic OpenAPI registry is private implementation state and is not exposed as MCP tools."
+        };
         ServerConfig::new(
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_resources()
                 .build(),
         )
-        .with_instructions(
-            "Intervals.icu MCP server with intent-driven architecture. \
-                 Provides 9 high-level intents for training planning, analysis, and management. \
-                 The dynamic OpenAPI registry is private implementation state and is not exposed as MCP tools.",
-        )
+        .with_instructions(instructions)
     }
 
     async fn list_tools(
@@ -372,39 +639,8 @@ impl ServerHandler for IntervalsMcpHandler {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         metrics::record_mcp_method_call("tools/list");
-
-        // The public MCP surface is the curated intent catalogue only.
-        let intent_tools = self.intent_router.tool_definitions();
-        let mut public_tools: Vec<rmcp::model::Tool> = Vec::with_capacity(intent_tools.len());
-
-        for tool_def in &intent_tools {
-            let input_schema_arc = std::sync::Arc::new(
-                tool_def
-                    .input_schema
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default(),
-            );
-            let output_schema_arc = tool_def
-                .output_schema
-                .as_ref()
-                .map(|schema| std::sync::Arc::new(schema.as_object().cloned().unwrap_or_default()));
-
-            let mut tool = rmcp::model::Tool::new(
-                tool_def.name.clone(),
-                tool_def.description.clone(),
-                input_schema_arc,
-            )
-            .with_title(tool_def.name.clone());
-
-            if let Some(output_schema) = output_schema_arc {
-                tool = tool.with_raw_output_schema(output_schema);
-            }
-
-            public_tools.push(tool);
-        }
-
-        Ok(ListToolsResult::with_all_items(public_tools))
+        Ok(ListToolsResult::with_all_items(self.public_tools())
+            .with_cache_scope(rmcp::model::CacheScope::Public))
     }
 
     async fn call_tool(
@@ -413,16 +649,9 @@ impl ServerHandler for IntervalsMcpHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         metrics::record_mcp_method_call("tools/call");
-        let client_for_request = self.client_for_extensions(&context.extensions);
         let request_athlete_id =
             Self::request_credentials(&context.extensions).map(|c| c.athlete_id);
-        if request_athlete_id.is_some() && client_for_request.is_none() {
-            return Err(ErrorData::internal_error(
-                "failed to create request client",
-                None,
-            ));
-        }
-        let athlete_id = request_athlete_id.or_else(|| {
+        let athlete_id = request_athlete_id.clone().or_else(|| {
             self.stdio_scope
                 .as_ref()
                 .map(|scope| scope.athlete_id.clone())
@@ -434,7 +663,32 @@ impl ServerHandler for IntervalsMcpHandler {
         let intent_name = request.name.as_ref();
         let args: rmcp::model::JsonObject = request.arguments.unwrap_or_default();
 
-        // Route exclusively through the intent layer. Dynamic OpenAPI operations
+        if read_only_query_enabled()
+            && matches!(intent_name, "discover_raw_data" | "query_raw_data")
+        {
+            return self
+                .call_raw_query_tool(
+                    intent_name,
+                    args,
+                    &context,
+                    athlete_id.as_deref(),
+                    request_id.as_deref(),
+                    &client_name,
+                    &client_version,
+                    started,
+                )
+                .await;
+        }
+
+        let client_for_request = self.client_for_extensions(&context.extensions);
+        if request_athlete_id.is_some() && client_for_request.is_none() {
+            return Err(ErrorData::internal_error(
+                "failed to create request client",
+                None,
+            ));
+        }
+
+        // Route through the curated intent layer. Individual dynamic OpenAPI operations
         // are private implementation capabilities, never MCP tool names.
         let intent_result = match &client_for_request {
             Some(client) => {
@@ -545,8 +799,10 @@ impl ServerHandler for IntervalsMcpHandler {
         }
     }
 
-    fn get_tool(&self, _name: &str) -> Option<rmcp::model::Tool> {
-        None
+    fn get_tool(&self, name: &str) -> Option<rmcp::model::Tool> {
+        self.public_tools()
+            .into_iter()
+            .find(|tool| tool.name == name)
     }
 
     async fn list_resources(
@@ -747,6 +1003,18 @@ fn dynamic_dispatch_enabled() -> bool {
     matches!(
         std::env::var("INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED").as_deref(),
         Ok("1") | Ok("true") | Ok("TRUE")
+    )
+}
+
+/// Check whether the read-only raw OpenAPI query seam (`discover_raw_data` &
+/// `query_raw_data`) is enabled. Default: `true`; `"0"` or `"false"` disables.
+fn read_only_query_enabled() -> bool {
+    !matches!(
+        std::env::var("MCP_READ_ONLY_QUERY_ENABLED")
+            .ok()
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("0") | Some("false")
     )
 }
 
@@ -1029,6 +1297,68 @@ mod tests {
         assert!(!super::dynamic_dispatch_enabled());
     }
 
+    // ── read_only_query_enabled tests ──────────────────────────────────
+
+    #[test]
+    fn read_only_query_enabled_defaults_to_true() {
+        let _guard =
+            crate::test_support::EnvVarGuard::acquire_blocking(&["MCP_READ_ONLY_QUERY_ENABLED"]);
+        unsafe {
+            std::env::remove_var("MCP_READ_ONLY_QUERY_ENABLED");
+        }
+        assert!(super::read_only_query_enabled());
+    }
+
+    #[test]
+    fn read_only_query_enabled_false_values() {
+        let _guard =
+            crate::test_support::EnvVarGuard::acquire_blocking(&["MCP_READ_ONLY_QUERY_ENABLED"]);
+        for disabled in ["0", "false", "FALSE", "False"] {
+            unsafe {
+                std::env::set_var("MCP_READ_ONLY_QUERY_ENABLED", disabled);
+            }
+            assert!(
+                !super::read_only_query_enabled(),
+                "{disabled} should disable read-only query seam"
+            );
+        }
+        unsafe {
+            std::env::set_var("MCP_READ_ONLY_QUERY_ENABLED", "true");
+        }
+        assert!(super::read_only_query_enabled());
+    }
+
+    #[test]
+    fn dynamic_runtime_for_request_works_without_dynamic_dispatch_enabled() {
+        let _guard = crate::test_support::EnvVarGuard::acquire_blocking(&[
+            "INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED",
+        ]);
+        unsafe {
+            std::env::remove_var("INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED");
+        }
+        let mut extensions = rmcp::model::Extensions::default();
+        let (mut parts, _body) = axum::http::Request::builder()
+            .uri("http://localhost/mcp")
+            .body(())
+            .expect("request")
+            .into_parts();
+        parts.extensions.insert(DecryptedCredentials {
+            athlete_id: "i123456".to_string(),
+            api_key: SecretString::new("test-key".to_string().into()),
+        });
+        parts
+            .extensions
+            .insert(HttpBaseUrl("http://test.local".to_string()));
+        extensions.insert(parts);
+
+        let handler = IntervalsMcpHandler::new_multi_tenant().unwrap();
+        let resolved = handler.dynamic_runtime_for_request(&extensions);
+        assert!(resolved.is_some());
+        let (runtime, credentials) = resolved.unwrap();
+        assert_eq!(runtime.base_url(), "http://test.local");
+        assert_eq!(credentials.athlete_id, "i123456");
+    }
+
     // ── all_intent_handlers tests ──────────────────────────────────────
 
     #[test]
@@ -1059,26 +1389,87 @@ mod tests {
     }
 
     #[test]
-    fn handler_tool_count_matches_all_intent_handlers() {
+    fn handler_tool_count_matches_active_surface() {
         use intervals_icu_client::IntervalsClient;
         use std::sync::Arc;
 
+        let _guard =
+            crate::test_support::EnvVarGuard::acquire_blocking(&["MCP_READ_ONLY_QUERY_ENABLED"]);
         let client: Arc<dyn IntervalsClient> =
             Arc::new(crate::test_support::mock::MockIntervalsClient::default());
         let handler = IntervalsMcpHandler::new(client);
+
+        unsafe {
+            std::env::remove_var("MCP_READ_ONLY_QUERY_ENABLED");
+        }
+        assert_eq!(handler.tool_count(), 11);
+
+        unsafe {
+            std::env::set_var("MCP_READ_ONLY_QUERY_ENABLED", "false");
+        }
         assert_eq!(handler.tool_count(), 9);
     }
 
     #[test]
-    fn handler_get_tool_returns_none() {
+    fn handler_get_tool_returns_public_tools_and_none_for_unknown() {
         use intervals_icu_client::IntervalsClient;
         use rmcp::ServerHandler;
         use std::sync::Arc;
 
+        let _guard =
+            crate::test_support::EnvVarGuard::acquire_blocking(&["MCP_READ_ONLY_QUERY_ENABLED"]);
         let client: Arc<dyn IntervalsClient> =
             Arc::new(crate::test_support::mock::MockIntervalsClient::default());
         let handler = IntervalsMcpHandler::new(client);
+
+        unsafe {
+            std::env::remove_var("MCP_READ_ONLY_QUERY_ENABLED");
+        }
+        assert!(handler.get_tool("plan_training").is_some());
+        assert!(handler.get_tool("discover_raw_data").is_some());
+        assert!(handler.get_tool("query_raw_data").is_some());
+        assert!(handler.get_tool("rawGetProfile").is_none());
         assert!(handler.get_tool("any_name").is_none());
+
+        unsafe {
+            std::env::set_var("MCP_READ_ONLY_QUERY_ENABLED", "false");
+        }
+        assert!(handler.get_tool("plan_training").is_some());
+        assert!(handler.get_tool("discover_raw_data").is_none());
+        assert!(handler.get_tool("query_raw_data").is_none());
+    }
+
+    #[test]
+    fn handler_get_info_reflects_read_only_query_toggle() {
+        use intervals_icu_client::IntervalsClient;
+        use rmcp::ServerHandler;
+        use std::sync::Arc;
+
+        let _guard =
+            crate::test_support::EnvVarGuard::acquire_blocking(&["MCP_READ_ONLY_QUERY_ENABLED"]);
+        let client: Arc<dyn IntervalsClient> =
+            Arc::new(crate::test_support::mock::MockIntervalsClient::default());
+        let handler = IntervalsMcpHandler::new(client);
+
+        unsafe {
+            std::env::remove_var("MCP_READ_ONLY_QUERY_ENABLED");
+        }
+        let info_enabled = handler.get_info().instructions.unwrap_or_default();
+        assert!(info_enabled.contains("discover_raw_data"), "{info_enabled}");
+        assert!(info_enabled.contains("query_raw_data"), "{info_enabled}");
+
+        unsafe {
+            std::env::set_var("MCP_READ_ONLY_QUERY_ENABLED", "false");
+        }
+        let info_disabled = handler.get_info().instructions.unwrap_or_default();
+        assert!(
+            info_disabled.contains("9 high-level intents"),
+            "{info_disabled}"
+        );
+        assert!(
+            !info_disabled.contains("discover_raw_data"),
+            "{info_disabled}"
+        );
     }
 
     #[test]

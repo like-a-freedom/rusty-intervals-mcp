@@ -1666,3 +1666,222 @@ async fn test_build_mcp_rmcp_config_function() {
             .contains(&"app.test.com".to_string())
     );
 }
+
+#[tokio::test]
+async fn authenticated_http_raw_query_isolates_tenants_without_dynamic_dispatch() {
+    let upstream = MockServer::start().await;
+    let openapi = serde_json::json!({
+        "openapi": "3.0.0",
+        "info": { "title": "Multi-tenant API", "version": "1" },
+        "paths": {
+            "/api/v1/athlete/{id}/weather": {
+                "get": {
+                    "operationId": "getAthleteWeather",
+                    "tags": ["Weather"],
+                    "summary": "Weather forecast for athlete",
+                    "parameters": [
+                        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+                    ],
+                    "responses": { "200": { "description": "ok" } }
+                }
+            },
+            "/api/v1/athlete/{id}/events": {
+                "post": {
+                    "operationId": "createEvent",
+                    "tags": ["Events"],
+                    "summary": "Create event",
+                    "parameters": [
+                        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+                    ],
+                    "responses": { "200": { "description": "ok" } }
+                }
+            }
+        }
+    });
+    Mock::given(method("GET"))
+        .and(path("/api/v1/docs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(openapi))
+        .mount(&upstream)
+        .await;
+    for athlete in ["i111111", "i222222"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/athlete/{athlete}/weather")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "athlete": athlete,
+                "temp_c": 21.0,
+                "icu_api_key": "must-be-redacted"
+            })))
+            .mount(&upstream)
+            .await;
+    }
+
+    let key = intervals_icu_mcp::auth::MasterKeyConfig::from_hex(&test_master_key_hex()).unwrap();
+    let state = Arc::new(AppState {
+        jwt_manager: Arc::new(JwtManager::from_master_key(&key)),
+        jwt_ttl_seconds: 3600,
+        base_url: upstream.uri(),
+        tokens: TokenRegistry::in_memory(),
+    });
+    let mut tokens = Vec::new();
+    for athlete in ["i111111", "i222222"] {
+        tokens.push(
+            state
+                .issue_recorded_token(athlete, "test_key", 3600)
+                .await
+                .unwrap()
+                .token,
+        );
+    }
+
+    let handler = intervals_icu_mcp::IntervalsMcpHandler::new_multi_tenant().unwrap();
+    let sessions = Arc::new(
+        rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default(),
+    );
+    let service = rmcp::transport::streamable_http_server::tower::StreamableHttpService::new(
+        move || -> Result<_, std::io::Error> { Ok(handler.clone()) },
+        sessions,
+        rmcp::transport::streamable_http_server::tower::StreamableHttpServerConfig::default(),
+    );
+    let app = axum::Router::new()
+        .nest_service("/mcp", service)
+        .layer(axum::Extension(HttpBaseUrl(upstream.uri())))
+        .layer(axum::middleware::from_fn_with_state(state, auth_middleware));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let http = Client::new();
+
+    let mut session_ids = Vec::new();
+    for token in &tokens {
+        let response = http
+            .post(&url)
+            .bearer_auth(token)
+            .header("Accept", "application/json, text/event-stream")
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": { "name": "test", "version": "1" }
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        session_ids.push(
+            response
+                .headers()
+                .get("mcp-session-id")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned(),
+        );
+        let _ = response.text().await.unwrap();
+        let response = http
+            .post(&url)
+            .bearer_auth(token)
+            .header("Accept", "application/json, text/event-stream")
+            .header("mcp-session-id", session_ids.last().unwrap())
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/initialized"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+    }
+
+    // First tenant discovers available GET operations via HTTP.
+    let discover_response = http
+        .post(&url)
+        .bearer_auth(&tokens[0])
+        .header("Accept", "application/json, text/event-stream")
+        .header("mcp-session-id", &session_ids[0])
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "discover_raw_data",
+                "arguments": { "query": "weather" }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(discover_response.status().is_success());
+    let discover_body = discover_response.text().await.unwrap();
+    assert!(
+        discover_body.contains("getAthleteWeather"),
+        "{discover_body}"
+    );
+    assert!(!discover_body.contains("createEvent"), "{discover_body}");
+
+    for (index, expected_athlete) in ["i111111", "i222222"].iter().enumerate() {
+        let response = http
+            .post(&url)
+            .bearer_auth(&tokens[index])
+            .header("Accept", "application/json, text/event-stream")
+            .header("mcp-session-id", &session_ids[index])
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "query_raw_data",
+                    "arguments": {
+                        "operation_id": "getAthleteWeather"
+                    }
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        let body = response.text().await.unwrap();
+        assert!(
+            body.contains(expected_athlete),
+            "tenant {expected_athlete} must receive its own data: {body}"
+        );
+        assert!(
+            !body.contains("must-be-redacted"),
+            "secret must be redacted in HTTP response: {body}"
+        );
+        assert!(
+            !body.contains("\"isError\":true"),
+            "query_raw_data should succeed: {body}"
+        );
+    }
+
+    // Write operations must be rejected even over authenticated HTTP.
+    let write_response = http
+        .post(&url)
+        .bearer_auth(&tokens[0])
+        .header("Accept", "application/json, text/event-stream")
+        .header("mcp-session-id", &session_ids[0])
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "query_raw_data",
+                "arguments": { "operation_id": "createEvent" }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(write_response.status().is_success());
+    let write_body = write_response.text().await.unwrap();
+    assert!(
+        write_body.contains("write_operation_denied"),
+        "{write_body}"
+    );
+
+    server.abort();
+}
