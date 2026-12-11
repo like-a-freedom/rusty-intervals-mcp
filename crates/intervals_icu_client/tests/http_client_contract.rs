@@ -489,6 +489,19 @@ async fn live_openapi_spec_contract_smoke() {
         )["operationId"],
         "listFolderWorkouts"
     );
+    let totals_path = "/api/v1/athlete/{id}/totals";
+    let totals = spec_operation(&spec, totals_path, "get");
+    assert_eq!(totals["operationId"], "getAthleteTotals");
+    for parameter in [
+        "oldest",
+        "newest",
+        "groupBy",
+        "activityFields",
+        "wellnessFields",
+        "type",
+    ] {
+        assert_query_param(&spec, totals_path, "get", parameter);
+    }
 
     assert_query_param(
         &spec,

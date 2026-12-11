@@ -61,6 +61,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "fields",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "uniqueItems": true,
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
           }
         ],
         "responses": {
@@ -266,6 +278,95 @@
           }
         }
       }
+    },
+    "/api/v1/athlete/{id}/totals": {
+      "get": {
+        "operationId": "getAthleteTotals",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "oldest",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "newest",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "activityFields",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "wellnessFields",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "groupBy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "week",
+              "enum": [
+                "day",
+                "week",
+                "month",
+                "year",
+                "all"
+              ]
+            }
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Totals"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -321,6 +422,93 @@
           "distance": {
             "type": "number",
             "format": "float"
+          }
+        }
+      },
+      "Totals": {
+        "type": "object",
+        "properties": {
+          "unknownActivityFields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "unknownWellnessFields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "oldest": {
+            "type": "string"
+          },
+          "newest": {
+            "type": "string"
+          },
+          "groupBy": {
+            "type": "string",
+            "enum": [
+              "day",
+              "week",
+              "month",
+              "year",
+              "all"
+            ]
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Row"
+            }
+          },
+          "totals": {
+            "$ref": "#/components/schemas/Row"
+          }
+        }
+      },
+      "Row": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string"
+          },
+          "activities": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "activity": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Stats"
+            }
+          },
+          "wellness": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Stats"
+            }
+          }
+        }
+      },
+      "Stats": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "total": {
+            "type": "number",
+            "format": "double"
+          },
+          "avg": {
+            "type": "number",
+            "format": "double"
+          },
+          "stddev": {
+            "type": "number",
+            "format": "double"
           }
         }
       }

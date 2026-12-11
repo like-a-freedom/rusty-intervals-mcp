@@ -11,6 +11,9 @@ use wiremock::{
     matchers::{method, path},
 };
 
+#[path = "e2e_stdio/totals_trial.rs"]
+mod totals_trial;
+
 fn stdio_command(db: &std::path::Path, base_url: &str, athlete: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_intervals_icu_mcp"));
     command

@@ -86,3 +86,49 @@ The public MCP replay discovers activity candidates, selects the recording by ID
 - Show the same assignment evidence in `plan_training` reports. Read it only after the journaled calendar result and refresh it on replay without repeating the mutation. Do not copy or apply assigned workouts or bypass conflict detection.
 - Accept `library_folder_id` as a period-only read in `analyze_training`. Return a bounded workout summary and identify the source as a scoped folder read or a filtered legacy library. Never substitute workouts from another folder or equate an inaccessible folder with an empty one.
 - Verify through the existing public MCP replay seam with a synthetic upstream. Cover opt-in and default calls, missing and inaccessible assignments, two different folders, an empty folder, a scoped read unavailable on an older upstream, and no calendar writes during inspection.
+
+## P2 totals and projection trial
+
+The trial ran the existing public `analyze_training` period summary unchanged. The
+candidate reads used the internal dynamic dispatcher and a synthetic upstream
+derived from the documented API. No candidate read was enabled in production.
+The inclusive local range, September 27 through October 4, covers a Sunday–Monday
+boundary and a month boundary. It has six recordings, two outside controls,
+null time and distance samples, and one recording flagged `icu_ignore_time`.
+[Official OpenAPI](https://intervals.icu/api/v1/docs)
+
+| Metric | Current MCP | Model of `getAthleteTotals` | Decision |
+| --- | ---: | ---: | --- |
+| Recorded activity count | 6 | 6 | Matches this historical unfiltered example. Check mixed actual/planned periods and sport settings before using it. |
+| Moving time | 10,800 s | 8,400 s | Do not substitute. Upstream counts the flagged session but excludes its measurements. |
+| Distance | 40,000 m | 34,000 m | Do not substitute for the same reason. |
+| Observed sleep total | 97,200 s across 4 days in raw wellness | Same, for both groupings | A candidate for a separate historical wellness roll-up, not a substitute for dated wellness or recovery. |
+
+Both weekly and monthly buckets reconcile with the explicitly bounded raw rows
+under their respective rules. The sport fixture's `type=Run` uses configured sport
+grouping and includes VirtualRun, so it matches five activities compared with four
+for an exact activity type filter. The wellness aggregations are unchanged by this
+sport query. Unknown fields are returned as diagnostics and missing measurements
+add no observations. Raw `icu_training_load` is distinct from wellness `ctlLoad`
+and `atlLoad`, which are all-sport adjustments. Those fields, weighted averages,
+and future periods were not validated for replacement.
+[Official OpenAPI](https://intervals.icu/api/v1/docs)
+
+The measured slice was one activity-list request and six in-range detail requests
+on the existing path (2,470 JSON bytes). The bounded list with six projected fields
+used one read (771 bytes) and reproduced the current count, moving time, and
+distance. The totals candidate used one read (827 bytes for either grouping,
+including wellness and unknown-field diagnostics). These are serialized fixture
+bodies only. Calendar, fitness, previous-period metrics, out-of-range details,
+headers and transport time were not counted. This is not a production benchmark.
+
+**Decision.** Keep current MCP calculations and all per-activity analysis. Trial
+the list projection on real read-only historical samples first, preserving
+null coverage and checking which detail consumers still need requests. Do not
+enable either replacement on fixture evidence alone. The smoke check verifies
+the live public specification, not private athlete responses.
+
+Run the public MCP replay with
+`cargo test --locked -p intervals_icu_mcp --all-features --test e2e_stdio historical_totals_trial -- --nocapture`.
+[Replay](../../../crates/intervals_icu_mcp/tests/e2e_stdio/totals_trial.rs) ·
+[Synthetic data](../../../crates/intervals_icu_mcp/tests/fixtures/intervals-icu-totals-trial.json)
