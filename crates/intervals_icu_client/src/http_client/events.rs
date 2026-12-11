@@ -19,9 +19,10 @@ impl ReqwestIntervalsClient {
         date: chrono::NaiveDate,
     ) -> Result<Vec<crate::Event>> {
         let url = self.api_url(&["athlete", &self.athlete_id, "events"]);
+        let day = date.to_string();
         self.execute_json(
             self.request(reqwest::Method::GET, &url)
-                .query(&[("oldest", date), ("newest", date)]),
+                .query(&[("oldest", day.as_str()), ("newest", day.as_str())]),
         )
         .await
     }
