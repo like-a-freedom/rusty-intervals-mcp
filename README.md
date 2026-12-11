@@ -256,10 +256,11 @@ LLM Host (VS Code / Claude / Cursor / other MCP client)
             |
             | calls one high-level intent
             v
-  +-----------------------------+
-  | Intent Layer                |
-  | 9 public coaching intents   |
-  +-----------------------------+
+  +----------------------------------------------------+
+  | Public MCP Surface                                 |
+  | 9 curated intents + 2 read-only raw query tools    |
+  | + 1 profile resource + 3 activity stream templates |
+  +----------------------------------------------------+
             |
             v
   +-----------------------------+
@@ -596,9 +597,9 @@ Detailed period analysis may show Endurance Performance Evidence for cycling pow
 
 #### `analyze_training`
 
-- single-workout deep dives: ESPE anchors (eFTP, W′, pMax), WDRM, ISDM with durability state, Z2 HR stability, terrain context (index, VAM), nutrition demand (carb/protein), curve profile classification (endurance/punchy/speed)
+- single-workout deep dives: uncapped date lookup (up to 1825 days) or direct `activity_id`, `total_elevation_gain` terrain context, extended detailed fields (`description`, `tags`, `feel`, `icu_rpe`, `gap`, `icu_hr_zone_times`, `paired_event_id`, strength sets, submaximal-test evidence), ESPE anchors (eFTP, W′, pMax), WDRM, ISDM with durability state, Z2 HR stability, terrain context (index, VAM), nutrition demand (carb/protein), curve profile classification (endurance/punchy/speed)
 - one workout or one explicit period; period calls use `period_start` and `period_end`
-- period analysis: heat stress context, TID model (pyramidal/threshold/polarized), NDLI (green/amber/red), power curve comparison (2-window deltas with rotation index), ultra-specific tokens (back-to-back load, vert/week), load management (ACWR, monotony, strain)
+- period analysis: heat stress context, TID model (pyramidal/threshold/polarized), NDLI (green/amber/red), real power curve comparison via `get_power_curves` (2-window deltas with rotation index), compact period session table (`include_sessions`, up to 60 rows), ultra-specific tokens (back-to-back load, vert/week), load management (ACWR, monotony, strain)
 - interval analysis uses recorded speed or power to identify efforts and between-effort recoveries. It keeps observed efforts visible when regularity or intensity separation does not support a structured count. Missing measurements can leave transition times uncertain. Intervals.icu reference rows are labeled and do not confirm completed repetitions.
 - single-workout grades use workout-level heart-rate drift or aerobic decoupling as a proxy, defaulting to B when neither is available. These grades do not compare the workout to a plan.
 - stream-aware and histogram analysis modes
@@ -609,6 +610,7 @@ Detailed period analysis may show Endurance Performance Evidence for cycling pow
 #### `assess_recovery`
 
 - readiness framing with activity-specific verdict (easy/intensity/long/race)
+- 7-day daily wellness table and extended populated fields (`soreness`, `injury`, `motivation`, `weight`, `sleepScore`, `comments`)
 - ADE system state assessment (LoadAccepting/RecoveryPriority with risk level and active flags: maladaptation risk, functional overreach, load pressure, loaded taper)
 - personal-baseline-aware HRV multi-domain interpretation (ratio, trend slope, recovery quality index)
 - recovery-first guidance and red-flag detection
@@ -616,6 +618,7 @@ Detailed period analysis may show Endurance Performance Evidence for cycling pow
 #### `analyze_race`
 
 - post-race execution review with efficiency factor and aerobic decoupling
+- uncapped explicit-date lookback and 365-day `last_race` window
 - 5-factor race readiness scoring (score/100 with tier: ready/monitor/caution/not_ready)
 - performance, strategy, and recovery analysis modes
 - comparison-to-plan behavior when a matching calendar event exists
@@ -702,7 +705,7 @@ Use the job that matches your deployment. If the server is mounted under a prefi
 
 ## Runtime configuration
 
-Use the tables below and [persistent state setup](#configure-persistent-local-state) for current environment settings. The repository's `.env.example` has legacy JSON persistence comments and does not list the required SQLite settings.
+Use the tables below, [persistent state setup](#configure-persistent-local-state), and [`.env.example`](.env.example) for current environment settings.
 
 In multi-tenant HTTP mode, typed and dynamic upstream calls share connections
 and a circuit breaker per base URL and athlete. The transport cache holds up to

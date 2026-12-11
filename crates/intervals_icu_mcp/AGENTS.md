@@ -21,7 +21,7 @@ Purpose: crate-level operating manual for coding agents working in `crates/inter
 
 `intervals_icu_mcp` is the MCP server crate that:
 - implements `IntervalsMcpHandler` (RMCP `ServerHandler`),
-- exposes exactly nine curated intents; OpenAPI definitions and operation IDs stay internal,
+- exposes nine curated coaching intents plus two read-only raw query tools (`discover_raw_data`, `query_raw_data`, enabled by default via `MCP_READ_ONLY_QUERY_ENABLED`) and resources (`intervals-icu://athlete/profile` + three `activity://{activity_id}/streams/...` templates); individual OpenAPI operations and writes stay internal,
 - uses `IntervalsClient` for typed upstream calls, optionally dispatching mapped calls through the dynamic OpenAPI runtime,
 - exposes prompts/resources for training analytics workflows,
 - supports HTTP/stdio MCP usage.
@@ -33,12 +33,13 @@ Purpose: crate-level operating manual for coding agents working in `crates/inter
 - `src/auth.rs`, `src/auth_ui.rs`, `src/token_registry.rs` — JWT exchange and verification, browser token administration, and registry persistence.
 - `src/state_store.rs`, `src/intents/journal.rs` — SQLite startup and durable replay for `plan_training`, `modify_training`, and `manage_profile` threshold writes using `idempotency_token`.
 - `src/metrics.rs`, `src/session.rs` — HTTP/Prometheus instrumentation and rmcp session lifecycle.
-- `src/dynamic/` — OpenAPI parsing, registry generation, dispatch runtime.
-- `src/compact.rs` — compact response shaping/token-efficiency behavior.
+- `build.rs` — optional build-time OpenAPI spec bundling (`INTERVALS_ICU_FETCH_SPEC_AT_BUILD=1`) for Tier 2 fallback.
+- `src/dynamic/` — OpenAPI parsing, registry generation, dispatch runtime, and `raw_query/` (`discover.rs`, `execute.rs`, `policy.rs`).
+- `src/compact.rs` — compact response shaping/token-efficiency behavior and dot-path `project_value_fields`.
 - `src/domains/` — domain-specific prompt/resource/tool helpers (including `progress.rs` for progress tracking domain types).
 - `src/engines/` — deterministic analytics: `changepoint.rs` (CTL plateau detection), `progress_tracking.rs` (progress report assembly, TID drift, hypotheses), `coach_metrics.rs` (load/HRV helpers), and many more.
 - `src/intents/handlers/` — 9 intent handlers including `track_progress.rs` (progress tracking) and `render/progress.rs` (progress report markdown rendering).
-- `tests/e2e_http.rs` and `tests/e2e_stdio.rs` — end-to-end contract tests.
+- `tests/e2e_http.rs`, `tests/http_mode_integration.rs`, `tests/e2e_mcp_tools_call.rs`, `tests/read_only_query_seam_verification.rs`, and `tests/e2e_stdio.rs` — end-to-end contract and multi-tenant isolation tests.
 - `tests/dispatch_tests.rs` and `tests/dynamic_registry_tests.rs` — dynamic tool/runtime correctness.
 - `tests/progress_tracking_integration.rs` — progress engine-level integration tests.
 
@@ -63,7 +64,7 @@ Purpose: crate-level operating manual for coding agents working in `crates/inter
 
 - Both standard transports require `MCP_STATE_DB_PATH` (persistent local SQLite, one process per database) and `MCP_STATE_ENCRYPTION_KEY` (64 hex characters). There is no JSON import or standard in-memory fallback.
 - STDIO requires `INTERVALS_ICU_API_KEY` and `INTERVALS_ICU_ATHLETE_ID`. HTTP instead requires `JWT_MASTER_KEY` (128 hex characters); `/auth` and the UI validate per-athlete credentials before issuing tokens.
-- Dynamic registry settings: `INTERVALS_ICU_OPENAPI_SPEC`, `INTERVALS_ICU_SPEC_REFRESH_SECS`, and `INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED` (off by default).
+- Dynamic registry & query seam settings: `INTERVALS_ICU_OPENAPI_SPEC`, `INTERVALS_ICU_SPEC_REFRESH_SECS`, `INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED` (off by default), `MCP_READ_ONLY_QUERY_ENABLED` (on by default), and build-time `INTERVALS_ICU_FETCH_SPEC_AT_BUILD`.
 - Use `RUST_LOG` for logging filters. With a reverse proxy, pass `MCP_PUBLIC_BASE_PATH` through unchanged and configure `MCP_ALLOWED_HOSTS` for the MCP `Host` check. Restrict access to the operator UI separately.
 - See the [root README](../../README.md#runtime-configuration) and [HTTP reliability notes](../../docs/HTTP_RELIABILITY.md).
 
@@ -104,7 +105,7 @@ WORKFLOW for any task:
 
 - Hardcode secrets or log API keys/tokens.
 - Bypass failing checks by suppressing warnings globally.
-- Expose internal OpenAPI operations as public MCP tools or replace the dynamic registry with static endpoint definitions.
+- Expose individual OpenAPI operations or mutating endpoints directly as public MCP tools, or replace the dynamic registry with static endpoint definitions (`discover_raw_data` / `query_raw_data` remain a strictly `GET`-only, JSON-only, credential-redacted, 48 KB-capped fallback).
 - Modify unrelated workspace crates/files “while here”.
 
 ## Local Cargo commands

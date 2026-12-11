@@ -111,7 +111,7 @@ HTTP metrics use the matched route template (or `unknown`), not the raw URL. The
 - Unit tests near implementation (governor error handler, keepalive construction, rate-limit parsing)
 - Integration tests via `cargo test -p intervals_icu_mcp --test metrics_tests`
 - E2E HTTP test via `cargo test -p intervals_icu_mcp --test e2e_http`
-- E2E STDIO and durable replay tests via `cargo test -p intervals_icu_mcp --test e2e_stdio --test http_mode_integration`
+- E2E STDIO, durable replay, and raw query seam tests via `cargo test -p intervals_icu_mcp --test e2e_stdio --test http_mode_integration --test e2e_mcp_tools_call --test read_only_query_seam_verification`
 
 ## Evidence-Qualified Coaching Metrics
 

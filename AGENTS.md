@@ -17,7 +17,8 @@ Purpose: operating manual for coding agents working in `rusty-intervals-mcp`.
   - `crates/intervals_icu_client` — HTTP client, circuit breaker, upstream
     metrics + failure logging, API compatibility helpers
   - `crates/intervals_icu_mcp` — MCP server, 9 intent handlers (including
-    `track_progress`), dynamic OpenAPI tool registry, prompts/resources,
+    `track_progress`), read-only raw query seam (`discover_raw_data`,
+    `query_raw_data`), dynamic OpenAPI tool registry, prompts/resources,
     request correlation (`request_id` / real client IP) and session
     lifecycle logging (`session.rs`), and local SQLite state for the
     token registry and training mutation journal
