@@ -10,7 +10,7 @@ use crate::engines::analysis_fetch::{
 };
 use crate::engines::interval_analysis::upstream_segment_windows;
 use crate::engines::metric_streams::parse_metric_streams;
-use intervals_icu_client::ActivitySummary;
+use intervals_icu_client::{ActivityCandidate, ActivitySummary};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -23,7 +23,7 @@ pub enum AnalyzeReport {
     SingleMultiple {
         date: String,
         filter: Option<String>,
-        activities: Vec<ActivitySummary>,
+        activities: Vec<ActivityCandidate>,
     },
     Single(SingleReport),
     PeriodEmpty {

@@ -19,9 +19,66 @@ use sections::{
 use sections::{format_hr_zone_ranges, format_threshold_pace, sport_display_name};
 
 pub struct ManageProfileHandler;
+
+struct ThresholdUpdate<'a> {
+    new_aet_hr: i64,
+    new_lt_hr: i64,
+    source: &'a str,
+    apply: bool,
+}
+
+impl<'a> ThresholdUpdate<'a> {
+    fn parse(input: &'a Value) -> Result<Self, IntentError> {
+        if input.get("dry_run").is_some_and(|value| value != false) {
+            return Err(IntentError::validation(
+                "dry_run is not supported by manage_profile",
+            ));
+        }
+        input
+            .get("idempotency_token")
+            .and_then(Value::as_str)
+            .filter(|token| !token.trim().is_empty())
+            .ok_or_else(|| IntentError::validation("Missing required field: idempotency_token"))?;
+        let heart_rate = |name| {
+            input
+                .get(name)
+                .and_then(Value::as_i64)
+                .filter(|value| *value > 0)
+                .ok_or_else(|| {
+                    IntentError::validation(format!("{name} must be a positive integer in bpm"))
+                })
+        };
+        let source = match input.get("thresholds_source") {
+            None => "manual",
+            Some(value) => value
+                .as_str()
+                .filter(|source| matches!(*source, "manual" | "lab_test"))
+                .ok_or_else(|| {
+                    IntentError::validation("thresholds_source must be manual or lab_test")
+                })?,
+        };
+        let apply = match input.get("apply_to_activities") {
+            None => true,
+            Some(value) => value.as_bool().ok_or_else(|| {
+                IntentError::validation("apply_to_activities must be true or false")
+            })?,
+        };
+        Ok(Self {
+            new_aet_hr: heart_rate("new_aet_hr")?,
+            new_lt_hr: heart_rate("new_lt_hr")?,
+            source,
+            apply,
+        })
+    }
+}
+
 impl ManageProfileHandler {
     pub fn new() -> Self {
         Self
+    }
+
+    pub(crate) fn validate_before_write(input: &Value) -> Result<(), IntentError> {
+        ThresholdUpdate::parse(input).map(|_| ())
     }
 }
 
@@ -49,7 +106,9 @@ impl IntentHandler for ManageProfileHandler {
                 "apply_to_activities": {"type": "boolean", "default": true, "description": "Apply to historical activities. If unavailable, the request makes no changes. Set false to request a threshold-only update."},
                 "idempotency_token": {"type": "string", "description": "Idempotency token (required for update)"}
             },
-            "required": ["action"]
+            "required": ["action"],
+            "if": {"properties": {"action": {"const": "update_thresholds"}}},
+            "then": {"required": ["new_aet_hr", "new_lt_hr", "idempotency_token"]}
         })
     }
 
@@ -67,18 +126,8 @@ impl IntentHandler for ManageProfileHandler {
         match action {
             "get" => self.get_profile(&input, client.as_ref()).await,
             "update_thresholds" => {
-                if input.get("dry_run").is_some_and(|value| value != false) {
-                    return Err(IntentError::validation(
-                        "dry_run is not supported by manage_profile",
-                    ));
-                }
-                let _token = input
-                    .get("idempotency_token")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        IntentError::validation("Missing required field: idempotency_token")
-                    })?;
-                self.update_thresholds(&input, client.as_ref()).await
+                self.update_thresholds(ThresholdUpdate::parse(&input)?, client.as_ref())
+                    .await
             }
             _ => Err(IntentError::validation(format!(
                 "Invalid action: {}. Must be 'get' or 'update_thresholds'",
@@ -176,63 +225,45 @@ impl ManageProfileHandler {
 
     async fn update_thresholds(
         &self,
-        input: &Value,
+        update: ThresholdUpdate<'_>,
         client: &dyn IntervalsClient,
     ) -> Result<IntentOutput, IntentError> {
-        let new_aet_hr = input
-            .get("new_aet_hr")
-            .and_then(Value::as_i64)
-            .filter(|value| *value > 0)
-            .ok_or_else(|| {
-                IntentError::validation("new_aet_hr must be a positive integer in bpm")
-            })?;
-        let new_lt_hr = input
-            .get("new_lt_hr")
-            .and_then(Value::as_i64)
-            .filter(|value| *value > 0)
-            .ok_or_else(|| {
-                IntentError::validation("new_lt_hr must be a positive integer in bpm")
-            })?;
-        let source = input
-            .get("thresholds_source")
-            .and_then(Value::as_str)
-            .unwrap_or("manual");
-        let apply = match input.get("apply_to_activities") {
-            None => true,
-            Some(value) => value.as_bool().ok_or_else(|| {
-                IntentError::validation("apply_to_activities must be true or false")
-            })?,
-        };
+        let ThresholdUpdate {
+            new_aet_hr,
+            new_lt_hr,
+            source,
+            apply,
+        } = update;
         if apply
             && !client
                 .supports_sport_settings_apply()
                 .await
                 .unwrap_or(false)
         {
-            let mut output = IntentOutput::markdown(
+            return Ok(threshold_update_not_started(
                 "Applying thresholds to past activities is unavailable in this deployment. No thresholds were changed.",
-            )
-            .with_next_actions(vec![
+                "unavailable",
                 "If the athlete wants to update thresholds only, call manage_profile with apply_to_activities false and a new idempotency_token.".into(),
-            ]);
-            output.metadata.extra.insert(
-                "threshold_update".into(),
-                json!({
-                    "thresholds_updated": false,
-                    "history_apply": "unavailable"
-                }),
-            );
-            return Ok(output);
+            ));
         }
 
-        let sport_settings = client.get_sport_settings().await.map_err(|error| {
-            IntentError::api(format!("Failed to fetch sport settings: {error}"))
-        })?;
+        let Ok(sport_settings) = client.get_sport_settings().await else {
+            return Ok(threshold_update_not_started(
+                "Sport settings could not be read. No thresholds were changed.",
+                "not_attempted",
+                "When sport settings are reachable, repeat the threshold update with the same intended effect and a new idempotency_token.".into(),
+            ));
+        };
         let sport_settings_value =
             serde_json::to_value(&sport_settings).unwrap_or_else(|_| json!([]));
         let sport_entries = sport_settings_entries(&sport_settings_value);
-        let primary = primary_sport_setting(&sport_entries)
-            .ok_or_else(|| IntentError::api("No sport settings available".to_string()))?;
+        let Some(primary) = primary_sport_setting(&sport_entries) else {
+            return Ok(threshold_update_not_started(
+                "No sport settings are available to update. No thresholds were changed.",
+                "not_attempted",
+                "Check the athlete's sport settings in Intervals.icu before requesting another update.".into(),
+            ));
+        };
         let sport_type = primary
             .get("types")
             .and_then(Value::as_array)
@@ -256,15 +287,15 @@ impl ManageProfileHandler {
         client
             .update_sport_settings(sport_type, true, &update_fields)
             .await
-            .map_err(|error| {
-                IntentError::api(format!("Could not confirm the threshold update. Check Intervals.icu before taking another action. {error}"))
+            .map_err(|_| {
+                IntentError::internal("Could not confirm the threshold update. Do not retry automatically. Check Intervals.icu before taking another action.")
             })?;
         if apply {
             client
                 .apply_sport_settings(sport_type)
                 .await
-                .map_err(|error| {
-                    IntentError::api(format!("Thresholds were updated, but applying them to historical activities could not be confirmed. Check Intervals.icu before taking another action. {error}"))
+                .map_err(|_| {
+                    IntentError::internal("Thresholds were updated, but applying them to historical activities could not be confirmed. Do not retry automatically. Check Intervals.icu before taking another action.")
                 })?;
         }
 
@@ -305,6 +336,19 @@ impl ManageProfileHandler {
         );
         Ok(output)
     }
+}
+
+fn threshold_update_not_started(
+    message: &str,
+    history_apply: &str,
+    next_action: String,
+) -> IntentOutput {
+    let mut output = IntentOutput::markdown(message).with_next_actions(vec![next_action]);
+    output.metadata.extra.insert(
+        "threshold_update".into(),
+        json!({"thresholds_updated": false, "history_apply": history_apply}),
+    );
+    output
 }
 
 impl Default for ManageProfileHandler {

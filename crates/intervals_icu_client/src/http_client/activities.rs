@@ -40,18 +40,7 @@ impl ReqwestIntervalsClient {
         &self,
         activity_id: &str,
     ) -> Result<Option<crate::ActivitySummary>> {
-        // The ids path parameter is a comma-delimited list upstream.
-        if activity_id.is_empty()
-            || matches!(activity_id, "." | "..")
-            || !activity_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
-        {
-            return Err(IntervalsError::Validation(ValidationError::InvalidFormat {
-                field: "activity_id".into(),
-                value: "expected one recorded activity ID".into(),
-            }));
-        }
+        crate::utils::validate_single_activity_id(activity_id)?;
         let url = self.api_url(&["athlete", &self.athlete_id, "activities", activity_id]);
         let activities: Vec<crate::ActivitySummary> = self
             .execute_json(self.request(reqwest::Method::GET, &url))

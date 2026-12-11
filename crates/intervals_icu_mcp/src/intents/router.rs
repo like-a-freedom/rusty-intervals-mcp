@@ -85,6 +85,9 @@ impl IntentRouter {
                         "modify_training" => {
                             super::handlers::ModifyTrainingHandler::validate_before_write(&input)
                         }
+                        "manage_profile" => {
+                            super::handlers::ManageProfileHandler::validate_before_write(&input)
+                        }
                         _ => Ok(()),
                     };
                     if let Err(error) = validation {

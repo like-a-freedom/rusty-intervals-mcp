@@ -164,7 +164,12 @@ pub(crate) fn render_single(report: SingleReport) -> crate::intents::IntentOutpu
 
     let mut output = build_output_with_guidance(content, &workout_context.guidance);
     if let Some(comparison) = plan_comparison.as_ref() {
-        super::plan_comparison::append(&mut output, &activity_id, comparison);
+        super::plan_comparison::append(
+            &mut output,
+            &activity_id,
+            analysis_mode.as_str(),
+            comparison,
+        );
     }
     output
 }

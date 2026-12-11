@@ -54,6 +54,15 @@ pub struct ActivitySummary {
     pub training_load: Option<i32>,
 }
 
+/// Minimal activity evidence used to identify a recording on the calendar.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ActivityCandidate {
+    #[serde(flatten)]
+    pub summary: ActivitySummary,
+    #[serde(rename = "type")]
+    pub sport_type: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ActivityMessage {
     pub id: i64,
@@ -132,6 +141,21 @@ pub trait IntervalsClient: Send + Sync + 'static {
         limit: Option<u32>,
         days_back: Option<i32>,
     ) -> Result<Vec<ActivitySummary>>;
+    /// Fetch candidate recordings for a local calendar day.
+    async fn get_activity_candidates(
+        &self,
+        _date: chrono::NaiveDate,
+    ) -> Result<Vec<ActivityCandidate>> {
+        Ok(self
+            .get_recent_activities(Some(50), Some(30))
+            .await?
+            .into_iter()
+            .map(|summary| ActivityCandidate {
+                summary,
+                sport_type: None,
+            })
+            .collect())
+    }
     async fn create_event(&self, event: Event) -> Result<Event>;
     async fn get_event(&self, event_id: &str) -> Result<Event>;
     /// Fetch event evidence, including structured workout targets when available.

@@ -14,7 +14,7 @@ The Intervals.icu MCP server uses `rmcp` and exposes nine curated intents:
 | `analyze_race` | Analyze race performance |
 | `track_progress` | Track long-term progress and trends |
 
-OpenAPI operations stay internal. Durable mutation replay is limited to `plan_training` and `modify_training` writes using `idempotency_token`; it does not apply to previews or profile and gear updates.
+OpenAPI operations stay internal. Durable mutation replay covers `plan_training` and `modify_training` writes and `manage_profile` threshold updates using `idempotency_token`. It does not apply to previews or gear updates.
 
 ## Run the server
 

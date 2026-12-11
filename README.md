@@ -133,7 +133,7 @@ Mutating intents are designed for agents:
 
 - business identifiers instead of opaque system-first flows
 - `dry_run` previews for risky changes
-- `idempotency_token` replay protection for `plan_training` and `modify_training` writes only, not previews or profile and gear updates
+- `idempotency_token` replay protection for `plan_training` and `modify_training` writes and `manage_profile` threshold updates, not previews or gear updates
 
 When a mutation is cancelled, panics, loses its response, or returns an error after it may have reached Intervals.icu, its outcome is uncertain. Retries with the same idempotency token are blocked rather than dispatched again. Local validation for `plan_training` and `modify_training` runs before the journal reserves an operation.
 

@@ -54,12 +54,19 @@ fn assert_query_param(
 }
 
 #[tokio::test]
-async fn selected_activity_streams_use_documented_types_query() {
+async fn activity_streams_use_documented_types_query_only_when_selected() {
     let server = common::setup_mock().await;
     let body = serde_json::json!([{"type": "time", "data": [0, 1]}]);
     Mock::given(method("GET"))
         .and(path("/api/v1/activity/i123/streams"))
         .and(query_param("types", "time,heartrate"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&body))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/activity/i123/streams"))
+        .and(|request: &wiremock::Request| request.url.query().is_none())
         .respond_with(ResponseTemplate::new(200).set_body_json(&body))
         .expect(1)
         .mount(&server)
@@ -72,6 +79,10 @@ async fn selected_activity_streams_use_documented_types_query() {
             .get_activity_streams("i123", Some(vec!["time".into(), "heartrate".into()]))
             .await
             .unwrap(),
+        body
+    );
+    assert_eq!(
+        client.get_activity_streams("i123", None).await.unwrap(),
         body
     );
 }

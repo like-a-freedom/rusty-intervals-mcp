@@ -644,6 +644,15 @@ impl WorkoutMcp {
         intervals: serde_json::Value,
         paired_event_id: Option<i32>,
     ) -> Self {
+        Self::start_with_workout_fixture(intervals, paired_event_id, false, false).await
+    }
+
+    async fn start_with_workout_fixture(
+        intervals: serde_json::Value,
+        paired_event_id: Option<i32>,
+        multiple: bool,
+        dynamic: bool,
+    ) -> Self {
         let state = tempfile::tempdir().unwrap();
         let upstream = MockServer::start().await;
         let activity = json!({
@@ -651,8 +660,29 @@ impl WorkoutMcp {
             "start_date_local": "2026-12-10T09:00:00", "elapsed_time": 2399,
             "paired_event_id": paired_event_id
         });
+        let day = if multiple {
+            json!([activity, {
+                "id": "i124", "name": "Easy Ride", "type": "Ride",
+                "start_date_local": "2026-12-10T18:00:00"
+            }])
+        } else {
+            json!([activity])
+        };
+        Mock::given(method("GET"))
+            .and(path("/api/v1/athlete/i111/activities"))
+            .and(wiremock::matchers::query_param(
+                "oldest",
+                "2026-12-10T00:00:00",
+            ))
+            .and(wiremock::matchers::query_param(
+                "newest",
+                "2026-12-10T23:59:59.999",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(day))
+            .mount(&upstream)
+            .await;
         for (endpoint, payload) in [
-            ("/api/v1/athlete/i111/activities", json!([activity])),
+            ("/api/v1/athlete/i111/activities/i123", json!([activity])),
             ("/api/v1/activity/i123", activity),
             ("/api/v1/activity/i123/intervals", intervals),
         ] {
@@ -663,12 +693,19 @@ impl WorkoutMcp {
                 .await;
         }
 
-        let transport = TokioChildProcess::new(stdio_command(
-            &state.path().join("state.sqlite3"),
-            &upstream.uri(),
-            "i111",
-        ))
-        .unwrap();
+        let mut command =
+            stdio_command(&state.path().join("state.sqlite3"), &upstream.uri(), "i111");
+        if dynamic {
+            let spec = state.path().join("openapi.json");
+            std::fs::write(
+                &spec,
+                include_str!("fixtures/intervals-icu-workout-openapi-2026-12-10.json"),
+            )
+            .unwrap();
+            command.env("INTERVALS_ICU_OPENAPI_SPEC", spec);
+            command.env("INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED", "1");
+        }
+        let transport = TokioChildProcess::new(command).unwrap();
         let service = ().serve(transport).await.unwrap();
         let tool = service
             .list_all_tools()
@@ -784,7 +821,12 @@ async fn stdio_distinguishes_ambiguous_historical_plans_from_a_confirmed_event()
             .contains("planned_event_id")
     );
     args["planned_event_id"] = json!(42);
-    let response = mcp.call(args).await.unwrap().structured_content.unwrap();
+    let response = mcp
+        .call(args.clone())
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
     assert_eq!(
         response["metadata"]["plan_comparison"]["matching"]["status"],
         "selected"
@@ -793,6 +835,20 @@ async fn stdio_distinguishes_ambiguous_historical_plans_from_a_confirmed_event()
         response["metadata"]["plan_comparison"]["coverage"],
         "targets_unavailable"
     );
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/events/43"))
+        .respond_with(ResponseTemplate::new(403))
+        .expect(1)
+        .mount(&mcp.upstream)
+        .await;
+    args["planned_event_id"] = json!(43);
+    let response = mcp.call(args).await.unwrap().structured_content.unwrap();
+    let matching = &response["metadata"]["plan_comparison"]["matching"];
+    assert_eq!(matching["status"], "unavailable");
+    assert_eq!(matching["event_id"], "43");
+    let actions = response["next_actions"].to_string();
+    assert!(actions.contains("planned_event_id 43"));
+    assert!(actions.contains("analysis_type 'detailed'"));
     mcp.service.cancel().await.unwrap();
 }
 
@@ -832,6 +888,24 @@ async fn stdio_replays_threshold_only_and_blocks_an_unavailable_history_apply() 
     let mut input = json!({
         "action":"update_thresholds","new_aet_hr":155,"new_lt_hr":175,"idempotency_token":"apply-history"
     });
+    let mut invalid = input.clone();
+    invalid["new_aet_hr"] = json!(0);
+    assert!(
+        call(invalid)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("positive integer")
+    );
+    let mut preview = input.clone();
+    preview["dry_run"] = json!(true);
+    assert!(
+        call(preview)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("dry_run is not supported")
+    );
     let blocked = call(input.clone())
         .await
         .unwrap()
@@ -929,6 +1003,7 @@ async fn stdio_distinguishes_confirmed_and_uncertain_history_apply() {
                 initial_error.contains("could not be confirmed"),
                 "{initial_error}"
             );
+            assert!(initial_error.contains("Do not retry"), "{initial_error}");
             let replay_error = replay.unwrap_err().to_string();
             assert!(replay_error.contains("unknown outcome"), "{replay_error}");
             assert!(replay_error.contains("do not retry"), "{replay_error}");
@@ -953,22 +1028,7 @@ async fn stdio_compares_recorded_efforts_with_the_paired_historical_event() {
     let (time, mut speed, heart_rate) = four_repeat_stream();
     speed[1320..1440].fill(Some(3.75));
     stream_mock(json!({"time":time,"velocity_smooth":speed,"heartrate":heart_rate}))
-        .expect(1)
-        .mount(&mcp.upstream)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/api/v1/athlete/i111/events/42"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": 42, "name": "4 x 2 min plan", "start_date_local": "2026-12-10T08:30:00",
-            "workout_doc": {"steps": [
-                {"duration": 1200, "pace":{"units":"secs/km","value":375}},
-                {"reps":4,"steps":[
-                    {"duration":120,"pace":{"units":"secs/km","start":245,"end":255}},
-                    {"duration":120,"pace":{"units":"secs/km","value":400}}
-                ]}
-            ]}
-        })))
-        .expect(1)
+        .expect(2)
         .mount(&mcp.upstream)
         .await;
     Mock::given(method("GET"))
@@ -977,16 +1037,46 @@ async fn stdio_compares_recorded_efforts_with_the_paired_historical_event() {
         .expect(0)
         .mount(&mcp.upstream)
         .await;
-    let result = mcp.call(json!({
+    for effort_duration in [120, 30] {
+        let _planned = Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/events/42"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 42, "name": "4 x 2 min plan", "start_date_local": "2026-12-10T08:30:00",
+            "workout_doc": {"steps": [
+                {"duration": 1200, "pace":{"units":"secs/km","value":375}},
+                {"reps":4,"steps":[
+                    {"duration":effort_duration,"pace":{"units":"secs/km","start":245,"end":255}},
+                    {"duration":120,"pace":{"units":"secs/km","value":400}}
+                ]}
+            ]}
+        })))
+        .expect(1)
+        .mount_as_scoped(&mcp.upstream)
+        .await;
+        let result = mcp.call(json!({
         "target_type":"single","date":"2026-12-10","analysis_type":"intervals","compare_with_plan":true
     })).await.unwrap().structured_content.unwrap();
-    let plan = &result["metadata"]["plan_comparison"];
-    assert_eq!(plan["matching"]["status"], "paired");
-    assert_eq!(plan["matching"]["event"]["id"], "42");
-    assert_eq!(plan["planned_set"]["repetitions"], 4);
-    assert_eq!(plan["observed_efforts"][0]["in_target_range"], true);
-    assert_eq!(plan["observed_efforts"][3]["in_target_range"], false);
-    assert!(analysis_narrative(&result).contains("4 × 120 s"));
+        let plan = &result["metadata"]["plan_comparison"];
+        assert_eq!(plan["matching"]["status"], "paired");
+        assert_eq!(plan["matching"]["event"]["id"], "42");
+        assert_eq!(plan["planned_set"]["repetitions"], 4);
+        if effort_duration == 120 {
+            assert_eq!(plan["observed_efforts"][0]["in_target_range"], true);
+            assert_eq!(plan["observed_efforts"][3]["in_target_range"], false);
+            assert!(analysis_narrative(&result).contains("4 × 120 s"));
+        } else {
+            assert_eq!(plan["coverage"], "efforts_unmatched");
+            assert_eq!(
+                plan["observed_efforts"][0]["planned_effort"],
+                serde_json::Value::Null
+            );
+            assert_eq!(
+                plan["observed_efforts"][0]["in_target_range"],
+                serde_json::Value::Null
+            );
+            assert!(analysis_narrative(&result).contains("could not be associated confidently"));
+        }
+    }
     mcp.service.cancel().await.unwrap();
 }
 
@@ -1023,41 +1113,104 @@ async fn stdio_preserves_observed_repeats_when_calendar_evidence_is_unavailable(
 }
 
 #[tokio::test]
-async fn stdio_selects_one_scoped_activity_by_id_in_analysis_and_stream_window() {
-    let mcp = WorkoutMcp::start().await;
-    Mock::given(method("GET"))
-        .and(path("/api/v1/athlete/i111/activities/i123"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-            {"id":"i123", "name":"4 x 2 min", "start_date_local":"2026-12-10T09:00:00"}
-        ])))
-        .expect(2)
-        .mount(&mcp.upstream)
-        .await;
-    let (time, speed, heart_rate) = four_repeat_stream();
-    stream_mock(json!({"time":time,"velocity_smooth":speed,"heartrate":heart_rate}))
-        .expect(2)
-        .mount(&mcp.upstream)
-        .await;
-    let analysis = mcp
-        .call(json!({
-            "target_type":"single","activity_id":"i123","analysis_type":"intervals"
-        }))
-        .await
-        .unwrap()
-        .structured_content
-        .unwrap();
-    assert_four_repeats(&analysis);
-    let window = mcp
-        .call(json!({
-            "target_type":"single","activity_id":"i123","analysis_type":"streams",
-            "stream_start_s":600,"stream_end_s":603
-        }))
-        .await
-        .unwrap()
-        .structured_content
-        .unwrap();
-    assert_eq!(window["metadata"]["stream_window"]["activity_id"], "i123");
-    mcp.service.cancel().await.unwrap();
+async fn stdio_discovers_candidates_compares_the_selected_workout_and_reads_its_evidence() {
+    for dynamic in [false, true] {
+        let mcp = WorkoutMcp::start_with_workout_fixture(json!([]), Some(42), true, dynamic).await;
+        assert_eq!(
+            mcp.tool.input_schema["properties"]["activity_id"]["type"],
+            "string"
+        );
+        assert_eq!(
+            mcp.tool.input_schema["properties"]["compare_with_plan"]["type"],
+            "boolean"
+        );
+
+        let (time, speed, heart_rate) = four_repeat_stream();
+        stream_mock(json!({"time":time,"velocity_smooth":speed,"heartrate":heart_rate}))
+            .expect(3)
+            .mount(&mcp.upstream)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/athlete/i111/events/42"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": 42, "name": "4 x 2 min plan", "start_date_local": "2026-12-10T08:30:00",
+                "workout_doc": {"steps": [{"reps":4,"steps":[
+                    {"duration":120,"pace":{"units":"secs/km","start":245,"end":255}},
+                    {"duration":120,"pace":{"units":"secs/km","value":400}}
+                ]}]}
+            })))
+            .expect(1)
+            .mount(&mcp.upstream)
+            .await;
+        let results = mcp.analyze().await;
+        let candidates = &results["metadata"]["activity_candidates"];
+        assert_eq!(candidates.as_array().unwrap().len(), 2);
+        assert_eq!(
+            candidates[0],
+            json!({
+                "activity_id":"i123","name":"4 x 2 min","local_start":"2026-12-10T09:00:00","sport_type":"VirtualRun"
+            })
+        );
+        assert_eq!(candidates[1]["sport_type"], "Ride");
+        assert!(results["next_actions"].to_string().contains("activity_id"));
+        let selected = &candidates[0]["activity_id"];
+        assert!(
+            mcp.call(json!({
+                "target_type":"single","activity_id":selected,"analysis_type":"intervals","date":"2026-12-10"
+            })).await.unwrap_err().to_string().contains("Use activity_id alone")
+        );
+        let analysis = mcp
+            .call(json!({
+                "target_type":"single","activity_id":selected,"analysis_type":"intervals","compare_with_plan":true
+            }))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_four_repeats(&analysis);
+        let plan = &analysis["metadata"]["plan_comparison"];
+        assert_eq!(plan["matching"]["event"]["id"], "42");
+        assert_eq!(plan["observed_efforts"][0]["in_target_range"], true);
+        let window = mcp
+            .call(json!({
+                "target_type":"single","activity_id":selected,"analysis_type":"streams",
+                "stream_start_s":600,"stream_end_s":603
+            }))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(
+            window["metadata"]["stream_window"]["activity_id"],
+            *selected
+        );
+        assert_eq!(
+            window["metadata"]["stream_window"]["rows"][0],
+            json!([600.0, 4.0, 165.0])
+        );
+        let pace = mcp
+            .service
+            .read_resource(ReadResourceRequestParams::new(
+                "activity://i123/streams/pace",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(pace.contents.len(), 1);
+        let requests = mcp.upstream.received_requests().await.unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|r| r.url.path() == "/api/v1/athlete/i111/activities/i123")
+                .count(),
+            2
+        );
+        assert!(
+            requests
+                .iter()
+                .all(|r| r.method == wiremock::http::Method::GET)
+        );
+        mcp.service.cancel().await.unwrap();
+    }
 }
 
 #[tokio::test]

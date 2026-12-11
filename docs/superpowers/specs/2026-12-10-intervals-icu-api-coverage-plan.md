@@ -1,6 +1,6 @@
 # Intervals.icu API coverage plan
 
-- **Status** · Proposed
+- **Status** · First slice implemented locally. Later API coverage remains proposed.
 - **Compared revision** · `v3.1.0` (`a84b759`)
 - **Upstream snapshot** · 2026-12-10 UTC, OpenAPI 3.0.1, API v1.0.0, SHA-256 `c4dbc0027541c726d91223c7a72781cbbcb4aeb4b437ca7841449305f9bc560c`. [Official OpenAPI](https://intervals.icu/api/v1/docs)
 
@@ -77,3 +77,5 @@ The first slice extends existing intents. Keep OpenAPI operation IDs, upstream f
 ## Recommended first slice
 
 Start with the stream contract and guard the threshold tool's apply path before it can make a partial write. Then deliver stable activity selection and one end-to-end historical plan comparison using an explicit paired event and the existing interval report. Make the plan assignment, folder browsing and new physiology evidence independent follow-ups. This order protects existing calls and addresses the original question of whether an observed workout matched that day's prescription.
+
+The public MCP replay discovers activity candidates, selects the recording by ID, compares it with its dated event, and reads an aligned window and pace resource. It uses a minimal dated OpenAPI fixture in dynamic mode and the same synthetic upstream in the default typed mode. The comparison currently accepts one structured, time-based repeat block with absolute pace or power targets. It preserves observed efforts when the calendar or targets are unavailable and withholds an ordinal target verdict if counts or effort durations do not support the match. The existing workout grade remains independent. [Public replay](../../../crates/intervals_icu_mcp/tests/e2e_stdio.rs) · [Dated OpenAPI fixture](../../../crates/intervals_icu_mcp/tests/fixtures/intervals-icu-workout-openapi-2026-12-10.json)

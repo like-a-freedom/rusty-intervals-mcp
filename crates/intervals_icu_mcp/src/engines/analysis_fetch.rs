@@ -8,6 +8,7 @@ use crate::domains::coach::AnalysisWindow;
 mod decode;
 mod fetch;
 mod load;
+mod plan;
 
 #[cfg(test)]
 mod tests;
@@ -41,6 +42,7 @@ pub(crate) use decode::{normalize_intervals_payload, normalize_upcoming_events_p
 
 // ── Fetch module re-exports ──────────────────────────────────────────
 pub(crate) use fetch::fetch_activity_streams;
+pub(crate) use plan::fetch_plan_match;
 
 pub use fetch::{
     fetch_calendar_events_between, fetch_period_data, fetch_race_data, fetch_recovery_data,

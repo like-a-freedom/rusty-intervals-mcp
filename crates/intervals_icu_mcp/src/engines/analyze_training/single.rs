@@ -11,7 +11,7 @@ use crate::domains::coach::{
 use crate::engines::analysis::{AnalysisEngine, WorkoutMetrics as AnalysisWorkoutMetrics};
 use crate::engines::analysis_audit::build_data_audit;
 use crate::engines::analysis_fetch::{
-    FetchedAnalysisData, SingleWorkoutFetchRequest, fetch_single_workout_data,
+    FetchedAnalysisData, SingleWorkoutFetchRequest, fetch_plan_match, fetch_single_workout_data,
 };
 use crate::engines::coach_guidance::{build_alerts, build_guidance};
 use crate::engines::coach_metrics::{
@@ -77,7 +77,7 @@ pub async fn analyze_single(
         fitness_context.metrics().cloned(),
     );
     if input.get("compare_with_plan").and_then(Value::as_bool) == Some(true) {
-        let matching = plan_comparison::lookup(
+        let matching = fetch_plan_match(
             client,
             report.fetched.workout_detail.as_ref(),
             Some(target_date),
@@ -152,10 +152,14 @@ pub(crate) async fn resolve_single_activity(
 
     let target_date = parse_date(date, "date")?;
 
-    let activities = client
-        .get_recent_activities(Some(50), Some(30))
+    let candidates = client
+        .get_activity_candidates(target_date)
         .await
         .map_err(|e| IntentError::api(format!("Failed to fetch activities: {}", e)))?;
+    let activities: Vec<_> = candidates
+        .iter()
+        .map(|candidate| candidate.summary.clone())
+        .collect();
 
     tracing::debug!("Fetched {} activities", activities.len());
     for a in &activities {
@@ -176,10 +180,15 @@ pub(crate) async fn resolve_single_activity(
                 }))
             }
             SingleSelection::Multiple(found) => {
+                let ids: std::collections::HashSet<_> =
+                    found.iter().map(|activity| &activity.id).collect();
                 SingleActivityResolution::Unresolved(Box::new(AnalyzeReport::SingleMultiple {
                     date: date.to_owned(),
                     filter: desc_filter.map(str::to_owned),
-                    activities: found,
+                    activities: candidates
+                        .into_iter()
+                        .filter(|candidate| ids.contains(&candidate.summary.id))
+                        .collect(),
                 }))
             }
             SingleSelection::Single(activity) => SingleActivityResolution::Selected {

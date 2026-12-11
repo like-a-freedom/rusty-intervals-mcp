@@ -27,16 +27,17 @@ pub(crate) fn analyze_report(
                 "To check athlete profile: manage_profile with action: get".into(),
             ]),
         AnalyzeReport::SingleMultiple { date, filter, activities } => {
-            let matching: Vec<_> = activities.iter().collect();
+            let matching: Vec<_> = activities.iter().map(|candidate| &candidate.summary).collect();
             let content = render::single_multiple_activities_blocks(&date, filter.as_deref(), &matching);
             let mut output = IntentOutput::new(content).with_next_actions(vec![
                 "Ask which activity the athlete meant, then call analyze_training with target_type 'single' and its activity_id. Omit date and description_contains.".into(),
             ]);
             output.metadata.extra.insert("activity_candidates".into(), serde_json::json!(
-                activities.iter().map(|activity| serde_json::json!({
-                    "activity_id": activity.id,
-                    "name": activity.name,
-                    "local_start": activity.start_date_local,
+                activities.iter().map(|candidate| serde_json::json!({
+                    "activity_id": candidate.summary.id,
+                    "name": candidate.summary.name,
+                    "local_start": candidate.summary.start_date_local,
+                    "sport_type": candidate.sport_type,
                 })).collect::<Vec<_>>()
             ));
             output

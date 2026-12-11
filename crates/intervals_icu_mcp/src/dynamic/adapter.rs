@@ -23,8 +23,8 @@ use std::sync::Arc;
 
 use intervals_icu_client::domains;
 use intervals_icu_client::{
-    ActivitySummary, AthleteProfile, BestEffortsOptions, DownloadProgress, Event, IntervalsClient,
-    IntervalsError, Result,
+    ActivityCandidate, ActivitySummary, AthleteProfile, BestEffortsOptions, DownloadProgress,
+    Event, IntervalsClient, IntervalsError, Result,
 };
 use rmcp::ErrorData;
 use rmcp::model::JsonObject;
@@ -170,6 +170,11 @@ impl DynamicClientAdapter {
     }
 }
 
+fn day_arguments(date: chrono::NaiveDate) -> JsonObject {
+    let date = Value::from(date.to_string());
+    JsonObject::from_iter([("oldest".into(), date.clone()), ("newest".into(), date)])
+}
+
 /// Map an `ErrorData` returned by `dispatch_openapi` onto `IntervalsError`.
 ///
 /// `dispatch_openapi` only returns `Err(ErrorData)` for transport-level
@@ -247,14 +252,49 @@ impl IntervalsClient for DynamicClientAdapter {
     }
 
     async fn get_athlete_activity(&self, activity_id: &str) -> Result<Option<ActivitySummary>> {
+        intervals_icu_client::utils::validate_single_activity_id(activity_id)?;
+        let args = JsonObject::from_iter([("ids".into(), Value::from(activity_id))]);
+        if let Some(activities) = self
+            .try_dispatch_dynamic::<Vec<ActivitySummary>>("getActivities", Some(&args))
+            .await?
+        {
+            return Ok(activities.into_iter().find(|row| row.id == activity_id));
+        }
         self.fallback.get_athlete_activity(activity_id).await
     }
 
+    async fn get_activity_candidates(
+        &self,
+        date: chrono::NaiveDate,
+    ) -> Result<Vec<ActivityCandidate>> {
+        let args = JsonObject::from_iter(
+            intervals_icu_client::utils::activity_day_bounds(date)
+                .map(|(key, value)| (key.into(), Value::from(value))),
+        );
+        if let Some(activities) = self
+            .try_dispatch_dynamic("listActivities", Some(&args))
+            .await?
+        {
+            return Ok(activities);
+        }
+        self.fallback.get_activity_candidates(date).await
+    }
+
     async fn get_event_details(&self, event_id: &str) -> Result<Value> {
+        let args = JsonObject::from_iter([("eventId".into(), Value::from(event_id))]);
+        if let Some(event) = self.try_dispatch_dynamic("showEvent", Some(&args)).await? {
+            return Ok(event);
+        }
         self.fallback.get_event_details(event_id).await
     }
 
     async fn get_events_on(&self, date: chrono::NaiveDate) -> Result<Vec<Event>> {
+        if let Some(events) = self
+            .try_dispatch_dynamic("listEvents", Some(&day_arguments(date)))
+            .await?
+        {
+            return Ok(events);
+        }
         self.fallback.get_events_on(date).await
     }
 

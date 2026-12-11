@@ -14,6 +14,45 @@ use serde_json::json;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+#[tokio::test]
+async fn historical_events_dispatch_as_json_with_local_date_bounds() {
+    let spec = serde_json::from_str(include_str!(
+        "fixtures/intervals-icu-workout-openapi-2026-12-10.json"
+    ))
+    .unwrap();
+    let registry = intervals_icu_mcp::dynamic::parse_openapi_spec(
+        &spec,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    let operation = registry.operation("listEvents").unwrap();
+    let mock = MockServer::start().await;
+    let day = "2026-12-10";
+    let events = json!([{"id":42,"start_date_local":"2026-12-10T09:00:00","name":"Workout","category":"WORKOUT"}]);
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/events"))
+        .and(query_param("oldest", day))
+        .and(query_param("newest", day))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&events))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    let args =
+        JsonObject::from_iter([("oldest".into(), json!(day)), ("newest".into(), json!(day))]);
+    let response = intervals_icu_mcp::dynamic::dispatch_operation(
+        &reqwest::Client::new(),
+        &mock.uri(),
+        "i111",
+        "test-key",
+        operation,
+        Some(&args),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.structured_content.unwrap(), events);
+}
+
 /// Helper to create a test DynamicOperation
 fn create_test_operation(
     name: impl Into<String>,

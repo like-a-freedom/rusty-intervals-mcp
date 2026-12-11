@@ -1,5 +1,3 @@
-use chrono::NaiveDate;
-use intervals_icu_client::{Event, EventCategory, IntervalsClient};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -8,7 +6,6 @@ use crate::domains::interval_segment::{SegmentRole, SegmentWindow};
 use crate::engines::analyze_training::shared::SingleIntervalAnalysis;
 use crate::engines::interval_segment_metrics::enrich_segments;
 use crate::engines::metric_streams::parse_metric_streams;
-use crate::engines::shared::parse_activity_date;
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -30,8 +27,29 @@ pub(crate) enum PlanMatch {
         candidates: Vec<PlanEvent>,
         candidate_count: usize,
     },
-    Missing,
-    Unavailable,
+    Missing {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        event_id: Option<String>,
+    },
+    Unavailable {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        event_id: Option<String>,
+        #[serde(skip)]
+        athlete_selected: bool,
+    },
+}
+
+impl PlanMatch {
+    pub(crate) fn missing() -> Self {
+        Self::Missing { event_id: None }
+    }
+
+    pub(crate) fn unavailable() -> Self {
+        Self::Unavailable {
+            event_id: None,
+            athlete_selected: false,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -41,124 +59,49 @@ pub(crate) struct PlanEvent {
     pub local_start: String,
 }
 
-fn positive_event_id(value: &Value) -> Option<String> {
-    let n = value.as_i64().or_else(|| value.as_str()?.parse().ok())?;
-    (n > 0 && n <= i64::from(i32::MAX)).then(|| n.to_string())
-}
-
-pub(crate) async fn lookup(
-    client: &dyn IntervalsClient,
-    activity: Option<&Value>,
-    day: Option<NaiveDate>,
-    race: bool,
-    selected_event_id: Option<i32>,
-) -> PlanMatch {
-    if let Some(id) = selected_event_id {
-        return match day {
-            Some(day) => lookup_event(client, id.to_string(), Some(day)).await,
-            None => PlanMatch::Unavailable,
-        };
-    }
-    if let Some(value) = activity.and_then(|activity| activity.get("paired_event_id"))
-        && !value.is_null()
-    {
-        let Some(id) = positive_event_id(value) else {
-            return PlanMatch::Unavailable;
-        };
-        return lookup_event(client, id, None).await;
-    }
-
-    let Some(day) = day else {
-        return PlanMatch::Unavailable;
-    };
-    let Ok(events) = client.get_events_on(day).await else {
-        return PlanMatch::Unavailable;
-    };
-    let expected_category = |event: &Event| {
-        if race {
-            matches!(
-                event.category,
-                EventCategory::RaceA | EventCategory::RaceB | EventCategory::RaceC
-            )
-        } else {
-            event.category == EventCategory::Workout
-        }
-    };
-    let mut ids = std::collections::HashSet::new();
-    let mut candidates: Vec<_> = events
-        .into_iter()
-        .filter(|event| {
-            expected_category(event) && parse_activity_date(&event.start_date_local) == Some(day)
-        })
-        .filter_map(|event| {
-            let id = event.id?;
-            ids.insert(id.clone()).then_some(PlanEvent {
-                id,
-                name: event.name,
-                local_start: event.start_date_local,
-            })
-        })
-        .collect();
-    match candidates.len() {
-        0 => PlanMatch::Missing,
-        1 => PlanMatch::Inferred {
-            candidate: candidates.remove(0),
-        },
-        candidate_count => {
-            candidates.truncate(10);
-            PlanMatch::Ambiguous {
-                candidates,
-                candidate_count,
-            }
-        }
-    }
-}
-
-async fn lookup_event(
-    client: &dyn IntervalsClient,
-    id: String,
-    selected_day: Option<NaiveDate>,
-) -> PlanMatch {
-    let raw = match client.get_event_details(&id).await {
-        Ok(raw) if raw.get("id").and_then(positive_event_id).as_deref() == Some(id.as_str()) => raw,
-        Err(error) if error.is_not_found() => return PlanMatch::Missing,
-        _ => return PlanMatch::Unavailable,
-    };
-    let (Some(name), Some(local_start)) = (raw["name"].as_str(), raw["start_date_local"].as_str())
-    else {
-        return PlanMatch::Unavailable;
-    };
-    if let Some(day) = selected_day
-        && (parse_activity_date(local_start) != Some(day) || raw["category"] != "WORKOUT")
-    {
-        return PlanMatch::Missing;
-    }
-    let event = PlanEvent {
-        id,
-        name: name.into(),
-        local_start: local_start.into(),
-    };
-    let workout = raw
-        .get("workout_doc")
-        .filter(|doc| doc.is_object())
-        .cloned();
-    if selected_day.is_some() {
-        PlanMatch::Selected { event, workout }
-    } else {
-        PlanMatch::Paired { event, workout }
-    }
-}
-
 #[derive(Serialize)]
 pub(crate) struct PlanComparison {
     pub matching: PlanMatch,
-    pub coverage: &'static str,
+    pub coverage: ComparisonCoverage,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub planned_set: Option<PlannedSet>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub boundary_source: Option<&'static str>,
+    pub boundary_source: Option<BoundarySource>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub observed_efforts: Vec<ObservedEffort>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ComparisonCoverage {
+    TargetsUnavailable,
+    EffortsUnmatched,
+    TargetCheckedByOrder,
+    Partial,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BoundarySource {
+    LocalStructured,
+    LocalObserved,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize)]
+pub(crate) enum TargetUnit {
+    #[serde(rename = "s/km")]
+    Pace,
+    #[serde(rename = "W")]
+    Power,
+}
+
+impl TargetUnit {
+    pub(crate) fn symbol(self) -> &'static str {
+        match self {
+            Self::Pace => "s/km",
+            Self::Power => "W",
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -171,7 +114,7 @@ pub(crate) struct PlannedSet {
 
 #[derive(Serialize)]
 pub(crate) struct Target {
-    pub unit: &'static str,
+    pub unit: TargetUnit,
     pub min: f64,
     pub max: f64,
 }
@@ -196,8 +139,8 @@ fn positive(value: &Value) -> Option<f64> {
 fn target(step: &Value, metric: &str) -> Option<Target> {
     let value = step.get(metric)?;
     let unit = match value["units"].as_str()? {
-        "secs/km" if metric == "pace" => "s/km",
-        "watts" | "W" | "w" if metric == "power" => "W",
+        "secs/km" if metric == "pace" => TargetUnit::Pace,
+        "watts" | "W" | "w" if metric == "power" => TargetUnit::Power,
         _ => return None,
     };
     let (a, b) = if let Some(exact) = positive(&value["value"]) {
@@ -233,8 +176,8 @@ fn repeat_set(doc: &Value) -> Option<PlannedSet> {
         let effort = target(work, metric)?;
         let easy = target(recovery, metric)?;
         let distinct = match effort.unit {
-            "s/km" => effort.max < easy.min,
-            _ => effort.min > easy.max,
+            TargetUnit::Pace => effort.max < easy.min,
+            TargetUnit::Power => effort.min > easy.max,
         };
         distinct.then_some(effort)
     })?;
@@ -264,21 +207,29 @@ pub(crate) fn compare(
         Some(SingleIntervalAnalysis::Local(local))
             if local.session_kind == SessionKind::StructuredIntervals =>
         {
-            (local.work_segments.as_slice(), Some("local_structured"))
+            (
+                local.work_segments.as_slice(),
+                Some(BoundarySource::LocalStructured),
+            )
         }
         Some(SingleIntervalAnalysis::Local(local)) if local.fartlek_series.is_some() => (
             local
                 .fartlek_series
                 .as_ref()
                 .map_or(&[][..], |v| v.effort_segments.as_slice()),
-            Some("local_observed"),
+            Some(BoundarySource::LocalObserved),
         ),
         _ => (&[][..], None),
     };
-    let by_order = boundary_source == Some("local_structured")
-        && planned_set
-            .as_ref()
-            .is_some_and(|plan| plan.repetitions == work.len() as u64);
+    let by_order = boundary_source == Some(BoundarySource::LocalStructured)
+        && planned_set.as_ref().is_some_and(|plan| {
+            let tolerance_s = (plan.effort_duration_s * 0.2).max(5.0);
+            plan.repetitions == work.len() as u64
+                && work.iter().all(|effort| {
+                    let observed_s = effort.range.end - effort.range.start;
+                    (observed_s - plan.effort_duration_s).abs() <= tolerance_s
+                })
+        });
     let streams = streams.and_then(parse_metric_streams);
     let observed_efforts = if let Some(streams) = streams {
         let windows: Vec<_> = work
@@ -295,7 +246,7 @@ pub(crate) fn compare(
                 let m = effort.metrics;
                 let pace = m.avg_speed_mps.filter(|v| *v > 0.0).map(|v| 1000.0 / v);
                 let in_target_range = planned_set.as_ref().filter(|_| by_order).and_then(|plan| {
-                    let observed = if plan.target.unit == "s/km" {
+                    let observed = if plan.target.unit == TargetUnit::Pace {
                         pace
                     } else {
                         m.avg_power_w
@@ -318,16 +269,16 @@ pub(crate) fn compare(
         Vec::new()
     };
     let coverage = if planned_set.is_none() {
-        "targets_unavailable"
+        ComparisonCoverage::TargetsUnavailable
     } else if !by_order || observed_efforts.is_empty() {
-        "efforts_unmatched"
+        ComparisonCoverage::EffortsUnmatched
     } else if observed_efforts
         .iter()
         .all(|effort| effort.in_target_range.is_some())
     {
-        "target_checked_by_order"
+        ComparisonCoverage::TargetCheckedByOrder
     } else {
-        "partial"
+        ComparisonCoverage::Partial
     };
     PlanComparison {
         matching,

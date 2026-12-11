@@ -648,6 +648,18 @@ impl crate::IntervalsClient for ReqwestIntervalsClient {
         self.fetch_activity_details(activity_id).await
     }
 
+    async fn get_activity_candidates(
+        &self,
+        date: chrono::NaiveDate,
+    ) -> Result<Vec<crate::ActivityCandidate>> {
+        let url = self.api_url(&["athlete", &self.athlete_id, "activities"]);
+        self.execute_json(
+            self.request(reqwest::Method::GET, &url)
+                .query(&crate::utils::activity_day_bounds(date)),
+        )
+        .await
+    }
+
     async fn get_athlete_activity(
         &self,
         activity_id: &str,

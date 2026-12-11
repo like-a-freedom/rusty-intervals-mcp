@@ -80,6 +80,21 @@ pub(super) fn render_race_report(report: &RaceReport<'_>) -> IntentOutput {
         .with_suggestions(suggestions)
         .with_next_actions(next_actions);
     if let Some(plan) = plan {
+        use crate::engines::plan_comparison::PlanMatch;
+
+        match plan {
+            PlanMatch::Inferred { .. } | PlanMatch::Ambiguous { .. } => {
+                output.next_actions.push(
+                    "Ask the athlete to confirm or correct the activity's calendar pairing in Intervals.icu before treating an event as the race plan.".into(),
+                );
+            }
+            PlanMatch::Unavailable { .. } => {
+                output.next_actions.push(
+                    "When the calendar is available again, repeat the same analyze_race request with compare_to_planned true.".into(),
+                );
+            }
+            _ => {}
+        }
         output.metadata.extra.insert(
             "plan_comparison".into(),
             serde_json::json!({

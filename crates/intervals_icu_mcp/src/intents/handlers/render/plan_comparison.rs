@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use crate::engines::plan_comparison::{PlanComparison, PlanMatch};
+use crate::engines::plan_comparison::{ComparisonCoverage, PlanComparison, PlanMatch};
 use crate::intents::{ContentBlock, IntentOutput};
 
 pub(in crate::intents::handlers) fn matching_message(matching: &PlanMatch) -> String {
@@ -22,9 +22,17 @@ pub(in crate::intents::handlers) fn matching_message(matching: &PlanMatch) -> St
         } => format!(
             "Found {candidate_count} possible events on the activity's local day. A plan could not be selected."
         ),
-        PlanMatch::Missing => "No matching calendar event was found.".into(),
-        PlanMatch::Unavailable => {
+        PlanMatch::Missing { event_id: None } => "No matching calendar event was found.".into(),
+        PlanMatch::Unavailable { event_id: None, .. } => {
             "Calendar evidence was unavailable. The observed activity is still shown.".into()
+        }
+        PlanMatch::Missing { event_id: Some(id) } => {
+            format!("Calendar event {id} could not be matched to the activity.")
+        }
+        PlanMatch::Unavailable {
+            event_id: Some(id), ..
+        } => {
+            format!("Calendar event {id} was unavailable. The observed activity is still shown.")
         }
     }
 }
@@ -32,6 +40,7 @@ pub(in crate::intents::handlers) fn matching_message(matching: &PlanMatch) -> St
 pub(in crate::intents::handlers) fn append(
     output: &mut IntentOutput,
     activity_id: &str,
+    analysis_type: &str,
     comparison: &PlanComparison,
 ) {
     let mut summary = format!(
@@ -46,18 +55,22 @@ pub(in crate::intents::handlers) fn append(
             plan.recovery_duration_s,
             plan.target.min,
             plan.target.max,
-            plan.target.unit,
+            plan.target.unit.symbol(),
         ));
     }
     let coverage = match comparison.coverage {
-        "target_checked_by_order" => {
-            "Matching uses the order of the structured efforts. Pace is calculated from recorded speed."
+        ComparisonCoverage::TargetCheckedByOrder => {
+            "Matching uses the order of the structured efforts with similar durations. Pace is calculated from recorded speed."
         }
-        "partial" => "Some efforts lack the recorded signal coverage needed to check the target.",
-        "efforts_unmatched" => {
+        ComparisonCoverage::Partial => {
+            "Some efforts lack the recorded signal coverage needed to check the target."
+        }
+        ComparisonCoverage::EffortsUnmatched => {
             "The planned and observed efforts could not be associated confidently. Both are reported separately."
         }
-        _ => "Comparable recorded plan targets are unavailable.",
+        ComparisonCoverage::TargetsUnavailable => {
+            "Comparable recorded plan targets are unavailable."
+        }
     };
     summary.push('\n');
     summary.push_str(coverage);
@@ -113,9 +126,17 @@ pub(in crate::intents::handlers) fn append(
             "Ask the athlete which calendar event applies. Then repeat this comparison by activity_id with the confirmed numeric planned_event_id.".into(),
         );
     }
-    if matches!(comparison.matching, PlanMatch::Unavailable) {
+    if let PlanMatch::Unavailable {
+        event_id,
+        athlete_selected,
+    } = &comparison.matching
+    {
+        let selection = event_id
+            .as_ref()
+            .filter(|_| *athlete_selected)
+            .map_or_else(String::new, |id| format!(", and planned_event_id {id}"));
         output.next_actions.push(format!(
-            "If the calendar is reachable again, repeat analyze_training with target_type 'single', activity_id {}, analysis_type 'intervals', and compare_with_plan true.",
+            "If the calendar is reachable again, repeat analyze_training with target_type 'single', activity_id {}, analysis_type '{analysis_type}', compare_with_plan true{selection}.",
             json!(activity_id),
         ));
     }

@@ -129,7 +129,7 @@ impl IntentHandler for AnalyzeRaceHandler {
         let analysis = analysis::analyze_race(race, &fetched, &fitness_context);
         let plan = if compare {
             Some(
-                crate::engines::plan_comparison::lookup(
+                crate::engines::analysis_fetch::fetch_plan_match(
                     client.as_ref(),
                     fetched.workout_detail.as_ref(),
                     crate::engines::shared::parse_activity_date(&race.start_date_local),
