@@ -6,7 +6,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates build-essential pkg-config libssl-dev cmake ninja-build perl python3 git clang libclang-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY . .
-RUN RUSTC_WRAPPER= cargo build --release -p intervals_icu_mcp --bin intervals_icu_mcp
+ARG INTERVALS_ICU_FETCH_SPEC_AT_BUILD=1
+RUN INTERVALS_ICU_FETCH_SPEC_AT_BUILD=${INTERVALS_ICU_FETCH_SPEC_AT_BUILD} RUSTC_WRAPPER= cargo build --release -p intervals_icu_mcp --bin intervals_icu_mcp
 RUN strip target/release/intervals_icu_mcp || true
 
 FROM gcr.io/distroless/cc-debian13

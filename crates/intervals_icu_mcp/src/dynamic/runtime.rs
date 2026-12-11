@@ -364,19 +364,47 @@ impl DynamicRuntime {
             Ok(v) => Ok((v, SpecSource::Live)),
             Err(remote_err) => {
                 let fallback = default_local_spec_path();
-                match tokio::fs::read_to_string(&fallback).await {
-                    Ok(content) => serde_json::from_str(&content)
-                        .map(|spec| (spec, SpecSource::LocalFallback))
-                        .map_err(|e| {
-                            format!("remote error: {remote_err}; fallback parse error: {e}")
-                        }),
-                    Err(local_err) => Err(format!(
-                        "remote error: {remote_err}; local fallback error ({}): {local_err}",
-                        fallback.display()
-                    )),
-                }
+                load_fallback_spec(bundled_spec_str(), &fallback, &remote_err).await
             }
         }
+    }
+}
+
+#[cfg(has_bundled_openapi_spec)]
+fn bundled_spec_str() -> Option<&'static str> {
+    Some(include_str!(concat!(
+        env!("OUT_DIR"),
+        "/intervals_icu_api.json"
+    )))
+}
+
+#[cfg(not(has_bundled_openapi_spec))]
+fn bundled_spec_str() -> Option<&'static str> {
+    None
+}
+
+async fn load_fallback_spec(
+    bundled: Option<&str>,
+    local_path: &std::path::Path,
+    remote_err: &str,
+) -> Result<(serde_json::Value, SpecSource), String> {
+    if let Some(raw) = bundled {
+        match serde_json::from_str(raw) {
+            Ok(spec) => return Ok((spec, SpecSource::BundledFallback)),
+            Err(err) => {
+                tracing::warn!(error = %err, "bundled OpenAPI fallback failed to parse; trying local fallback");
+            }
+        }
+    }
+
+    match tokio::fs::read_to_string(local_path).await {
+        Ok(content) => serde_json::from_str(&content)
+            .map(|spec| (spec, SpecSource::LocalFallback))
+            .map_err(|e| format!("remote error: {remote_err}; fallback parse error: {e}")),
+        Err(local_err) => Err(format!(
+            "remote error: {remote_err}; local fallback error ({}): {local_err}",
+            local_path.display()
+        )),
     }
 }
 
@@ -1408,5 +1436,34 @@ mod tests {
         let (_, live_source) = live_runtime.ensure_registry_with_source().await.unwrap();
         assert_eq!(live_source, SpecSource::Live);
         assert_eq!(live_runtime.spec_source().await, Some(SpecSource::Live));
+    }
+
+    #[tokio::test]
+    async fn test_fallback_spec_prefers_bundled_before_local_and_reports_source() {
+        use crate::dynamic::SpecSource;
+
+        let local_path = write_temp_openapi_spec().await;
+        let bundled_json = serde_json::to_string(&minimal_openapi_spec()).unwrap();
+
+        let (bundled_spec, bundled_src) =
+            load_fallback_spec(Some(&bundled_json), &local_path, "timeout")
+                .await
+                .unwrap();
+        assert_eq!(bundled_src, SpecSource::BundledFallback);
+        assert!(bundled_spec.get("paths").is_some());
+
+        let (local_spec, local_src) = load_fallback_spec(None, &local_path, "timeout")
+            .await
+            .unwrap();
+        assert_eq!(local_src, SpecSource::LocalFallback);
+        assert!(local_spec.get("paths").is_some());
+
+        let _ = tokio::fs::remove_file(&local_path).await;
+
+        let missing_err = load_fallback_spec(None, &local_path, "timeout")
+            .await
+            .unwrap_err();
+        assert!(missing_err.contains("remote error: timeout"));
+        assert!(missing_err.contains("local fallback error"));
     }
 }
