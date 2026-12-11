@@ -1,6 +1,7 @@
 //! Type definitions for dynamic OpenAPI tool generation.
 
 use rmcp::model::Tool;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -25,7 +26,7 @@ pub fn is_sensitive_field_key(key: &str) -> bool {
 }
 
 /// Origin of the OpenAPI specification currently loaded in [`DynamicRuntime`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SpecSource {
     Live,

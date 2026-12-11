@@ -1,0 +1,495 @@
+//! `discover_raw_data` tool definition and handler.
+
+use std::collections::BTreeSet;
+
+use rmcp::ErrorData;
+use rmcp::handler::server::tool::{IntoCallToolResult, parse_json_object};
+use rmcp::handler::server::wrapper::Json;
+use rmcp::model::{CallToolResponse, CallToolResult, JsonObject, Tool, ToolAnnotations};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::dynamic::raw_query::policy::{
+    build_policy_error_payload, is_eligible_read_operation, is_format_suffix_param,
+    sanitize_inspect_parameters,
+};
+use crate::dynamic::types::{DynamicOperation, DynamicRegistry, SpecSource};
+
+const DEFAULT_SEARCH_LIMIT: usize = 20;
+const MAX_SEARCH_LIMIT: usize = 100;
+const MAX_INSPECT_RESPONSE_FIELDS: usize = 200;
+
+/// Typed input schema for `discover_raw_data`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoverRawDataInput {
+    /// Case-insensitive keyword search across operation_id, path, tag, and summary.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Filter by OpenAPI tag (e.g., 'Activities', 'Wellness', 'Routes', 'Weather').
+    #[serde(default)]
+    pub tag: Option<String>,
+    /// Inspect one exact operation_id to retrieve its parameter schema and response fields.
+    #[serde(default)]
+    pub operation_id: Option<String>,
+    /// Maximum operations returned in search mode (1..=100, default 20).
+    #[schemars(range(min = 1, max = 100))]
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// Summary of an eligible GET operation returned in search mode.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct DiscoverOperationSummary {
+    pub operation_id: String,
+    pub path: String,
+    pub tags: Vec<String>,
+    pub summary: String,
+    pub required_params: Vec<String>,
+    pub optional_params: Vec<String>,
+}
+
+/// Full inspect detail for one eligible GET operation.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct DiscoverOperationDetail {
+    pub operation_id: String,
+    pub path: String,
+    pub tags: Vec<String>,
+    pub summary: String,
+    pub parameters: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_shape: Option<String>,
+    pub response_fields: Vec<String>,
+}
+
+/// Metadata accompanying a `discover_raw_data` response.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct DiscoverMeta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub returned_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_eligible_get_ops: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_tags: Option<Vec<String>>,
+    pub spec_source: SpecSource,
+}
+
+/// Typed output schema for `discover_raw_data` (covers both search and inspect modes).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct DiscoverRawDataOutput {
+    pub mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operations: Option<Vec<DiscoverOperationSummary>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<DiscoverOperationDetail>,
+    pub meta: DiscoverMeta,
+}
+
+/// Construct the MCP [`Tool`] definition for `discover_raw_data`.
+#[must_use]
+pub fn discover_raw_data_tool() -> Tool {
+    Tool::new(
+        "discover_raw_data",
+        "Discover read-only (GET) Intervals.icu upstream operations and inspect their parameter and response field schemas.\n\n\
+         Use this tool ONLY when the nine curated coaching intents (analyze_training, assess_recovery, compare_periods, track_progress, analyze_race, plan_training, modify_training, manage_profile, manage_gear) do not provide the needed read data, such as power/pace/HR curves, activity weather summaries or forecasts, routes, workout library folders/workouts, custom items/fields, cross-history activity or interval search, tags, chats, or specific unrendered Activity/Wellness fields.\n\n\
+         Do NOT use for writes (all mutations must use curated intents) or standard coaching analytics (prefer the curated intents for deterministic metrics).\n\n\
+         Modes: pass `query` and/or `tag` to search operations, or pass `operation_id` to inspect one operation's full parameter schema and available response fields before calling `query_raw_data`.",
+        std::sync::Arc::new(serde_json::Map::new()),
+    )
+    .with_title("Discover Raw Intervals.icu Data")
+    .with_input_schema::<DiscoverRawDataInput>()
+    .with_output_schema::<DiscoverRawDataOutput>()
+    .annotate(
+        ToolAnnotations::new()
+            .read_only(true)
+            .destructive(false)
+            .idempotent(true)
+            .open_world(true),
+    )
+}
+
+/// Execute `discover_raw_data` against an already-loaded `DynamicRegistry`.
+pub fn execute_discover_raw_data(
+    registry: &DynamicRegistry,
+    spec_source: SpecSource,
+    args: Option<JsonObject>,
+) -> Result<CallToolResponse, ErrorData> {
+    let input: DiscoverRawDataInput = parse_json_object(args.unwrap_or_default())?;
+
+    if let Some(limit) = input.limit
+        && !(1..=MAX_SEARCH_LIMIT).contains(&limit)
+    {
+        return Err(ErrorData::invalid_params(
+            format!("limit must be between 1 and {MAX_SEARCH_LIMIT}, got {limit}"),
+            None,
+        ));
+    }
+
+    if let Some(op_id) = input
+        .operation_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return inspect_operation(registry, spec_source, op_id);
+    }
+
+    let mut eligible_ops: Vec<&DynamicOperation> = registry
+        .operations()
+        .filter(|op| is_eligible_read_operation(op).is_ok())
+        .collect();
+    eligible_ops.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let total_eligible_get_ops = eligible_ops.len();
+    let available_tags: Vec<String> = eligible_ops
+        .iter()
+        .flat_map(|op| op.tags.iter().cloned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    let tag_filter = input
+        .tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let query_tokens: Vec<String> = input
+        .query
+        .as_deref()
+        .map(|q| {
+            q.split_whitespace()
+                .map(str::to_ascii_lowercase)
+                .filter(|t| !t.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let matched: Vec<&DynamicOperation> = eligible_ops
+        .into_iter()
+        .filter(|op| matches_filters(op, tag_filter.as_deref(), &query_tokens))
+        .collect();
+
+    let matched_count = matched.len();
+    let limit = input.limit.unwrap_or(DEFAULT_SEARCH_LIMIT);
+    let operations: Vec<DiscoverOperationSummary> = matched
+        .into_iter()
+        .take(limit)
+        .map(summarize_operation)
+        .collect();
+
+    let output = DiscoverRawDataOutput {
+        mode: "search".to_string(),
+        meta: DiscoverMeta {
+            returned_count: Some(operations.len()),
+            matched_count: Some(matched_count),
+            total_eligible_get_ops: Some(total_eligible_get_ops),
+            available_tags: Some(available_tags),
+            spec_source,
+        },
+        operations: Some(operations),
+        operation: None,
+    };
+
+    Json(output).into_call_tool_result()
+}
+
+fn inspect_operation(
+    registry: &DynamicRegistry,
+    spec_source: SpecSource,
+    op_id: &str,
+) -> Result<CallToolResponse, ErrorData> {
+    let Some(op) = registry.operation(op_id) else {
+        let payload = build_policy_error_payload(
+            "unknown_operation",
+            op_id,
+            format!("Operation '{op_id}' was not found in the loaded OpenAPI specification."),
+            "Call discover_raw_data with a keyword `query` or `tag` to find valid operation_id values.",
+        );
+        return Ok(CallToolResult::structured_error(payload).into());
+    };
+
+    if let Err(denial) = is_eligible_read_operation(op) {
+        return Ok(CallToolResult::structured_error(denial.to_error_payload()).into());
+    }
+
+    let response_fields: Vec<String> = op
+        .response_fields
+        .iter()
+        .take(MAX_INSPECT_RESPONSE_FIELDS)
+        .cloned()
+        .collect();
+
+    let detail = DiscoverOperationDetail {
+        operation_id: op.name.clone(),
+        path: op.path_template.clone(),
+        tags: op.tags.clone(),
+        summary: op.description.clone(),
+        parameters: sanitize_inspect_parameters(op),
+        response_shape: op.response_shape.clone(),
+        response_fields,
+    };
+
+    let output = DiscoverRawDataOutput {
+        mode: "inspect".to_string(),
+        operations: None,
+        operation: Some(detail),
+        meta: DiscoverMeta {
+            returned_count: None,
+            matched_count: None,
+            total_eligible_get_ops: None,
+            available_tags: None,
+            spec_source,
+        },
+    };
+
+    Json(output).into_call_tool_result()
+}
+
+fn matches_filters(
+    op: &DynamicOperation,
+    tag_filter: Option<&str>,
+    query_tokens: &[String],
+) -> bool {
+    if let Some(tag) = tag_filter
+        && !op.tags.iter().any(|t| t.to_ascii_lowercase() == tag)
+    {
+        return false;
+    }
+
+    if query_tokens.is_empty() {
+        return true;
+    }
+
+    let searchable = format!(
+        "{} {} {} {}",
+        op.name.to_ascii_lowercase(),
+        op.path_template.to_ascii_lowercase(),
+        op.description.to_ascii_lowercase(),
+        op.tags.join(" ").to_ascii_lowercase()
+    );
+    let normalized_searchable = searchable.replace(['-', '_', '/'], " ");
+    query_tokens
+        .iter()
+        .all(|token| searchable.contains(token) || normalized_searchable.contains(token))
+}
+
+fn summarize_operation(op: &DynamicOperation) -> DiscoverOperationSummary {
+    let schema = op.tool.input_schema.as_ref();
+    let required_set: BTreeSet<String> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .filter(|name| !is_format_suffix_param(name))
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut required_params = Vec::new();
+    let mut optional_params = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    for param in &op.params {
+        if param.auto_injected
+            || is_format_suffix_param(&param.name)
+            || !seen.insert(param.name.clone())
+        {
+            continue;
+        }
+        if required_set.contains(&param.name) {
+            required_params.push(param.name.clone());
+        } else {
+            optional_params.push(param.name.clone());
+        }
+    }
+
+    DiscoverOperationSummary {
+        operation_id: op.name.clone(),
+        path: op.path_template.clone(),
+        tags: op.tags.clone(),
+        summary: op.description.clone(),
+        required_params,
+        optional_params,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dynamic::parse_openapi_spec;
+    use std::collections::HashSet;
+
+    fn sample_registry() -> DynamicRegistry {
+        let spec = serde_json::json!({
+            "openapi": "3.0.0",
+            "info": {"title": "Test", "version": "1.0.0"},
+            "components": {
+                "schemas": {
+                    "WeatherSummary": {
+                        "type": "object",
+                        "properties": {
+                            "description": {"type": "string"},
+                            "average_wind_speed": {"type": "number"},
+                            "icu_api_key": {"type": "string"}
+                        }
+                    }
+                }
+            },
+            "paths": {
+                "/api/v1/athlete/{id}/power-curves{ext}": {
+                    "get": {
+                        "operationId": "listAthletePowerCurves",
+                        "tags": ["Activities"],
+                        "summary": "List best power curves for the athlete",
+                        "parameters": [
+                            {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+                            {"name": "ext", "in": "path", "required": false, "schema": {"type": "string"}},
+                            {"name": "type", "in": "query", "required": true, "schema": {"type": "string"}},
+                            {"name": "newest", "in": "query", "required": false, "schema": {"type": "string"}}
+                        ]
+                    }
+                },
+                "/api/v1/activity/{id}/weather-summary": {
+                    "get": {
+                        "operationId": "getActivityWeatherSummary",
+                        "tags": ["Weather"],
+                        "summary": "Get activity weather summary",
+                        "parameters": [
+                            {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}
+                        ],
+                        "responses": {
+                            "200": {
+                                "description": "OK",
+                                "content": {
+                                    "*/*": {
+                                        "schema": {"$ref": "#/components/schemas/WeatherSummary"}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "/api/v1/athlete/{id}/events": {
+                    "post": {
+                        "operationId": "createEvent",
+                        "tags": ["Events"],
+                        "summary": "Create event"
+                    }
+                },
+                "/api/v1/activity/{id}/fit-file": {
+                    "get": {
+                        "operationId": "downloadActivityFitFile",
+                        "tags": ["Activities"],
+                        "summary": "Download FIT file"
+                    }
+                }
+            }
+        });
+        parse_openapi_spec(&spec, &HashSet::new(), &HashSet::new()).unwrap()
+    }
+
+    fn into_result(resp: CallToolResponse) -> CallToolResult {
+        match resp {
+            CallToolResponse::Complete(res) => res,
+            other => panic!("expected Complete CallToolResponse, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn discover_search_filters_out_writes_and_downloads_and_matches_keywords() {
+        let registry = sample_registry();
+        let args = serde_json::from_value::<JsonObject>(serde_json::json!({
+            "query": "power curve"
+        }))
+        .unwrap();
+
+        let resp = into_result(
+            execute_discover_raw_data(&registry, SpecSource::Live, Some(args)).unwrap(),
+        );
+        assert_ne!(resp.is_error, Some(true));
+        let sc = resp.structured_content.unwrap();
+        assert_eq!(sc["mode"], "search");
+        assert_eq!(sc["meta"]["total_eligible_get_ops"], 2);
+        assert_eq!(sc["meta"]["spec_source"], "live");
+        let ops = sc["operations"].as_array().unwrap();
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0]["operation_id"], "listAthletePowerCurves");
+        assert_eq!(ops[0]["required_params"], serde_json::json!(["type"]));
+        assert_eq!(ops[0]["optional_params"], serde_json::json!(["newest"]));
+    }
+
+    #[test]
+    fn discover_inspect_strips_internal_params_and_exposes_response_fields() {
+        let registry = sample_registry();
+        let args = serde_json::from_value::<JsonObject>(serde_json::json!({
+            "operation_id": "getActivityWeatherSummary"
+        }))
+        .unwrap();
+
+        let resp = into_result(
+            execute_discover_raw_data(&registry, SpecSource::BundledFallback, Some(args)).unwrap(),
+        );
+        let sc = resp.structured_content.unwrap();
+        assert_eq!(sc["mode"], "inspect");
+        assert_eq!(sc["meta"]["spec_source"], "bundled_fallback");
+        let op = &sc["operation"];
+        assert_eq!(op["response_shape"], "object");
+        let fields = op["response_fields"].as_array().unwrap();
+        assert!(fields.contains(&serde_json::json!("average_wind_speed")));
+        assert!(!fields.contains(&serde_json::json!("icu_api_key")));
+        let props = op["parameters"]["properties"].as_object().unwrap();
+        assert!(props.contains_key("id"));
+        assert!(!props.contains_key("compact"));
+        assert!(!props.contains_key("fields"));
+        assert!(!props.contains_key("body_only"));
+    }
+
+    #[test]
+    fn discover_inspect_rejects_write_and_binary_operations() {
+        let registry = sample_registry();
+
+        let write_args = serde_json::from_value::<JsonObject>(serde_json::json!({
+            "operation_id": "createEvent"
+        }))
+        .unwrap();
+        let write_resp = into_result(
+            execute_discover_raw_data(&registry, SpecSource::Live, Some(write_args)).unwrap(),
+        );
+        assert_eq!(write_resp.is_error, Some(true));
+        assert_eq!(
+            write_resp.structured_content.unwrap()["error"],
+            "write_operation_denied"
+        );
+
+        let dl_args = serde_json::from_value::<JsonObject>(serde_json::json!({
+            "operation_id": "downloadActivityFitFile"
+        }))
+        .unwrap();
+        let dl_resp = into_result(
+            execute_discover_raw_data(&registry, SpecSource::Live, Some(dl_args)).unwrap(),
+        );
+        assert_eq!(dl_resp.is_error, Some(true));
+        assert_eq!(
+            dl_resp.structured_content.unwrap()["error"],
+            "binary_download_denied"
+        );
+    }
+
+    #[test]
+    fn discover_tool_has_valid_annotations_and_schemas() {
+        let tool = discover_raw_data_tool();
+        assert_eq!(tool.name.as_ref(), "discover_raw_data");
+        let ann = tool.annotations.unwrap();
+        assert_eq!(ann.read_only_hint, Some(true));
+        assert_eq!(ann.destructive_hint, Some(false));
+        assert_eq!(ann.idempotent_hint, Some(true));
+        assert_eq!(ann.open_world_hint, Some(true));
+        assert!(tool.output_schema.is_some());
+    }
+}

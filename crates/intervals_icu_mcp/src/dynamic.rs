@@ -10,6 +10,7 @@
 mod adapter;
 mod dispatch;
 mod parser;
+pub mod raw_query;
 mod runtime;
 mod types;
 

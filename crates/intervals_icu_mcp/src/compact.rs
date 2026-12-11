@@ -91,6 +91,92 @@ pub fn filter_fields(value: &Value, fields: &[String]) -> Value {
     filter_object(value, &fields_ref)
 }
 
+/// Project a JSON object or array of objects to only include the specified
+/// flat keys (`"gap"`) or dotted paths (`"gear.name"`, `"sportInfo.eftp"`),
+/// preserving nested object/array structure.
+pub fn project_value_fields(value: &Value, fields: &[String]) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut dst = serde_json::Map::new();
+            for field_path in fields {
+                let segments: Vec<&str> = field_path
+                    .split('.')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !segments.is_empty() {
+                    project_object_path(map, &mut dst, &segments);
+                }
+            }
+            Value::Object(dst)
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| project_value_fields(item, fields))
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
+fn project_object_path(
+    src: &serde_json::Map<String, Value>,
+    dst: &mut serde_json::Map<String, Value>,
+    segments: &[&str],
+) {
+    let Some((&head, tail)) = segments.split_first() else {
+        return;
+    };
+    let Some(child) = src.get(head) else {
+        return;
+    };
+
+    if tail.is_empty() {
+        dst.insert(head.to_string(), child.clone());
+        return;
+    }
+
+    match child {
+        Value::Object(child_map) => {
+            let entry = dst
+                .entry(head.to_string())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if let Value::Object(dst_child) = entry {
+                project_object_path(child_map, dst_child, tail);
+            }
+        }
+        Value::Array(items) => {
+            let projected_items = match dst.get_mut(head) {
+                Some(Value::Array(existing)) if existing.len() == items.len() => {
+                    for (idx, item) in items.iter().enumerate() {
+                        if let (Some(src_obj), Some(Value::Object(dst_obj))) =
+                            (item.as_object(), existing.get_mut(idx))
+                        {
+                            project_object_path(src_obj, dst_obj, tail);
+                        }
+                    }
+                    return;
+                }
+                _ => items
+                    .iter()
+                    .map(|item| {
+                        if let Some(src_obj) = item.as_object() {
+                            let mut dst_obj = serde_json::Map::new();
+                            project_object_path(src_obj, &mut dst_obj, tail);
+                            Value::Object(dst_obj)
+                        } else {
+                            item.clone()
+                        }
+                    })
+                    .collect(),
+            };
+            dst.insert(head.to_string(), Value::Array(projected_items));
+        }
+        _ => {}
+    }
+}
+
 /// Compact a serializable item to a JSON object, applying default or custom fields.
 ///
 /// This is a convenience wrapper that handles the common pattern of:
@@ -257,5 +343,47 @@ mod tests {
         assert_eq!(result["id"], "1");
         assert_eq!(result["extra"], "included");
         assert!(result.get("name").is_none());
+    }
+
+    #[test]
+    fn test_project_value_fields_flat_and_dotted_paths() {
+        let value = json!({
+            "id": "act-1",
+            "gap": 245.0,
+            "extra": "ignored",
+            "gear": {
+                "id": "g1",
+                "name": "Pegasus",
+                "distance": 500.0
+            },
+            "sportInfo": [
+                {"type": "Ride", "eftp": 280.0, "secret_note": "x"},
+                {"type": "Run", "eftp": 310.0}
+            ]
+        });
+        let fields = vec![
+            "id".to_string(),
+            "gap".to_string(),
+            "gear.name".to_string(),
+            "sportInfo.eftp".to_string(),
+        ];
+
+        let projected = project_value_fields(&value, &fields);
+        assert_eq!(
+            projected,
+            json!({
+                "id": "act-1",
+                "gap": 245.0,
+                "gear": { "name": "Pegasus" },
+                "sportInfo": [
+                    { "eftp": 280.0 },
+                    { "eftp": 310.0 }
+                ]
+            })
+        );
+
+        let arr = json!([value]);
+        let projected_arr = project_value_fields(&arr, &["gear.name".to_string()]);
+        assert_eq!(projected_arr, json!([{ "gear": { "name": "Pegasus" } }]));
     }
 }
