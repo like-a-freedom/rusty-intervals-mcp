@@ -32,7 +32,7 @@ All Phase 1 changes are strictly backward-compatible with existing input/output 
 
 ### 2.1 `analyze_training` (Single Workout)
 
-- **Remove 30-day lookback cap:** in `engines/analyze_training/single.rs`, compute the required `days_back` window dynamically from `target_date` (e.g., `(today - target_date).num_days().max(0) + 7`, with `limit: None` when looking further back than 30 days) instead of hardcoded `get_recent_activities(Some(50), Some(30))`.
+- **Remove 30-day lookback cap:** in `engines/analyze_training/single.rs`, compute the required `days_back` window dynamically from `target_date` (`(today - target_date).num_days().max(0) + 7`, clamped to a sane maximum such as 1825 days; if older than 5 years, return a validation hint to pass `activity_id` directly), with `limit: None` when looking further back than 30 days instead of hardcoded `get_recent_activities(Some(50), Some(30))`. Guard future dates cleanly (`days_back >= 7`) without integer underflow.
 - **Add optional `activity_id` input:**
   - Add `"activity_id": { "type": "string", "description": "Direct Intervals.icu activity ID (bypasses date/description lookup; useful when disambiguating multiple sessions on the same day or analyzing older activities)." }` to `AnalyzeTrainingHandler::input_schema()`.
   - Update `allOf` schema rule so `target_type: "single"` requires `anyOf: [{ required: ["date"] }, { required: ["activity_id"] }]`.
@@ -56,8 +56,8 @@ All Phase 1 changes are strictly backward-compatible with existing input/output 
   - Add optional `"include_sessions": { "type": "boolean", "default": false, "description": "Include a compact table of activities in the period (date, id, name, type, duration, distance, load, avg HR). Capped at 60 rows; defaults to true when analysis_type is 'detailed'." }` (or auto-include in `detailed` up to 60 rows, overridable via `include_sessions: false` to save tokens).
   - Table columns: `Date | ID | Name | Type | Duration | Distance | Load | Avg HR`. When count exceeds 60, show the 60 most recent sessions and note total count + how to narrow `period_start`/`period_end`.
 - **Fix power-curve comparison in `intents/handlers/render/analyze_period/power.rs`:**
-  - Replace lookups of nonexistent `icu_pm_1m`/`icu_pm_5m`/`icu_pm_20m`/`icu_pm_60m` on `activity_details` with real upstream curve data fetched via `IntervalsClient::get_power_curves` (when cycling/power activities exist in the period).
-  - Extract 60s, 300s, 1200s, and 3600s anchors from the upstream curve payload; if unavailable for the athlete/sport, degrade cleanly with an explicit data-availability note rather than silently omitting or misreporting.
+  - Replace lookups of nonexistent `icu_pm_1m`/`icu_pm_5m`/`icu_pm_20m`/`icu_pm_60m` on `activity_details` with real upstream curve data fetched via `IntervalsClient::get_power_curves` (`GET /api/v1/athlete/{id}/activity-power-curves`, returning `ActivityPowerCurvePayload` with `secs: Vec<i32>` and `curves: Vec<{ id, start_date_local, weight, watts: Vec<i32> }>`) when cycling/power activities exist in the period.
+  - Locate the `secs` indices for `60`, `300`, `1200`, and `3600` seconds and aggregate maximum `watts[idx]` across curves belonging to the current period vs previous period; if unavailable for the athlete/sport, degrade cleanly with an explicit data-availability note rather than silently omitting or misreporting.
 
 ### 2.3 `analyze_race`
 
@@ -80,7 +80,8 @@ All Phase 1 changes are strictly backward-compatible with existing input/output 
 ### 3.1 Activation & Capability Boundary
 
 - Enabled by default (`MCP_READ_ONLY_QUERY_ENABLED` defaults to `true`).
-- Setting `MCP_READ_ONLY_QUERY_ENABLED=false` (or `0`) removes both tools from `tools/list` and rejects direct `tools/call` attempts with `UnknownIntent` / invalid tool error, restoring the strict 9-tool boundary.
+- Setting `MCP_READ_ONLY_QUERY_ENABLED=false` (or `0`) removes both tools from `tools/list`, returns `tool_count() == 9`, and rejects direct `tools/call` attempts with `UnknownIntent` / invalid tool error, restoring the strict 9-tool boundary.
+- In HTTP mode, per-request `DynamicRuntime` resolution for `discover_raw_data` and `query_raw_data` MUST be decoupled from `INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED` (which only controls strangler-fig intent client dispatch). Both STDIO and HTTP must resolve a `DynamicRuntime` bound to the active `base_url` and `ReqwestIntervalsClient` whenever `MCP_READ_ONLY_QUERY_ENABLED` is true.
 - Server instructions (`get_info()`) update dynamically based on this flag:
   - Enabled: states 9 primary coaching intents (for all standard analysis and all writes) plus 2 read-only raw query tools (`discover_raw_data`, `query_raw_data`) for unmapped Intervals.icu JSON reads.
   - Disabled: retains the strict 9-intent description.
@@ -98,14 +99,14 @@ An OpenAPI operation from `DynamicRegistry` is **eligible** for the read-only qu
    - `downloadWorkout_1`
    - `downloadWorkouts`
 3. Path does not end with `.csv` or `.zip` or `/file`, `/fit-file`, `/gpx-file`.
-4. Path suffix parameters `ext` and `format` are **stripped/locked to JSON** (`""` or `".json"` only): if a caller passes non-JSON suffix values (such as `".csv"`, `".fit"`, `".gpx"`, `".zwo"`, `".mrc"`, `".erg"`), `query_raw_data` rejects the request with a validation error.
+4. Path and query format/suffix parameters (`ext` and `format`) are **stripped from caller-facing inspect schemas and locked to JSON** (`""` or `".json"` only): if a caller passes non-JSON suffix values (such as `".csv"`, `".fit"`, `".gpx"`, `".zwo"`, `".mrc"`, `".erg"`, including query param `ext` on `listEvents`), `query_raw_data` rejects the request with a validation error.
 
 #### Multi-Tenant & Credential Safety
 
-- Path parameters matching athlete identity (`athlete_id`, `athleteId`, or `{id}` on `/athlete/{id}...`) are **always auto-injected** from the authenticated context (JWT `DecryptedCredentials` in HTTP mode, configured `INTERVALS_ICU_ATHLETE_ID` in STDIO mode). Caller-supplied values for auto-injected athlete parameters are ignored or rejected.
+- Path parameters matching athlete identity (`athlete_id`, `athleteId`, or `{id}` on `/athlete/{id}...`) are **always auto-injected** from the authenticated context (JWT `DecryptedCredentials` in HTTP mode, configured `INTERVALS_ICU_ATHLETE_ID` in STDIO mode). Caller-supplied values for auto-injected athlete parameters are rejected with a validation error so tenant isolation violations are explicit.
 - Every upstream call executes through `ReqwestIntervalsClient::execute_raw` so circuit breaking, timeouts, retry policy, and `intervals_icu_client_upstream_*` metrics apply identically to intents.
 - **Mandatory Secret Redaction:** before serializing any response payload (and before size-checking), recursively remove/redact sensitive keys from any JSON object:
-  - Exact denylist: `icu_api_key`, `icu_friend_invite_token`, `has_password`, `api_key`, `access_token`, `refresh_token`, `oauth_token`, `password`, `secret`.
+  - Exact denylist: `icu_api_key`, `icu_friend_invite_token`, `shareToken`, `share_token`, `has_password`, `api_key`, `access_token`, `refresh_token`, `oauth_token`, `password`, `secret`.
   - Record the deduplicated list of redacted key names in `meta.redacted_fields` (never values) for transparency.
 
 ### 3.3 Tool 1 Contract: `discover_raw_data`
@@ -115,7 +116,7 @@ An OpenAPI operation from `DynamicRegistry` is **eligible** for the read-only qu
 - **Description (selection boundaries per `mcp-design`):**
   > Discover read-only (GET) Intervals.icu upstream operations and inspect their parameter and response field schemas.
   >
-  > Use this tool ONLY when the nine curated coaching intents (`analyze_training`, `assess_recovery`, `compare_periods`, `track_progress`, `analyze_race`, `plan_training`, `modify_training`, `manage_profile`, `manage_gear`) do not provide the needed read data—for example: power/pace/HR curves, activity weather summaries or forecasts, routes, workout library folders/workouts, custom items/fields, cross-history activity or interval search, tags, chats, or specific unrendered Activity/Wellness fields.
+  > Use this tool ONLY when the nine curated coaching intents (`analyze_training`, `assess_recovery`, `compare_periods`, `track_progress`, `analyze_race`, `plan_training`, `modify_training`, `manage_profile`, `manage_gear`) do not provide the needed read data, such as power/pace/HR curves, activity weather summaries or forecasts, routes, workout library folders/workouts, custom items/fields, cross-history activity or interval search, tags, chats, or specific unrendered Activity/Wellness fields.
   >
   > Do NOT use for writes (all mutations must use curated intents) or standard coaching analytics (prefer the curated intents for deterministic metrics).
   >
@@ -159,8 +160,8 @@ An OpenAPI operation from `DynamicRegistry` is **eligible** for the read-only qu
       "path": "/api/v1/athlete/{id}/power-curves{ext}",
       "tags": ["Activities"],
       "summary": "List best power curves for the athlete",
-      "required_params": ["curves", "type"],
-      "optional_params": ["oldest", "newest", "f1", "f2", "f3"]
+      "required_params": ["type", "f1", "f2", "f3"],
+      "optional_params": ["newest", "curves", "includeRanks", "subMaxEfforts", "now", "pmType", "filters"]
     }
   ],
   "meta": {
@@ -186,20 +187,22 @@ An OpenAPI operation from `DynamicRegistry` is **eligible** for the read-only qu
       "properties": {
         "id": { "type": "string", "description": "Activity ID (path parameter)" },
         "start_index": { "type": "integer", "description": "Optional stream start index (query parameter)" },
-        "end_index": { "type": "integer", "description": "Optional stream end index (query parameter)" }
+        "end_index": { "type": "integer", "description": "Optional stream end index (query parameter)" },
+        "descr_config": { "type": "string", "description": "Optional weather description configuration (query parameter)" }
       },
       "required": ["id"]
     },
     "response_shape": "object",
     "response_fields": [
       "description",
-      "start_temp",
-      "end_temp",
+      "average_temp",
       "min_temp",
       "max_temp",
-      "average_temp",
+      "average_feels_like",
+      "average_clouds",
       "average_wind_speed",
       "headwind_percent",
+      "tailwind_percent",
       "max_rain"
     ]
   },
@@ -260,6 +263,7 @@ An OpenAPI operation from `DynamicRegistry` is **eligible** for the read-only qu
 
 - **Field Projection (`compact.rs` extension):**
   - Extend `compact.rs` to support both top-level keys (`"gap"`) and dotted paths (`"gear.name"`, `"sportInfo.eftp"`), preserving nested structure in the projected object.
+  - Top-level `query_raw_data.fields` applies server-side projection uniformly across all eligible `GET` operations; if an upstream endpoint also supports a native `fields` query parameter (such as `listActivities` or `listWellnessRecords`), callers may pass it inside `params.fields` independently.
   - When `fields` is specified on an array response, apply projection to each sliced element.
   - When `fields` is omitted, return the full redacted object (or paginated array slice) subject to the 48 KB byte cap.
 
@@ -268,7 +272,13 @@ An OpenAPI operation from `DynamicRegistry` is **eligible** for the read-only qu
 {
   "operation_id": "listAthleteRoutes",
   "data": [
-    { "id": 1042, "name": "River Loop 10K", "distance": 10120.0, "total_elevation_gain": 85.0, "activity_count": 14 }
+    {
+      "route_id": 1042,
+      "name": "River Loop 10K",
+      "distance": 10120.0,
+      "activity_count": 14,
+      "most_recent_start_date_local": "2026-11-20T07:15:00"
+    }
   ],
   "meta": {
     "spec_source": "live",
@@ -278,8 +288,8 @@ An OpenAPI operation from `DynamicRegistry` is **eligible** for the read-only qu
     "limit": 1,
     "has_more": true,
     "next_offset": 1,
-    "applied_fields": ["id", "name", "distance", "total_elevation_gain", "activity_count"],
-    "response_bytes": 198
+    "applied_fields": ["route_id", "name", "distance", "activity_count", "most_recent_start_date_local"],
+    "response_bytes": 212
   }
 }
 ```
@@ -307,7 +317,7 @@ An OpenAPI operation from `DynamicRegistry` is **eligible** for the read-only qu
      - Returns transient error without affecting the 9 core intents.
 
 - **Wire Compatibility (`CallToolResult`):**
-  - Both `discover_raw_data` and `query_raw_data` populate `structuredContent` with the JSON object AND serialize a compact JSON string into `content[0]` (`Content::text`) so MCP clients that ignore `structuredContent` still receive the full structured payload cleanly.
+  - Both `discover_raw_data` and `query_raw_data` return `rmcp::model::CallToolResult::structured(payload)` for success and `CallToolResult::structured_error(error_payload)` for domain/size/policy errors, which populate both `structuredContent` and compact JSON `content[0]` text for clients that do not read `structuredContent`.
 
 ---
 

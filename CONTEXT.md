@@ -41,8 +41,10 @@ The intent layer and dynamic adapter connect via an `IntervalsClient` adapter: t
   identified by its OpenAPI `operationId`. Write and binary operations stay
   private; eligible JSON `GET` operations may be discovered and queried through
   the read-only query seam.
-- **Dynamic adapter** — the private component that turns an upstream operation
-  id into an actual HTTP call. Lives behind `IntervalsClient`, never in front.
+- **Dynamic adapter** — the internal module that turns an upstream operation
+  id into an actual HTTP call. Serves `IntervalsClient` for intents and the
+  read-only query seam for eligible `GET` operations; write and binary
+  operations are never exposed directly.
 - **Strangler fig** — the migration pattern: typed `IntervalsClient` methods
   and dynamic dispatch coexist; new endpoints arrive via dynamic dispatch
   immediately, typed methods migrate incrementally. See ADR-0001.
@@ -116,6 +118,7 @@ The intent layer and dynamic adapter connect via an `IntervalsClient` adapter: t
 | Presentation (markdown rendering) | `intents/handlers/render/` and `engines/analyze_training/render/` |
 | Upstream HTTP transport | `intervals_icu_client::http_client` |
 | Dynamic OpenAPI runtime | `dynamic/` |
+| Read-only query seam (`discover_raw_data`, `query_raw_data`) | `dynamic/raw_query/` |
 
 ## Out of vocabulary
 
