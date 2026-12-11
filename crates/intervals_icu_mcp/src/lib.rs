@@ -287,18 +287,12 @@ impl IntervalsMcpHandler {
             .map(|request_id| request_id.0.clone())
     }
 
-    /// Client identity from the MCP `initialize` handshake (`clientInfo`),
-    /// once the session has been initialized.
+    /// Client identity from either per-request `2026-07-28` `_meta` or the
+    /// legacy `initialize` handshake (`clientInfo`).
     fn request_client(context: &RequestContext<RoleServer>) -> (String, String) {
         context
-            .peer
-            .peer_info()
-            .map(|info| {
-                (
-                    info.client_info.name.clone(),
-                    info.client_info.version.clone(),
-                )
-            })
+            .client_info()
+            .map(|info| (info.name, info.version))
             .unwrap_or_else(|| ("unknown".to_string(), "unknown".to_string()))
     }
 
@@ -596,6 +590,19 @@ impl IntervalsMcpHandler {
 /// instead of the routine `info" completion event.
 const SLOW_TOOL_CALL_MS: u128 = 10_000;
 
+/// Public discovery cache TTL (5 minutes) for static tool/resource lists and
+/// `server/discover` under MCP `2026-07-28+`.
+const PUBLIC_DISCOVERY_TTL_MS: u64 = 300_000;
+
+fn server_implementation_info() -> rmcp::model::Implementation {
+    rmcp::model::Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))
+        .with_title("Intervals.icu MCP Server")
+        .with_description(
+            "Intent-driven training analysis, planning, recovery, and read-only Intervals.icu data access.",
+        )
+        .with_website_url("https://github.com/like-a-freedom/rusty-intervals-mcp")
+}
+
 impl ServerHandler for IntervalsMcpHandler {
     async fn initialize(
         &self,
@@ -617,6 +624,19 @@ impl ServerHandler for IntervalsMcpHandler {
         Ok(negotiated)
     }
 
+    async fn discover(
+        &self,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::DiscoverResult, ErrorData> {
+        metrics::record_mcp_method_call("server/discover");
+        Ok(rmcp::model::DiscoverResult::from_server_info(
+            self.supported_protocol_versions().into_owned(),
+            self.get_info(),
+        )
+        .with_cache_scope(rmcp::model::CacheScope::Public)
+        .with_ttl_ms(PUBLIC_DISCOVERY_TTL_MS))
+    }
+
     fn get_info(&self) -> ServerConfig {
         let instructions = if read_only_query_enabled() {
             "Intervals.icu MCP server: use the 9 high-level intents for all standard analysis, \
@@ -633,6 +653,7 @@ impl ServerHandler for IntervalsMcpHandler {
                 .enable_resources()
                 .build(),
         )
+        .with_server_info(server_implementation_info())
         .with_instructions(instructions)
     }
 
@@ -643,7 +664,8 @@ impl ServerHandler for IntervalsMcpHandler {
     ) -> Result<ListToolsResult, ErrorData> {
         metrics::record_mcp_method_call("tools/list");
         Ok(ListToolsResult::with_all_items(self.public_tools())
-            .with_cache_scope(rmcp::model::CacheScope::Public))
+            .with_cache_scope(rmcp::model::CacheScope::Public)
+            .with_ttl_ms(PUBLIC_DISCOVERY_TTL_MS))
     }
 
     async fn call_tool(
@@ -816,7 +838,9 @@ impl ServerHandler for IntervalsMcpHandler {
         metrics::record_mcp_method_call("resources/list");
         let mut resources = vec![domains::resources::athlete_profile_resource()];
         resources.extend(domains::resources::activity_stream_resources());
-        Ok(ListResourcesResult::with_all_items(resources))
+        Ok(ListResourcesResult::with_all_items(resources)
+            .with_cache_scope(rmcp::model::CacheScope::Public)
+            .with_ttl_ms(PUBLIC_DISCOVERY_TTL_MS))
     }
 
     async fn list_resource_templates(
@@ -827,7 +851,9 @@ impl ServerHandler for IntervalsMcpHandler {
         metrics::record_mcp_method_call("resources/templates/list");
         Ok(ListResourceTemplatesResult::with_all_items(
             domains::resources::activity_stream_resource_templates(),
-        ))
+        )
+        .with_cache_scope(rmcp::model::CacheScope::Public)
+        .with_ttl_ms(PUBLIC_DISCOVERY_TTL_MS))
     }
 
     async fn read_resource(
@@ -849,9 +875,16 @@ impl ServerHandler for IntervalsMcpHandler {
 
         // P4.3 — activity stream resources
         if request.uri.starts_with("activity://") {
-            let text = domains::resources::resolve_stream_resource(&request.uri, &*client)
+            let text = domains::resources::resolve_stream_resource_typed(&request.uri, &*client)
                 .await
-                .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+                .map_err(|err| match err {
+                    domains::resources::ResourceReadError::NotFound(msg) => {
+                        ErrorData::resource_not_found(msg, None)
+                    }
+                    domains::resources::ResourceReadError::Upstream(msg) => {
+                        ErrorData::internal_error(msg, None)
+                    }
+                })?;
 
             return Ok(ReadResourceResult::new(vec![
                 ResourceContents::text(text, request.uri).with_mime_type("application/json"),
@@ -862,14 +895,20 @@ impl ServerHandler for IntervalsMcpHandler {
         if request.uri == "intervals-icu://athlete/profile" {
             let text = domains::resources::build_athlete_profile_text(&*client)
                 .await
-                .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+                .map_err(|e| {
+                    if e.is_not_found() {
+                        ErrorData::resource_not_found(e.to_string(), None)
+                    } else {
+                        ErrorData::internal_error(e.to_string(), None)
+                    }
+                })?;
 
             Ok(ReadResourceResult::new(vec![
                 ResourceContents::text(text, request.uri).with_mime_type("application/json"),
             ])
             .into())
         } else {
-            Err(ErrorData::invalid_params(
+            Err(ErrorData::resource_not_found(
                 format!("unknown resource URI: {}", request.uri),
                 None,
             ))
@@ -1489,11 +1528,14 @@ mod tests {
             Arc::new(crate::test_support::mock::MockIntervalsClient::default());
         let handler = IntervalsMcpHandler::new(client);
         let info = handler.get_info();
-        let info_str = format!("{info:?}");
-        assert!(
-            !info_str.is_empty(),
-            "get_info should return non-empty debug representation"
+        assert_eq!(info.server_info.name, env!("CARGO_PKG_NAME"));
+        assert_eq!(info.server_info.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            info.server_info.title.as_deref(),
+            Some("Intervals.icu MCP Server")
         );
+        assert!(info.server_info.description.is_some());
+        assert!(info.server_info.website_url.is_some());
     }
 
     #[tokio::test]

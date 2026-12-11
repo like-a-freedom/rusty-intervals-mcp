@@ -1,19 +1,36 @@
-use rmcp::model::{Resource, ResourceTemplate};
+use rmcp::model::{Annotations, Resource, ResourceTemplate, Role};
 
 use crate::engines::analysis_fetch::normalize_streams_payload;
+
+/// Typed error for reading MCP resources so the protocol adapter can map
+/// missing resources/channels to `RESOURCE_NOT_FOUND` (`-32002`) and upstream
+/// failures to `INTERNAL_ERROR` (`-32603`).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ResourceReadError {
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Upstream(String),
+}
+
+fn assistant_annotations(priority: f32) -> Annotations {
+    Annotations::default()
+        .with_audience(vec![Role::Assistant])
+        .with_priority(priority)
+}
 
 /// Return a `Resource` descriptor for the athlete profile resource.
 /// Kept small so `lib.rs` can delegate to it.
 pub fn athlete_profile_resource() -> Resource {
-    let mut resource = Resource::new("intervals-icu://athlete/profile", "Athlete Profile");
-    resource.description = Some(
-        "Athlete profile data including: profile (id, name), fitness metrics (ctl, atl, tsb, rampRate), \
-         sport settings (ftp, lthr, max_hr, power_zones, hr_zones, pace_zones). \
-         Returns JSON with fields: profile.id, profile.name, fitness.*, sport_settings[]."
-            .to_string(),
-    );
-    resource.mime_type = Some("application/json".to_string());
-    resource
+    Resource::new("intervals-icu://athlete/profile", "Athlete Profile")
+        .with_title("Athlete Profile")
+        .with_description(
+            "Athlete profile data including: profile (id, name), fitness metrics (ctl, atl, tsb, rampRate), \
+             sport settings (ftp, lthr, max_hr, power_zones, hr_zones, pace_zones). \
+             Returns JSON with fields: profile.id, profile.name, fitness.*, sport_settings[].",
+        )
+        .with_mime_type("application/json")
+        .with_annotations(assistant_annotations(0.8))
 }
 
 /// Build the textual JSON payload for the athlete profile resource by fetching
@@ -58,38 +75,37 @@ const MAX_DOWNSAMPLE_POINTS: usize = 200;
 /// Return activity stream descriptors for legacy MCP discovery and Rust callers.
 /// MCP clients can also discover them through the resource templates method.
 pub fn activity_stream_resources() -> Vec<Resource> {
-    let mut resources = Vec::new();
-
-    let mut power = Resource::new(
-        "activity://{activity_id}/streams/power",
-        "Activity Power Stream",
-    );
-    power.description =
-        Some("Recorded power in watts as a JSON array of up to 200 points.".to_string());
-    power.mime_type = Some("application/json".to_string());
-    resources.push(power);
-
-    let mut hr = Resource::new(
-        "activity://{activity_id}/streams/hr",
-        "Activity Heart Rate Stream",
-    );
-    hr.description = Some(
-        "Recorded heart rate in beats per minute as a JSON array of up to 200 points.".to_string(),
-    );
-    hr.mime_type = Some("application/json".to_string());
-    resources.push(hr);
-
-    let mut pace = Resource::new(
-        "activity://{activity_id}/streams/pace",
-        "Activity Pace Stream",
-    );
-    pace.description = Some(
-        "Recorded speed in meters per second as a JSON array of up to 200 points.".to_string(),
-    );
-    pace.mime_type = Some("application/json".to_string());
-    resources.push(pace);
-
-    resources
+    let stream_annotations = assistant_annotations(0.6);
+    vec![
+        Resource::new(
+            "activity://{activity_id}/streams/power",
+            "Activity Power Stream",
+        )
+        .with_title("Activity Power Stream")
+        .with_description("Recorded power in watts as a JSON array of up to 200 points.")
+        .with_mime_type("application/json")
+        .with_annotations(stream_annotations.clone()),
+        Resource::new(
+            "activity://{activity_id}/streams/hr",
+            "Activity Heart Rate Stream",
+        )
+        .with_title("Activity Heart Rate Stream")
+        .with_description(
+            "Recorded heart rate in beats per minute as a JSON array of up to 200 points.",
+        )
+        .with_mime_type("application/json")
+        .with_annotations(stream_annotations.clone()),
+        Resource::new(
+            "activity://{activity_id}/streams/pace",
+            "Activity Pace Stream",
+        )
+        .with_title("Activity Pace Stream")
+        .with_description(
+            "Recorded speed in meters per second as a JSON array of up to 200 points.",
+        )
+        .with_mime_type("application/json")
+        .with_annotations(stream_annotations),
+    ]
 }
 
 /// Return parameterized activity stream descriptors for MCP template discovery.
@@ -98,8 +114,10 @@ pub(crate) fn activity_stream_resource_templates() -> Vec<ResourceTemplate> {
         .into_iter()
         .map(|resource| {
             let mut template = ResourceTemplate::new(resource.uri, resource.name);
+            template.title = resource.title;
             template.description = resource.description;
             template.mime_type = resource.mime_type;
+            template.annotations = resource.annotations;
             template
         })
         .collect()
@@ -127,6 +145,16 @@ pub async fn resolve_stream_resource(
     uri: &str,
     client: &dyn intervals_icu_client::IntervalsClient,
 ) -> Result<String, String> {
+    resolve_stream_resource_typed(uri, client)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+/// Resolve a stream URI with typed error classification for MCP protocol mapping.
+pub(crate) async fn resolve_stream_resource_typed(
+    uri: &str,
+    client: &dyn intervals_icu_client::IntervalsClient,
+) -> Result<String, ResourceReadError> {
     let (activity_id, stream_type) = uri
         .strip_prefix("activity://")
         .and_then(|path| path.split_once("/streams/"))
@@ -138,29 +166,41 @@ pub async fn resolve_stream_resource(
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
                 && stream.bytes().all(|b| b.is_ascii_alphabetic())
         })
-        .ok_or_else(|| format!("Invalid resource URI: {uri}"))?;
+        .ok_or_else(|| ResourceReadError::NotFound(format!("Invalid resource URI: {uri}")))?;
 
     let stream_key = match stream_type {
         "power" => "watts",
         "hr" => "heartrate",
         "pace" => "velocity_smooth",
-        _ => return Err(format!("Unknown stream type: {stream_type}")),
+        _ => {
+            return Err(ResourceReadError::NotFound(format!(
+                "Unknown stream type: {stream_type}"
+            )));
+        }
     };
 
     let streams = client
         .get_activity_streams(activity_id, None)
         .await
-        .map_err(|e| format!("Failed to fetch streams: {e}"))?;
+        .map_err(|e| {
+            if e.is_not_found() {
+                ResourceReadError::NotFound(format!("Activity '{activity_id}' streams not found"))
+            } else {
+                ResourceReadError::Upstream(format!("Failed to fetch streams: {e}"))
+            }
+        })?;
 
     let streams = normalize_streams_payload(streams);
     let Some(stream_obj) = streams.as_object() else {
-        return Err("Streams response is not an object".to_string());
+        return Err(ResourceReadError::Upstream(
+            "Streams response is not an object".to_string(),
+        ));
     };
 
     let Some(stream_data) = stream_obj.get(stream_key).and_then(|v| v.as_array()) else {
-        return Err(format!(
+        return Err(ResourceReadError::NotFound(format!(
             "Stream type '{stream_type}' not found in activity streams"
-        ));
+        )));
     };
 
     let numeric: Vec<f64> = stream_data
@@ -170,7 +210,8 @@ pub async fn resolve_stream_resource(
 
     let downsampled = downsample_stream(&numeric, MAX_DOWNSAMPLE_POINTS);
 
-    serde_json::to_string_pretty(&downsampled).map_err(|e| format!("Serialization error: {e}"))
+    serde_json::to_string_pretty(&downsampled)
+        .map_err(|e| ResourceReadError::Upstream(format!("Serialization error: {e}")))
 }
 
 #[cfg(test)]
@@ -250,8 +291,11 @@ mod tests {
 
     #[test]
     fn activity_stream_resources_all_have_descriptions_and_mime() {
+        use rmcp::model::Role;
+
         let resources = activity_stream_resources();
         for r in &resources {
+            assert!(r.title.is_some(), "resource {} missing title", r.uri);
             assert!(
                 r.description.is_some(),
                 "resource {} missing description",
@@ -263,6 +307,26 @@ mod tests {
                 "resource {} missing mime type",
                 r.uri
             );
+            let ann = r
+                .annotations
+                .as_ref()
+                .expect("resource missing annotations");
+            assert_eq!(ann.audience, Some(vec![Role::Assistant]));
+            assert!(ann.priority.is_some());
+        }
+        let templates = activity_stream_resource_templates();
+        for t in &templates {
+            assert!(
+                t.title.is_some(),
+                "template {} missing title",
+                t.uri_template
+            );
+            let ann = t
+                .annotations
+                .as_ref()
+                .expect("template missing annotations");
+            assert_eq!(ann.audience, Some(vec![Role::Assistant]));
+            assert!(ann.priority.is_some());
         }
     }
 
@@ -282,9 +346,12 @@ mod tests {
 
     #[test]
     fn athlete_profile_resource_basic() {
+        use rmcp::model::Role;
+
         let resource = athlete_profile_resource();
         assert_eq!(resource.uri, "intervals-icu://athlete/profile");
         assert_eq!(resource.name, "Athlete Profile");
+        assert_eq!(resource.title.as_deref(), Some("Athlete Profile"));
         assert!(resource.description.is_some());
         assert!(
             resource
@@ -294,6 +361,12 @@ mod tests {
                 .contains("Athlete profile data")
         );
         assert_eq!(resource.mime_type, Some("application/json".to_string()));
+        let ann = resource
+            .annotations
+            .as_ref()
+            .expect("profile resource missing annotations");
+        assert_eq!(ann.audience, Some(vec![Role::Assistant]));
+        assert!(ann.priority.is_some());
     }
 
     // ── resolve_stream_resource error cases ──

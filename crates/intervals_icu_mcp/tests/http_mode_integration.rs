@@ -1885,3 +1885,192 @@ async fn authenticated_http_raw_query_isolates_tenants_without_dynamic_dispatch(
 
     server.abort();
 }
+
+#[tokio::test]
+async fn dual_era_2026_07_28_discover_cache_hints_and_resource_errors() {
+    let client: Arc<dyn IntervalsClient> = Arc::new(HttpTestMockClient);
+    let handler = intervals_icu_mcp::IntervalsMcpHandler::new(client);
+
+    let session = Arc::new(
+        rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default(),
+    );
+    let mcp_service = rmcp::transport::streamable_http_server::tower::StreamableHttpService::new(
+        move || Ok(handler.clone()),
+        session,
+        rmcp::transport::streamable_http_server::tower::StreamableHttpServerConfig::default(),
+    );
+
+    let app = axum::Router::new().nest_service("/mcp", mcp_service);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    wait_for_server(addr).await;
+
+    let url = format!("http://{addr}/mcp");
+    let http = Client::new();
+    let parse_rpc = |body: &str| -> serde_json::Value {
+        let payload = body
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .find(|payload| !payload.trim().is_empty())
+            .unwrap_or(body);
+        serde_json::from_str(payload).unwrap_or_else(|err| panic!("{err}: {body}"))
+    };
+    let modern_meta = serde_json::json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": { "name": "modern-test", "version": "1.0" }
+    });
+
+    // 1. 2026-07-28 server/discover reports real serverInfo
+    let discover_resp = http
+        .post(&url)
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", "server/discover")
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "server/discover",
+            "params": { "_meta": modern_meta }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        discover_resp.status().is_success(),
+        "{}",
+        discover_resp.status()
+    );
+    let discover_json = parse_rpc(&discover_resp.text().await.unwrap());
+    assert_eq!(
+        discover_json["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "intervals_icu_mcp",
+        "{discover_json}"
+    );
+    assert_eq!(
+        discover_json["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["version"],
+        env!("CARGO_PKG_VERSION"),
+        "{discover_json}"
+    );
+
+    // 2. 2026-07-28 tools/list, resources/list, resources/templates/list include public cacheScope and ttlMs
+    for (id, method_name) in [
+        (2, "tools/list"),
+        (3, "resources/list"),
+        (4, "resources/templates/list"),
+    ] {
+        let resp = http
+            .post(&url)
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", "2026-07-28")
+            .header("Mcp-Method", method_name)
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": method_name,
+                "params": { "_meta": modern_meta }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            resp.status().is_success(),
+            "{method_name}: {}",
+            resp.status()
+        );
+        let json = parse_rpc(&resp.text().await.unwrap());
+        assert_eq!(
+            json["result"]["cacheScope"], "public",
+            "{method_name}: {json}"
+        );
+        assert_eq!(json["result"]["ttlMs"], 300_000, "{method_name}: {json}");
+    }
+
+    // 3. Missing resource under 2026-07-28 translates RESOURCE_NOT_FOUND -> -32602
+    let modern_missing = http
+        .post(&url)
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", "resources/read")
+        .header("Mcp-Name", "intervals-icu://does-not-exist")
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "resources/read",
+            "params": {
+                "uri": "intervals-icu://does-not-exist",
+                "_meta": modern_meta
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    let modern_missing_json = parse_rpc(&modern_missing.text().await.unwrap());
+    assert_eq!(
+        modern_missing_json["error"]["code"], -32602,
+        "{modern_missing_json}"
+    );
+
+    // 4. Legacy 2025-11-25 session receives -32002 RESOURCE_NOT_FOUND on missing resource & stream
+    let init_resp = http
+        .post(&url)
+        .header("Accept", "application/json, text/event-stream")
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "legacy-test", "version": "1.0" }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    let session_id = init_resp
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let _ = http
+        .post(&url)
+        .header("Accept", "application/json, text/event-stream")
+        .header("mcp-session-id", &session_id)
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        }))
+        .send()
+        .await
+        .unwrap();
+
+    for (id, uri) in [
+        (11, "intervals-icu://does-not-exist"),
+        (12, "activity://a1/streams/power"),
+        (13, "activity://a1/streams/unknown"),
+    ] {
+        let resp = http
+            .post(&url)
+            .header("Accept", "application/json, text/event-stream")
+            .header("mcp-session-id", &session_id)
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "resources/read",
+                "params": { "uri": uri }
+            }))
+            .send()
+            .await
+            .unwrap();
+        let json = parse_rpc(&resp.text().await.unwrap());
+        assert_eq!(json["error"]["code"], -32002, "{uri}: {json}");
+    }
+
+    server.abort();
+}
