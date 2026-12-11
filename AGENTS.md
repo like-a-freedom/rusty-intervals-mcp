@@ -165,3 +165,7 @@ WORKFLOW for any task:
 2. semantic_search → find relevant files
 3. view_signatures → inspect structure of found files
 4. Read only specific sections if needed
+
+## Local Cargo commands
+
+- For local Rust builds, checks, tests, and lints that call Cargo directly, use the `cargo gc` CLI (for example, `cargo gc build`, `cargo gc check`, `cargo gc test`, and `cargo gc clippy`). Preserve the documented arguments and use project-specific wrappers where required.

@@ -106,3 +106,7 @@ WORKFLOW for any task:
 - Bypass failing checks by suppressing warnings globally.
 - Expose internal OpenAPI operations as public MCP tools or replace the dynamic registry with static endpoint definitions.
 - Modify unrelated workspace crates/files “while here”.
+
+## Local Cargo commands
+
+- For local Rust builds, checks, tests, and lints that call Cargo directly, use the `cargo gc` CLI (for example, `cargo gc build`, `cargo gc check`, `cargo gc test`, and `cargo gc clippy`). Preserve the documented arguments and use project-specific wrappers where required.
