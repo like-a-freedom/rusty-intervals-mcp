@@ -18,11 +18,34 @@ pub const SENSITIVE_FIELD_KEYS: &[&str] = &[
     "oauth_token",
     "password",
     "secret",
+    "client_secret",
+];
+
+const NORMALIZED_SENSITIVE_KEYS: &[&str] = &[
+    "icuapikey",
+    "icufriendinvitetoken",
+    "sharetoken",
+    "haspassword",
+    "apikey",
+    "accesstoken",
+    "refreshtoken",
+    "oauthtoken",
+    "password",
+    "secret",
+    "clientsecret",
 ];
 
 /// Returns `true` when `key` is a sensitive credential/token field that must never be surfaced.
+///
+/// Normalizes casing, underscores, and hyphens so both `snake_case` and `camelCase`
+/// variants (e.g. `api_key`, `apiKey`, `shareToken`, `clientSecret`) are redacted.
 pub fn is_sensitive_field_key(key: &str) -> bool {
-    SENSITIVE_FIELD_KEYS.contains(&key)
+    let normalized: String = key
+        .chars()
+        .filter(|ch| *ch != '_' && *ch != '-')
+        .flat_map(char::to_lowercase)
+        .collect();
+    NORMALIZED_SENSITIVE_KEYS.contains(&normalized.as_str())
 }
 
 /// Origin of the OpenAPI specification currently loaded in [`DynamicRuntime`].

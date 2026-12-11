@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value};
 
-use crate::dynamic::types::{DynamicOperation, is_sensitive_field_key};
+use crate::dynamic::types::{DynamicOperation, ParamLocation, is_sensitive_field_key};
 
 /// Hard maximum serialized JSON response size (48 KB) returned by `query_raw_data`.
 pub const MAX_RAW_RESPONSE_BYTES: usize = 49_152;
@@ -122,9 +122,16 @@ pub fn validate_query_params(
 
     for suffix_key in ["ext", "format"] {
         if let Some(val) = params.get(suffix_key) {
-            let allowed = val
-                .as_str()
-                .is_some_and(|s| s.is_empty() || s.eq_ignore_ascii_case(".json"));
+            let is_query_format = suffix_key == "format"
+                && op
+                    .params
+                    .iter()
+                    .any(|p| p.name == "format" && p.location == ParamLocation::Query);
+            let allowed = val.as_str().is_some_and(|s| {
+                s.is_empty()
+                    || s.eq_ignore_ascii_case(".json")
+                    || (is_query_format && s.eq_ignore_ascii_case("json"))
+            });
             if !allowed {
                 return Err(format!(
                     "Parameter '{suffix_key}' only permits JSON responses (omit it or pass '.json'); received {val}."
@@ -326,6 +333,24 @@ mod tests {
         let mut ok_json = Map::new();
         ok_json.insert("ext".to_string(), json!(".json"));
         assert!(validate_query_params(&op, &ok_json).is_ok());
+
+        // Query-located `format` permits "json" (without leading dot), whereas path-located `format` requires ".json" or "".
+        let mut query_format_op = make_op(
+            "listItems",
+            reqwest::Method::GET,
+            "/api/v1/athlete/{id}/items",
+        );
+        query_format_op.params.push(ParamSpec {
+            name: "format".to_string(),
+            location: ParamLocation::Query,
+            auto_injected: false,
+        });
+        let mut q_json = Map::new();
+        q_json.insert("format".to_string(), json!("json"));
+        assert!(validate_query_params(&query_format_op, &q_json).is_ok());
+        let mut p_json = Map::new();
+        p_json.insert("format".to_string(), json!("json"));
+        assert!(validate_query_params(&op, &p_json).is_err());
     }
 
     #[test]
@@ -337,11 +362,13 @@ mod tests {
             "nested": {
                 "shareToken": "tok-1",
                 "password": "pw",
+                "apiKey": "camel-secret",
+                "clientSecret": "cs-1",
                 "name": "safe"
             },
             "friends": [
                 {"name": "Alice", "icu_friend_invite_token": "inv-1"},
-                {"name": "Bob", "access_token": "acc-1", "refresh_token": "ref-1"}
+                {"name": "Bob", "access_token": "acc-1", "refreshToken": "ref-1"}
             ]
         });
 
@@ -350,11 +377,13 @@ mod tests {
             redacted,
             vec![
                 "access_token",
+                "apiKey",
+                "clientSecret",
                 "has_password",
                 "icu_api_key",
                 "icu_friend_invite_token",
                 "password",
-                "refresh_token",
+                "refreshToken",
                 "shareToken",
             ]
         );
