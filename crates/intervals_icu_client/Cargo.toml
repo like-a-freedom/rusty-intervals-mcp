@@ -8,19 +8,19 @@ name = "intervals_icu_client"
 path = "src/lib.rs"
 
 [dependencies]
-tokio = { version = "1.52.3", features = ["macros", "rt"] }
-reqwest = { version = "0.13.4", features = ["json", "gzip", "stream", "query"] }
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.150"
-thiserror = "2.0.18"
-async-trait = "0.1.89"
+tokio = { version = "1.54.1", features = ["macros", "rt"] }
+reqwest = { version = "0.13.5", features = ["json", "gzip", "stream", "query"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+async-trait = "0.1.92"
 secrecy = "0.10.3"
-schemars = "1.2.1"
-base64 = "0.23"
-futures-util = "0.3.32"
-chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+schemars = "1.2.3"
+base64 = "0.23.1"
+futures-util = "0.3.34"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 tracing = "0.1.44"
-metrics = "0.24.6"
+metrics = "0.25.1"
 
 [dev-dependencies]
 wiremock = "0.6.5"

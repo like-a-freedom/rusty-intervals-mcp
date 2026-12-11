@@ -281,7 +281,10 @@ impl OperationJournal {
             let (count, oldest_created_at) = connection.query_row(
                 "SELECT COUNT(*), MIN(created_at) FROM idempotency_operations WHERE state = 'unknown'",
                 [],
-                |row| Ok((row.get::<_, u64>(0)?, row.get::<_, Option<i64>>(1)?)),
+                |row| {
+                    let count = u64::try_from(row.get::<_, i64>(0)?).unwrap_or(0);
+                    Ok((count, row.get::<_, Option<i64>>(1)?))
+                },
             )?;
             metrics::publish_operation_journal_unknown_snapshot(count, oldest_created_at);
             Ok(())
