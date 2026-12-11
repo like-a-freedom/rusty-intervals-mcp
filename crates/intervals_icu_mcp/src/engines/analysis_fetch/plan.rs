@@ -1,9 +1,58 @@
 use chrono::NaiveDate;
 use intervals_icu_client::{Event, EventCategory, IntervalsClient};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::engines::plan_comparison::{PlanEvent, PlanMatch};
 use crate::engines::shared::parse_activity_date;
+
+/// Current assignment. It says nothing about a workout prescribed on a particular date.
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum PlanAssignment {
+    Assigned {
+        plan_id: i32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        start_date: Option<String>,
+    },
+    NotAssigned,
+    Unavailable,
+}
+
+pub(crate) async fn fetch_plan_assignment(client: &dyn IntervalsClient) -> PlanAssignment {
+    let Ok(value) = client.get_training_plan_assignment().await else {
+        return PlanAssignment::Unavailable;
+    };
+    if value.is_null()
+        || ((value.get("training_plan_id").is_some() || value["athlete_id"].is_string())
+            && value["training_plan_id"].is_null()
+            && value["training_plan"].is_null())
+    {
+        return PlanAssignment::NotAssigned;
+    }
+    let Some(plan_id) = value["training_plan_id"]
+        .as_i64()
+        .and_then(|id| i32::try_from(id).ok())
+        .filter(|&id| id > 0)
+    else {
+        return PlanAssignment::Unavailable;
+    };
+    let name = value["training_plan"]["name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.chars().take(160).collect());
+    let start_date = value["training_plan_start_date"]
+        .as_str()
+        .and_then(parse_activity_date)
+        .map(|date| date.to_string());
+    PlanAssignment::Assigned {
+        plan_id,
+        name,
+        start_date,
+    }
+}
 
 fn positive_event_id(value: &Value) -> Option<String> {
     let n = value.as_i64().or_else(|| value.as_str()?.parse().ok())?;

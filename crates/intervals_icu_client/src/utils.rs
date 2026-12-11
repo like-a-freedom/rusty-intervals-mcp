@@ -2,6 +2,17 @@
 
 use std::fmt::Display;
 
+/// Parse a positive workout-library folder ID as documented by Intervals.icu.
+pub fn parse_workout_folder_id(id: &str) -> crate::Result<i32> {
+    id.parse::<i32>().ok().filter(|id| *id > 0).ok_or_else(|| {
+        crate::ValidationError::InvalidFormat {
+            field: "folder_id".into(),
+            value: "expected a positive folder ID".into(),
+        }
+        .into()
+    })
+}
+
 /// Validate a single opaque activity ID for a path parameter that also accepts ID lists.
 pub fn validate_single_activity_id(activity_id: &str) -> crate::Result<()> {
     if activity_id.is_empty()

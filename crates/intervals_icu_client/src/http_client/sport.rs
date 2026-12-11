@@ -5,6 +5,7 @@
 //! helper also lives here — it is only meaningful in the context of the
 //! sport-settings workflow.
 
+use crate::domains::workout::FolderWorkoutListing;
 use crate::http_client::ReqwestIntervalsClient;
 use crate::{IntervalsError, Result};
 
@@ -61,11 +62,36 @@ impl ReqwestIntervalsClient {
 
     pub(crate) async fn fetch_workouts_in_folder(
         &self,
-        _folder_id: &str,
-    ) -> Result<Vec<crate::domains::workout::WorkoutItem>> {
-        // API doesn't have a direct endpoint - return all folders and let client filter
-        // For now, return the full library response
-        self.fetch_workout_library().await
+        folder_id: i32,
+    ) -> Result<FolderWorkoutListing> {
+        let url = self.api_url(&[
+            "athlete",
+            &self.athlete_id,
+            "folders",
+            &folder_id.to_string(),
+            "workouts",
+        ]);
+        match self
+            .execute_json(self.request(reqwest::Method::GET, &url))
+            .await
+        {
+            Ok(workouts) => FolderWorkoutListing::scoped(folder_id, workouts),
+            Err(error) if FolderWorkoutListing::can_try_legacy(&error) => {
+                self.fetch_legacy_folder_workouts(folder_id).await
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) async fn fetch_legacy_folder_workouts(
+        &self,
+        folder_id: i32,
+    ) -> Result<FolderWorkoutListing> {
+        let url = self.api_url(&["athlete", &self.athlete_id, "folders"]);
+        let rows = self
+            .execute_json(self.request(reqwest::Method::GET, &url))
+            .await?;
+        FolderWorkoutListing::from_legacy(folder_id, rows)
     }
 
     pub(crate) async fn fetch_create_folder(

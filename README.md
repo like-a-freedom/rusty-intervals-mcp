@@ -206,6 +206,17 @@ distinguishes calendar matching from target coverage. The first implementation
 compares a single time-based repeat block with absolute pace or power targets.
 The workout grade remains independent of the comparison.
 
+### Current plan and workout library
+
+For period `analyze_training`, set `include_plan_context: true` to read the current
+assignment or `library_folder_id` to inspect one folder. Both are read-only and
+neither is fetched by default. Assignment is distinct from a dated calendar event.
+A folder preview shows at most 20 workouts and identifies whether it used the
+scoped route or a filtered legacy library. Unavailable is distinct from empty.
+
+`plan_training` shows assignment context alongside the existing calendar checks.
+It does not copy an assigned plan's workouts.
+
 Threshold updates through `manage_profile` use the operation journal. If the
 upstream contract cannot verify historical application, a request to apply to
 history stops before writing. Set `apply_to_activities: false` for a threshold-only

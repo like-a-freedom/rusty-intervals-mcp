@@ -3,7 +3,7 @@ use intervals_icu_client::IntervalsClient;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-use crate::engines::analysis_fetch::fetch_activity_streams;
+use crate::engines::analysis_fetch::{fetch_activity_streams, fetch_plan_assignment};
 use crate::engines::analyze_training::single::{SingleActivityResolution, resolve_single_activity};
 use crate::engines::analyze_training::stream_window::StreamWindow;
 use crate::engines::analyze_training::{analyze_period, analyze_single};
@@ -51,7 +51,8 @@ impl IntentHandler for AnalyzeTrainingHandler {
          For a single workout call target_type=\"single\" with date or activity_id. \
          Use compare_with_plan for calendar targets and recorded effort evidence. \
          For a date range call target_type=\"period\" with period_start=\"2025-04-01\" \
-         and period_end=\"2025-06-30\". Do not use start_date/end_date.
+         and period_end=\"2025-06-30\". Add include_plan_context to read the current \
+         plan assignment or library_folder_id to inspect a workout folder.
 
          analysis_type controls depth: summary (basic metrics), detailed (+execution \
          context, Z2, terrain, nutrition, profile), intervals (+interval breakdown), \
@@ -94,6 +95,16 @@ impl IntentHandler for AnalyzeTrainingHandler {
                 "period_end": {
                     "type": "string",
                     "description": "Period end (YYYY-MM-DD, 'today', 'tomorrow', or 'yesterday') for period analysis and calendar-event context"
+                },
+                "include_plan_context": {
+                    "type": "boolean",
+                    "description": "Include the athlete's current plan assignment, not a dated workout. Only for period analysis."
+                },
+                "library_folder_id": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Include a preview of workouts from this library folder. Only for period analysis. Does not publish workouts to the calendar."
                 },
                 "description_contains": {
                     "type": "string",
@@ -140,6 +151,7 @@ impl IntentHandler for AnalyzeTrainingHandler {
                         }
                     },
                     "then": {
+                        "properties": {"include_plan_context": false, "library_folder_id": false},
                         "oneOf": [
                             { "required": ["date"], "properties": {"activity_id": false} },
                             { "required": ["activity_id"], "properties": {"date": false, "description_contains": false} }
@@ -202,6 +214,29 @@ impl IntentHandler for AnalyzeTrainingHandler {
             .get("target_type")
             .and_then(Value::as_str)
             .ok_or_else(|| IntentError::validation("Missing required field: target_type"))?;
+        let include_plan_context = match input.get("include_plan_context") {
+            None => false,
+            Some(Value::Bool(include)) if target_type == "period" => *include,
+            _ => {
+                return Err(IntentError::validation(
+                    "Use include_plan_context as a boolean only for period analysis.",
+                ));
+            }
+        };
+        let folder_id = input
+            .get("library_folder_id")
+            .map(|value| {
+                value
+                    .as_i64()
+                    .and_then(|id| i32::try_from(id).ok())
+                    .filter(|&id| id > 0 && target_type == "period")
+                    .ok_or_else(|| {
+                        IntentError::validation(
+                            "Use a positive library_folder_id only for period analysis.",
+                        )
+                    })
+            })
+            .transpose()?;
 
         if target_type != "single" && input.get("activity_id").is_some() {
             return Err(IntentError::validation(
@@ -262,9 +297,33 @@ impl IntentHandler for AnalyzeTrainingHandler {
             "single" => analyze_single(&input, client.as_ref())
                 .await
                 .map(super::render::analyze_report),
-            "period" => analyze_period(&input, client.as_ref())
-                .await
-                .map(super::render::analyze_report),
+            "period" => {
+                let report = analyze_period(&input, client.as_ref()).await?;
+                let mut output = super::render::analyze_report(report);
+                let (assignment, folder) = tokio::join!(
+                    async {
+                        if include_plan_context {
+                            Some(fetch_plan_assignment(client.as_ref()).await)
+                        } else {
+                            None
+                        }
+                    },
+                    async {
+                        if let Some(id) = folder_id {
+                            Some((id, client.get_folder_workout_listing(id).await.ok()))
+                        } else {
+                            None
+                        }
+                    },
+                );
+                if let Some(assignment) = assignment {
+                    super::render::plan_context::append_assignment(&mut output, &assignment);
+                }
+                if let Some((id, listing)) = folder {
+                    super::render::plan_context::append_folder(&mut output, id, listing.as_ref());
+                }
+                Ok(output)
+            }
             _ => Err(IntentError::validation(format!(
                 "Invalid target_type: {}. Must be 'single' or 'period'",
                 target_type

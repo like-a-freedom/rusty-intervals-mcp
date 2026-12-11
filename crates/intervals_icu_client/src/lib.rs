@@ -136,6 +136,12 @@ where
 #[async_trait::async_trait]
 pub trait IntervalsClient: Send + Sync + 'static {
     async fn get_athlete_profile(&self) -> Result<AthleteProfile>;
+    /// Read the athlete's current plan assignment, not a calendar prescription.
+    async fn get_training_plan_assignment(&self) -> Result<serde_json::Value> {
+        Err(IntervalsError::Config(ConfigError::Unsupported {
+            method: "get_training_plan_assignment",
+        }))
+    }
     async fn get_recent_activities(
         &self,
         limit: Option<u32>,
@@ -312,10 +318,32 @@ pub trait IntervalsClient: Send + Sync + 'static {
         sport: &str,
     ) -> Result<serde_json::Value>;
     async fn get_workout_library(&self) -> Result<Vec<domains::workout::WorkoutItem>>;
+    /// Fetch workouts for a positive numeric folder ID.
+    ///
+    /// Non-numeric IDs retain the legacy library read. To require verified scope
+    /// and identify the upstream source, use `get_folder_workout_listing`.
     async fn get_workouts_in_folder(
         &self,
         folder_id: &str,
     ) -> Result<Vec<domains::workout::WorkoutItem>>;
+    /// List workouts with explicit evidence of which folder matched.
+    async fn get_folder_workout_listing(
+        &self,
+        _folder_id: i32,
+    ) -> Result<domains::workout::FolderWorkoutListing> {
+        Err(IntervalsError::Config(ConfigError::Unsupported {
+            method: "get_folder_workout_listing",
+        }))
+    }
+    /// Read verified folder contents on an upstream without a scoped route.
+    async fn get_legacy_folder_workout_listing(
+        &self,
+        _folder_id: i32,
+    ) -> Result<domains::workout::FolderWorkoutListing> {
+        Err(IntervalsError::Config(ConfigError::Unsupported {
+            method: "get_legacy_folder_workout_listing",
+        }))
+    }
     async fn create_folder(&self, folder: &serde_json::Value) -> Result<domains::workout::Folder>;
     async fn update_folder(
         &self,

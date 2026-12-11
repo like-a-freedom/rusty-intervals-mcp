@@ -2,6 +2,7 @@ mod analyze_compare;
 mod analyze_period;
 mod analyze_single;
 pub(super) mod plan_comparison;
+pub(super) mod plan_context;
 pub(crate) mod presentation;
 pub mod progress;
 pub(super) mod stream_window;

@@ -72,12 +72,9 @@ impl DynamicClientAdapter {
 
     /// Fetch the athlete's training plan via the dynamic OpenAPI runtime.
     ///
-    /// Maps to upstream operation `getAthletePlan`
-    /// (`GET /api/v1/athlete/{id}/training-plan`). This endpoint is not
-    /// part of the typed `IntervalsClient` trait; it is reachable only
-    /// through the dynamic adapter, demonstrating the adaptivity claim
-    /// from ADR-0001 Phase 2C: new upstream endpoints are usable without
-    /// modifying the typed trait.
+    /// Maps to upstream operation `getAthleteTrainingPlan`
+    /// (`GET /api/v1/athlete/{id}/training-plan`) without typed fallback.
+    /// Ordinary callers use `IntervalsClient::get_training_plan_assignment`.
     ///
     /// Returns `IntervalsError::NotFound` when the dynamic registry has
     /// not been loaded or the operation id is missing from the spec —
@@ -563,11 +560,46 @@ impl IntervalsClient for DynamicClientAdapter {
         self.fallback.get_workout_library().await
     }
 
+    async fn get_training_plan_assignment(&self) -> Result<Value> {
+        match self
+            .try_dispatch_dynamic("getAthleteTrainingPlan", None)
+            .await?
+        {
+            Some(value) => Ok(value),
+            None => self.fallback.get_training_plan_assignment().await,
+        }
+    }
+
     async fn get_workouts_in_folder(
         &self,
         folder_id: &str,
     ) -> Result<Vec<domains::workout::WorkoutItem>> {
-        self.fallback.get_workouts_in_folder(folder_id).await
+        match intervals_icu_client::utils::parse_workout_folder_id(folder_id) {
+            Ok(id) => Ok(self.get_folder_workout_listing(id).await?.workouts),
+            Err(_) => self.fallback.get_workouts_in_folder(folder_id).await,
+        }
+    }
+
+    async fn get_folder_workout_listing(
+        &self,
+        folder_id: i32,
+    ) -> Result<domains::workout::FolderWorkoutListing> {
+        use domains::workout::FolderWorkoutListing;
+
+        let args = JsonObject::from_iter([("folderId".into(), Value::from(folder_id))]);
+        match self
+            .try_dispatch_dynamic("listFolderWorkouts", Some(&args))
+            .await
+        {
+            Ok(Some(workouts)) => FolderWorkoutListing::scoped(folder_id, workouts),
+            Ok(None) => self.fallback.get_folder_workout_listing(folder_id).await,
+            Err(error) if FolderWorkoutListing::can_try_legacy(&error) => {
+                self.fallback
+                    .get_legacy_folder_workout_listing(folder_id)
+                    .await
+            }
+            Err(error) => Err(error),
+        }
     }
 
     async fn create_folder(&self, folder: &serde_json::Value) -> Result<domains::workout::Folder> {

@@ -145,7 +145,8 @@ impl IntentHandler for PlanTrainingHandler {
          training for a target event, or generate structured weekly workouts. \
          Implements +7-10% weekly progression, recovery weeks every 3-4 weeks. \
          Do NOT use when: you need to analyze existing training (use analyze_training) \
-         or assess recovery (use assess_recovery). Requires idempotency_token."
+         or assess recovery (use assess_recovery). To read the assignment without \
+         creating workouts, use analyze_training with include_plan_context. Requires idempotency_token."
     }
 
     fn input_schema(&self) -> Value {
@@ -171,12 +172,19 @@ impl IntentHandler for PlanTrainingHandler {
         _cache: Option<&IdempotencyCache>,
     ) -> Result<IntentOutput, IntentError> {
         let inputs = Self::parse_plan_inputs(&input)?;
-        let context = context::load_planning_context(client.as_ref(), &inputs).await?;
+        let (context, assignment) = tokio::try_join!(
+            context::load_planning_context(client.as_ref(), &inputs),
+            async {
+                Ok(crate::engines::analysis_fetch::fetch_plan_assignment(client.as_ref()).await)
+            },
+        )?;
 
         if let Some(conflicts) =
             schedule::detect_schedule_conflicts(&context, inputs.start_date, inputs.end_date)
         {
-            return Ok(report::render_conflict_output(&conflicts));
+            let mut output = report::render_conflict_output(&conflicts);
+            super::render::plan_context::append_assignment(&mut output, &assignment);
+            return Ok(output);
         }
 
         let race_anchors =
@@ -206,13 +214,15 @@ impl IntentHandler for PlanTrainingHandler {
         let suggestions = report::build_plan_suggestions(&inputs, &context, &phases);
         let next_actions = report::build_plan_next_actions(created.count);
 
-        Ok(IntentOutput::new(content)
+        let mut output = IntentOutput::new(content)
             .with_suggestions(suggestions)
             .with_next_actions(next_actions)
             .with_metadata(OutputMetadata {
                 events_created: Some(created.count),
                 ..Default::default()
-            }))
+            });
+        super::render::plan_context::append_assignment(&mut output, &assignment);
+        Ok(output)
     }
 
     fn requires_idempotency_token(&self) -> bool {

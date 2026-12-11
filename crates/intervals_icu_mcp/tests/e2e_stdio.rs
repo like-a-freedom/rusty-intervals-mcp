@@ -27,6 +27,312 @@ fn stdio_command(db: &std::path::Path, base_url: &str, athlete: &str) -> Command
     command
 }
 
+async fn mount_empty_period(upstream: &MockServer) {
+    for endpoint in ["activities", "events", "wellness"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/athlete/i111/{endpoint}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(upstream)
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn stdio_reads_assigned_plan_as_opt_in_context_without_calendar_writes() {
+    let state = tempfile::tempdir().unwrap();
+    let upstream = MockServer::start().await;
+    mount_empty_period(&upstream).await;
+    let transport = TokioChildProcess::new(stdio_command(
+        &state.path().join("state.sqlite3"),
+        &upstream.uri(),
+        "i111",
+    ))
+    .unwrap();
+    let service = ().serve(transport).await.unwrap();
+    let call = |include: bool| {
+        let mut args = json!({
+            "target_type": "period", "period_start": "2026-12-01", "period_end": "2026-12-10"
+        });
+        if include {
+            args["include_plan_context"] = json!(true);
+        }
+        service.call_tool(
+            CallToolRequestParams::new("analyze_training")
+                .with_arguments(args.as_object().unwrap().clone()),
+        )
+    };
+    assert!(
+        call(false).await.unwrap().structured_content.unwrap()["metadata"]["plan_assignment"]
+            .is_null()
+    );
+    assert!(
+        !upstream
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.url.path().ends_with("/training-plan"))
+    );
+
+    for (response, expected) in [
+        (ResponseTemplate::new(200).set_body_json(json!({
+            "athlete_id": "i111", "training_plan_id": 42, "training_plan_start_date": "2026-12-06",
+            "training_plan": {"id":42, "name":"Winter base","shareToken":"private-fixture"}
+        })), "assigned"),
+        (ResponseTemplate::new(200).set_body_json(json!({"athlete_id":"i111","training_plan_id":null})), "not_assigned"),
+        (ResponseTemplate::new(403), "unavailable"),
+    ] {
+        let _mount = Mock::given(method("GET"))
+            .and(path("/api/v1/athlete/i111/training-plan"))
+            .respond_with(response)
+            .expect(1)
+            .mount_as_scoped(&upstream)
+            .await;
+        let result = call(true).await.unwrap().structured_content.unwrap();
+        let assignment = &result["metadata"]["plan_assignment"];
+        assert_eq!(assignment["status"], expected);
+        if expected == "assigned" {
+            assert_eq!(assignment["plan_id"], 42);
+            assert_eq!(assignment["name"], "Winter base");
+            assert!(!result.to_string().contains("private-fixture"));
+            assert!(analysis_narrative(&result).contains("does not establish the workout planned for a specific day"));
+        }
+    }
+    assert!(
+        upstream
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.method == wiremock::http::Method::GET)
+    );
+    service.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_reads_only_the_requested_folder_and_reports_legacy_source() {
+    for dynamic in [false, true] {
+        let state = tempfile::tempdir().unwrap();
+        let upstream = MockServer::start().await;
+        mount_empty_period(&upstream).await;
+        let mut command =
+            stdio_command(&state.path().join("state.sqlite3"), &upstream.uri(), "i111");
+        if dynamic {
+            enable_dynamic_workout_fixture(&mut command, state.path());
+        }
+        let service = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+        let tools = service.list_all_tools().await.unwrap();
+        let analysis = tools.iter().find(|t| t.name == "analyze_training").unwrap();
+
+        for (folder_id, response) in [
+            (
+                42,
+                ResponseTemplate::new(200).set_body_json(json!([
+                    {"id":101,"name":"Tempo","type":"Run","folder_id":42,"moving_time":2400},
+                    {"id":202,"name":"Not in this folder","type":"Run","folder_id":43}
+                ])),
+            ),
+            (
+                43,
+                ResponseTemplate::new(200)
+                    .set_body_json(json!([{"id":202,"name":"Easy","folder_id":43}])),
+            ),
+            (44, ResponseTemplate::new(200).set_body_json(json!([]))),
+            (45, ResponseTemplate::new(404)),
+            (46, ResponseTemplate::new(403)),
+            (47, ResponseTemplate::new(404)),
+            (
+                48,
+                ResponseTemplate::new(200).set_body_json(json!([
+                    {"id":101,"name":"Wrong folder","folder_id":42}
+                ])),
+            ),
+            (
+                49,
+                ResponseTemplate::new(200).set_body_json(
+                    (1..=21)
+                        .map(|id| json!({"id":id,"name":"Workout","folder_id":49}))
+                        .collect::<Vec<_>>(),
+                ),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!(
+                    "/api/v1/athlete/i111/folders/{folder_id}/workouts"
+                )))
+                .respond_with(response)
+                .expect(1)
+                .mount(&upstream)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/api/v1/athlete/i111/folders"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id":45,"name":"Old folder","type":"FOLDER","children":[{"id":303,"name":"Legacy workout","type":"Ride"}]},
+                {"id":304,"name":"Unrelated","type":"Run","folder_id":42}
+            ])))
+            .expect(2)
+            .mount(&upstream)
+            .await;
+
+        for (folder_id, source, workouts) in [
+            (42, Some("scoped_folder"), &[101][..]),
+            (43, Some("scoped_folder"), &[202][..]),
+            (44, Some("scoped_folder"), &[][..]),
+            (45, Some("legacy_library"), &[303][..]),
+            (46, None, &[][..]),
+            (47, None, &[][..]),
+            (48, None, &[][..]),
+            (49, Some("scoped_folder"), &(1..=20).collect::<Vec<_>>()[..]),
+        ] {
+            let args = json!({
+                "target_type": "period", "period_start": "2026-12-01", "period_end": "2026-12-10",
+                "library_folder_id": folder_id,
+            });
+            let result = service
+                .call_tool(
+                    CallToolRequestParams::new(analysis.name.clone())
+                        .with_arguments(args.as_object().unwrap().clone()),
+                )
+                .await
+                .unwrap()
+                .structured_content
+                .unwrap();
+            let folder = &result["metadata"]["library_folder"];
+            assert_eq!(folder["folder_id"], folder_id);
+            assert_eq!(
+                folder["status"],
+                if source.is_some() {
+                    "available"
+                } else {
+                    "unavailable"
+                }
+            );
+            if let Some(source) = source {
+                assert_eq!(folder["source"], source);
+                let ids: Vec<_> = folder["workouts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|w| w["id"].as_i64().unwrap())
+                    .collect();
+                assert_eq!(ids, workouts);
+                assert_eq!(folder["truncated"], folder_id == 49);
+                if folder_id == 42 {
+                    assert_eq!(folder["workouts"][0]["sport_type"], "Run");
+                    assert_eq!(folder["workouts"][0]["duration_s"].as_f64(), Some(2400.0));
+                }
+                if folder_id == 49 {
+                    assert_eq!(folder["workout_count"], 21);
+                }
+            }
+        }
+        assert_eq!(
+            analysis.input_schema["properties"]["library_folder_id"]["type"],
+            "integer"
+        );
+        let before_invalid = upstream.received_requests().await.unwrap().len();
+        let invalid = json!({"target_type":"single","date":"2026-12-10","library_folder_id":42});
+        let error = service
+            .call_tool(
+                CallToolRequestParams::new(analysis.name.clone())
+                    .with_arguments(invalid.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("only for period analysis"));
+        assert_eq!(
+            upstream.received_requests().await.unwrap().len(),
+            before_invalid
+        );
+        assert!(
+            upstream
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .all(|r| r.method == wiremock::http::Method::GET)
+        );
+        service.cancel().await.unwrap();
+    }
+}
+
+fn enable_dynamic_workout_fixture(command: &mut Command, state_dir: &std::path::Path) {
+    let spec = state_dir.join("openapi.json");
+    std::fs::write(
+        &spec,
+        include_str!("fixtures/intervals-icu-workout-openapi-2026-12-10.json"),
+    )
+    .unwrap();
+    command.env("INTERVALS_ICU_OPENAPI_SPEC", spec);
+    command.env("INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED", "1");
+}
+
+#[tokio::test]
+async fn stdio_plan_training_reports_assignment_even_when_calendar_conflict_prevents_writes() {
+    let state = tempfile::tempdir().unwrap();
+    let upstream = MockServer::start().await;
+    for (endpoint, body) in [
+        (
+            "profile",
+            json!({"athlete":{"id":"i111","name":"Test Athlete"}}),
+        ),
+        (
+            "training-plan",
+            json!({"training_plan_id":42,"training_plan":{"id":42,"name":"Winter base"}}),
+        ),
+        (
+            "events",
+            json!([{"id":91,"name":"Already on the calendar","category":"WORKOUT","start_date_local":"2026-12-10T09:00:00"}]),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/athlete/i111/{endpoint}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&upstream)
+            .await;
+    }
+    let mut command = stdio_command(&state.path().join("state.sqlite3"), &upstream.uri(), "i111");
+    enable_dynamic_workout_fixture(&mut command, state.path());
+    let service = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+    let input = json!({
+        "period_start":"2026-12-07","period_end":"2026-12-13",
+        "adaptive":false,"idempotency_token":"planning-with-conflict"
+    });
+    let call = || {
+        service.call_tool(
+            CallToolRequestParams::new("plan_training")
+                .with_arguments(input.as_object().unwrap().clone()),
+        )
+    };
+    let report = call().await.unwrap().structured_content.unwrap();
+    assert_eq!(report["metadata"]["plan_assignment"]["name"], "Winter base");
+    assert!(analysis_narrative(&report).contains("Conflict Detected"));
+    let original = upstream.received_requests().await.unwrap();
+    assert!(
+        original
+            .iter()
+            .all(|r| r.method == wiremock::http::Method::GET)
+    );
+    assert_eq!(
+        original
+            .iter()
+            .filter(|r| r.url.path().ends_with("/training-plan"))
+            .count(),
+        1
+    );
+    let replay = call().await.unwrap().structured_content.unwrap();
+    assert_eq!(
+        replay["metadata"]["plan_assignment"],
+        report["metadata"]["plan_assignment"]
+    );
+    assert_eq!(
+        upstream.received_requests().await.unwrap().len(),
+        original.len()
+    );
+    service.cancel().await.unwrap();
+}
+
 fn mutation_call(token: &str) -> CallToolRequestParams {
     CallToolRequestParams::new("modify_training").with_arguments(
         serde_json::json!({
@@ -696,14 +1002,7 @@ impl WorkoutMcp {
         let mut command =
             stdio_command(&state.path().join("state.sqlite3"), &upstream.uri(), "i111");
         if dynamic {
-            let spec = state.path().join("openapi.json");
-            std::fs::write(
-                &spec,
-                include_str!("fixtures/intervals-icu-workout-openapi-2026-12-10.json"),
-            )
-            .unwrap();
-            command.env("INTERVALS_ICU_OPENAPI_SPEC", spec);
-            command.env("INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED", "1");
+            enable_dynamic_workout_fixture(&mut command, state.path());
         }
         let transport = TokioChildProcess::new(command).unwrap();
         let service = ().serve(transport).await.unwrap();

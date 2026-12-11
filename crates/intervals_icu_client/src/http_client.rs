@@ -975,11 +975,36 @@ impl crate::IntervalsClient for ReqwestIntervalsClient {
         self.fetch_workout_library().await
     }
 
+    async fn get_training_plan_assignment(&self) -> Result<serde_json::Value> {
+        let url = self.api_url(&["athlete", &self.athlete_id, "training-plan"]);
+        self.execute_json(self.request(reqwest::Method::GET, &url))
+            .await
+    }
+
     async fn get_workouts_in_folder(
         &self,
         folder_id: &str,
     ) -> Result<Vec<crate::domains::workout::WorkoutItem>> {
+        // Legacy callers may use this method as an unscoped library read.
+        // The MCP only uses the explicitly scoped numeric listing below.
+        match crate::utils::parse_workout_folder_id(folder_id) {
+            Ok(id) => Ok(self.fetch_workouts_in_folder(id).await?.workouts),
+            Err(_) => self.fetch_workout_library().await,
+        }
+    }
+
+    async fn get_folder_workout_listing(
+        &self,
+        folder_id: i32,
+    ) -> Result<crate::domains::workout::FolderWorkoutListing> {
         self.fetch_workouts_in_folder(folder_id).await
+    }
+
+    async fn get_legacy_folder_workout_listing(
+        &self,
+        folder_id: i32,
+    ) -> Result<crate::domains::workout::FolderWorkoutListing> {
+        self.fetch_legacy_folder_workouts(folder_id).await
     }
 
     async fn create_folder(

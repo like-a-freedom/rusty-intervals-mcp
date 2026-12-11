@@ -477,6 +477,18 @@ async fn live_openapi_spec_contract_smoke() {
     assert_query_param(&spec, "/api/v1/activity/{id}/streams{ext}", "get", "types");
     spec_operation(&spec, "/api/v1/athlete/{athleteId}/activities/{ids}", "get");
     spec_operation(&spec, "/api/v1/athlete/{id}/events/{eventId}", "get");
+    assert_eq!(
+        spec_operation(&spec, "/api/v1/athlete/{id}/training-plan", "get")["operationId"],
+        "getAthleteTrainingPlan"
+    );
+    assert_eq!(
+        spec_operation(
+            &spec,
+            "/api/v1/athlete/{id}/folders/{folderId}/workouts",
+            "get"
+        )["operationId"],
+        "listFolderWorkouts"
+    );
 
     assert_query_param(
         &spec,
