@@ -42,7 +42,7 @@ pub(crate) use decode::{normalize_intervals_payload, normalize_upcoming_events_p
 // ── Fetch module re-exports ──────────────────────────────────────────
 pub use fetch::{
     fetch_calendar_events_between, fetch_period_data, fetch_race_data, fetch_recovery_data,
-    fetch_single_workout_data,
+    fetch_single_workout_data, fetch_single_workout_data_with_detail,
 };
 
 #[cfg(test)]

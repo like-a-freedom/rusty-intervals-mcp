@@ -2448,8 +2448,9 @@ fn test_schema_all_of_requires_date_for_single() {
     );
 
     let then_clause = conditional.get("then").unwrap();
-    let required = then_clause.get("required").unwrap().as_array().unwrap();
-    assert!(required.contains(&json!("date")));
+    let any_of = then_clause.get("anyOf").unwrap().as_array().unwrap();
+    assert!(any_of.contains(&json!({"required": ["date"]})));
+    assert!(any_of.contains(&json!({"required": ["activity_id"]})));
 
     let else_clause = conditional.get("else").unwrap();
     let required = else_clause.get("required").unwrap().as_array().unwrap();
@@ -2744,5 +2745,161 @@ fn sport_presentation_is_explicit_and_conservative() {
     assert_eq!(
         sport_presentation(Some(&json!({"type": "Rowing"}))),
         SportPresentation::Unknown
+    );
+}
+
+// ── Task 1.1: single lookback, activity_id, retry hint ────────────
+
+#[test]
+fn test_input_schema_supports_activity_id_or_date_for_single() {
+    let handler = AnalyzeTrainingHandler::new();
+    let schema = handler.input_schema();
+    let props = schema["properties"].as_object().unwrap();
+    assert!(
+        props.contains_key("activity_id"),
+        "schema should expose optional activity_id"
+    );
+
+    let all_of = schema["allOf"].as_array().unwrap();
+    let single_branch = all_of
+        .iter()
+        .find(|entry| entry["if"]["properties"]["target_type"]["const"] == "single")
+        .expect("single target_type conditional rule");
+    let any_of = single_branch["then"]["anyOf"]
+        .as_array()
+        .expect("single branch should allow anyOf date or activity_id");
+    assert!(any_of.contains(&json!({"required": ["date"]})));
+    assert!(any_of.contains(&json!({"required": ["activity_id"]})));
+}
+
+#[tokio::test]
+async fn analyze_single_removes_30_day_cap_for_older_dates() {
+    let target = chrono::Utc::now().date_naive() - chrono::Duration::days(120);
+    let date = target.format("%Y-%m-%d").to_string();
+    let mock = MockIntervalsClient::builder()
+        .with_activities(vec![ActivitySummary {
+            id: "old-120".into(),
+            name: Some("Historical Long Run".into()),
+            start_date_local: format!("{date}T08:00:00"),
+            moving_time: Some(3600),
+            ..Default::default()
+        }])
+        .with_activity_detail("old-120", json!({"moving_time": 3600, "distance": 12000.0}));
+    let calls = mock.activity_calls.clone();
+    let client = Arc::new(mock);
+
+    let output = AnalyzeTrainingHandler::new()
+        .execute(json!({"target_type": "single", "date": date}), client, None)
+        .await
+        .unwrap();
+
+    let recorded = calls.lock().unwrap();
+    assert_eq!(recorded.as_slice(), &[(None, Some(127))]);
+    let rendered = format!("{:?}", output.content);
+    assert!(
+        rendered.contains("Historical Long Run"),
+        "expected historical activity in output: {rendered}"
+    );
+}
+
+#[tokio::test]
+async fn analyze_single_with_activity_id_bypasses_recent_activities_scan() {
+    let mock = MockIntervalsClient::builder().with_activity_detail(
+        "act-999",
+        json!({
+            "id": "act-999",
+            "name": "Direct ID Ride",
+            "start_date_local": "2024-06-15T07:30:00",
+            "moving_time": 5400,
+            "distance": 45000.0,
+            "icu_training_load": 92
+        }),
+    );
+    let activity_calls = mock.activity_calls.clone();
+    let detail_calls = mock.activity_details_calls.clone();
+    let client = Arc::new(mock);
+
+    let output = AnalyzeTrainingHandler::new()
+        .execute(
+            json!({"target_type": "single", "activity_id": "act-999"}),
+            client,
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(activity_calls.lock().unwrap().len(), 0);
+    assert_eq!(detail_calls.lock().unwrap().as_slice(), &["act-999"]);
+    let rendered = format!("{:?}", output.content);
+    assert!(rendered.contains("Direct ID Ride"), "{rendered}");
+    assert!(rendered.contains("2024-06-15"), "{rendered}");
+}
+
+#[tokio::test]
+async fn analyze_single_rejects_dates_older_than_1825_days_with_activity_id_hint() {
+    let too_old = (chrono::Utc::now().date_naive() - chrono::Duration::days(1900))
+        .format("%Y-%m-%d")
+        .to_string();
+    let client = Arc::new(MockIntervalsClient::builder());
+
+    let err = AnalyzeTrainingHandler::new()
+        .execute(
+            json!({"target_type": "single", "date": too_old}),
+            client,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    let msg = err.to_string();
+    assert!(
+        msg.contains("activity_id"),
+        "expected activity_id hint in validation error, got: {msg}"
+    );
+}
+
+#[tokio::test]
+async fn analyze_single_multiple_activities_hint_shows_activity_id() {
+    let today = chrono::Utc::now()
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string();
+    let client = Arc::new(MockIntervalsClient::builder().with_activities(vec![
+        ActivitySummary {
+            id: "i101".into(),
+            name: Some("Morning Run".into()),
+            start_date_local: format!("{today}T07:00:00"),
+            ..Default::default()
+        },
+        ActivitySummary {
+            id: "i102".into(),
+            name: Some("Evening Ride".into()),
+            start_date_local: format!("{today}T18:00:00"),
+            ..Default::default()
+        },
+    ]));
+
+    let output = AnalyzeTrainingHandler::new()
+        .execute(
+            json!({"target_type": "single", "date": today}),
+            client,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let rendered = output
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::Markdown { markdown } => Some(markdown.as_str()),
+            ContentBlock::Text { text } => Some(text.as_str()),
+            ContentBlock::Table { .. } => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        rendered.contains("activity_id: \"i101\""),
+        "expected activity_id retry hint in output: {rendered}"
     );
 }

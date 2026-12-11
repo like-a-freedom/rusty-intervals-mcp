@@ -68,6 +68,13 @@ pub(crate) fn render_single(report: SingleReport) -> crate::intents::IntentOutpu
         if !rows.is_empty() {
             content.extend(detailed_breakdown_blocks(rows));
         }
+        if let Some(notes_block) = build_workout_notes_block(workout_detail) {
+            content.push(notes_block);
+        }
+        let hr_zone_rows = build_hr_zone_times_rows(workout_detail);
+        if !hr_zone_rows.is_empty() {
+            content.extend(hr_zone_distribution_blocks(hr_zone_rows));
+        }
     }
 
     let activity_message_rows = build_activity_message_rows(&fetched.activity_messages);
@@ -449,5 +456,123 @@ mod tests {
                 "To review sleep trends: assess_recovery".to_string(),
             ]
         );
+    }
+
+    fn rendered_all_content(output: &crate::intents::IntentOutput) -> String {
+        output
+            .content
+            .iter()
+            .map(|block| match block {
+                ContentBlock::Markdown { markdown } => markdown.clone(),
+                ContentBlock::Text { text } => text.clone(),
+                ContentBlock::Table { headers, rows } => {
+                    let mut out = vec![headers.join(" | ")];
+                    for row in rows {
+                        out.push(row.join(" | "));
+                    }
+                    out.join("\n")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn terrain_section_reads_total_elevation_gain() {
+        let report = report_with(FetchedAnalysisData {
+            workout_detail: Some(serde_json::json!({
+                "total_elevation_gain": 420.0,
+                "distance": 10_000.0,
+                "moving_time": 3600
+            })),
+            ..Default::default()
+        });
+
+        let rendered = rendered_markdown(render_single(report));
+
+        assert!(
+            rendered.contains("Terrain Context"),
+            "total_elevation_gain should trigger Terrain Context: {rendered}"
+        );
+        assert!(
+            rendered.contains("Terrain Index: 42 m/km"),
+            "expected terrain index 42 m/km: {rendered}"
+        );
+    }
+
+    #[test]
+    fn detailed_mode_renders_extended_activity_fields_and_hr_zones() {
+        let mut report = report_with(FetchedAnalysisData {
+            workout_detail: Some(serde_json::json!({
+                "type": "Run",
+                "sub_type": "RACE",
+                "trainer": true,
+                "race": true,
+                "description": "Strong threshold effort on rolling hills",
+                "tags": ["marathon-prep", "hills"],
+                "feel": 4,
+                "icu_rpe": 7,
+                "perceived_exertion": 7.5,
+                "session_rpe": 450,
+                "max_heartrate": 182,
+                "icu_weighted_avg_watts": 285,
+                "icu_intensity": 0.91,
+                "icu_variability_index": 1.04,
+                "gap": 4.0,
+                "icu_hr_zone_times": [120, 600, 900, 300, 60],
+                "paired_event_id": 778899,
+                "moving_time": 1980,
+                "distance": 8000.0
+            })),
+            ..Default::default()
+        });
+        report.mode = SingleAnalysisMode::Detailed;
+
+        let output = render_single(report);
+        let full = rendered_all_content(&output);
+
+        for expected in [
+            "Run",
+            "RACE",
+            "Trainer",
+            "Race",
+            "Strong threshold effort on rolling hills",
+            "marathon-prep, hills",
+            "4",
+            "7",
+            "7.5",
+            "450",
+            "182 bpm",
+            "285 W",
+            "0.91",
+            "1.04",
+            "4:10 /km",
+            "778899",
+            "Z1",
+            "Z3",
+            "15:00",
+        ] {
+            assert!(
+                full.contains(expected),
+                "detailed output missing '{expected}':\n{full}"
+            );
+        }
+    }
+
+    #[test]
+    fn detailed_mode_omits_absent_extended_fields() {
+        let mut report = report_with(FetchedAnalysisData {
+            workout_detail: Some(serde_json::json!({
+                "moving_time": 1800,
+                "distance": 5000.0
+            })),
+            ..Default::default()
+        });
+        report.mode = SingleAnalysisMode::Detailed;
+
+        let full = rendered_all_content(&render_single(report));
+        assert!(!full.contains("Workout Notes"), "{full}");
+        assert!(!full.contains("HR Zone Distribution"), "{full}");
+        assert!(!full.contains("Paired Event"), "{full}");
     }
 }

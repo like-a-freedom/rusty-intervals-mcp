@@ -70,7 +70,7 @@ pub(crate) fn single_multiple_activities_blocks(
         let key_phrase = name.split(['-', '—', ':']).next().unwrap_or(name).trim();
 
         retry_examples.push(format!(
-            "{}. {} → `description_contains: \"{}\"` or ID: `{}`",
+            "{}. {} → `description_contains: \"{}\"` or `activity_id: \"{}\"`",
             i + 1,
             name,
             key_phrase,
@@ -123,6 +123,13 @@ pub(crate) fn detailed_breakdown_blocks(rows: Vec<Vec<String>>) -> Vec<ContentBl
     vec![
         ContentBlock::markdown("Detailed Breakdown".to_string()),
         ContentBlock::table(vec!["Metric".into(), "Value".into()], rows),
+    ]
+}
+
+pub(crate) fn hr_zone_distribution_blocks(rows: Vec<Vec<String>>) -> Vec<ContentBlock> {
+    vec![
+        ContentBlock::markdown("HR Zone Distribution".to_string()),
+        ContentBlock::table(vec!["Zone".into(), "Time".into(), "Share".into()], rows),
     ]
 }
 

@@ -67,6 +67,10 @@ impl IntentHandler for AnalyzeTrainingHandler {
                     "type": "string",
                     "description": "Workout date (YYYY-MM-DD, 'today', 'tomorrow', or 'yesterday') for single analysis"
                 },
+                "activity_id": {
+                    "type": "string",
+                    "description": "Direct Intervals.icu activity ID (bypasses date/description lookup; useful when disambiguating multiple sessions on the same day or analyzing older activities)."
+                },
                 "period_start": {
                     "type": "string",
                     "description": "Period start (YYYY-MM-DD, 'today', 'tomorrow', or 'yesterday') for period analysis and calendar-event context"
@@ -110,7 +114,10 @@ impl IntentHandler for AnalyzeTrainingHandler {
                         }
                     },
                     "then": {
-                        "required": ["date"]
+                        "anyOf": [
+                            { "required": ["date"] },
+                            { "required": ["activity_id"] }
+                        ]
                     },
                     "else": {
                         "required": ["period_start", "period_end"]

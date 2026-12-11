@@ -256,14 +256,25 @@ pub async fn fetch_single_workout_data(
     client: &dyn IntervalsClient,
     request: &SingleWorkoutFetchRequest,
 ) -> Result<FetchedAnalysisData, FetchError> {
-    let workout_detail = Some(
-        client
-            .get_activity_details(&request.activity_id)
-            .await
-            .map_err(|e| {
-                FetchError::ClientError(format!("Failed to fetch activity details: {}", e))
-            })?,
-    );
+    fetch_single_workout_data_with_detail(client, request, None).await
+}
+
+pub async fn fetch_single_workout_data_with_detail(
+    client: &dyn IntervalsClient,
+    request: &SingleWorkoutFetchRequest,
+    prefetched_detail: Option<Value>,
+) -> Result<FetchedAnalysisData, FetchError> {
+    let workout_detail = match prefetched_detail {
+        Some(detail) => Some(detail),
+        None => Some(
+            client
+                .get_activity_details(&request.activity_id)
+                .await
+                .map_err(|e| {
+                    FetchError::ClientError(format!("Failed to fetch activity details: {}", e))
+                })?,
+        ),
+    };
 
     let mut intervals_state = SourceFetchState::NotRequested;
     let intervals = if request.include_intervals {

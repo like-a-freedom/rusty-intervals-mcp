@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use chrono::{NaiveDate, Utc};
 use intervals_icu_client::{ActivitySummary, IntervalsClient};
 use serde_json::Value;
 
@@ -11,7 +11,8 @@ use crate::domains::coach::{
 use crate::engines::analysis::{AnalysisEngine, WorkoutMetrics as AnalysisWorkoutMetrics};
 use crate::engines::analysis_audit::build_data_audit;
 use crate::engines::analysis_fetch::{
-    FetchedAnalysisData, SingleWorkoutFetchRequest, fetch_single_workout_data,
+    FetchedAnalysisData, SingleWorkoutFetchRequest, extract_activity_load,
+    fetch_single_workout_data_with_detail,
 };
 use crate::engines::coach_guidance::{build_alerts, build_guidance};
 use crate::engines::coach_metrics::{
@@ -20,50 +21,173 @@ use crate::engines::coach_metrics::{
 };
 use crate::engines::fitness_context::FitnessContext;
 use crate::engines::interval_analysis::count_work_intervals;
+use crate::engines::shared::parse_activity_date;
+
+const DEFAULT_SINGLE_RECENT_DAYS: i32 = 30;
+const DEFAULT_SINGLE_RECENT_LIMIT: u32 = 50;
+const SINGLE_LOOKBACK_BUFFER_DAYS: i64 = 7;
+const MAX_SINGLE_LOOKBACK_DAYS: i64 = 1825;
+
+#[derive(Debug, PartialEq, Eq)]
+enum SingleTarget {
+    ActivityId(String),
+    Date {
+        raw_date: String,
+        target_date: NaiveDate,
+        days_back: i32,
+        limit: Option<u32>,
+    },
+}
+
+fn resolve_single_target(input: &Value, today: NaiveDate) -> Result<SingleTarget, IntentError> {
+    if let Some(raw_id) = input.get("activity_id").and_then(Value::as_str) {
+        let trimmed = raw_id.trim();
+        if !trimmed.is_empty() {
+            return Ok(SingleTarget::ActivityId(trimmed.to_string()));
+        }
+        if input.get("date").is_none() {
+            return Err(IntentError::validation(
+                "Invalid field for single: activity_id must not be empty",
+            ));
+        }
+    }
+
+    let date = input.get("date").and_then(Value::as_str).ok_or_else(|| {
+        IntentError::validation("Missing required field for single: date or activity_id")
+    })?;
+    let target_date = parse_date(date, "date")?;
+    let age_days = (today - target_date).num_days();
+    if age_days > MAX_SINGLE_LOOKBACK_DAYS {
+        return Err(IntentError::validation(format!(
+            "Date '{}' is more than {} days old; pass `activity_id` directly to analyze older workouts",
+            date, MAX_SINGLE_LOOKBACK_DAYS
+        )));
+    }
+
+    let days_back = (age_days.max(0) + SINGLE_LOOKBACK_BUFFER_DAYS) as i32;
+    let limit = if days_back > DEFAULT_SINGLE_RECENT_DAYS {
+        None
+    } else {
+        Some(DEFAULT_SINGLE_RECENT_LIMIT)
+    };
+
+    Ok(SingleTarget::Date {
+        raw_date: date.to_owned(),
+        target_date,
+        days_back,
+        limit,
+    })
+}
+
+fn summary_from_activity_detail(
+    activity_id: &str,
+    detail: &Value,
+    fallback_date: Option<&str>,
+    today: NaiveDate,
+) -> (ActivitySummary, String, NaiveDate) {
+    let obj = detail.as_object();
+    let start_date_local = obj
+        .and_then(|m| m.get("start_date_local"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| fallback_date.map(str::to_owned))
+        .unwrap_or_else(|| today.format("%Y-%m-%d").to_string());
+
+    let target_date = parse_activity_date(&start_date_local).unwrap_or(today);
+    let display_date = start_date_local
+        .split('T')
+        .next()
+        .unwrap_or(&start_date_local)
+        .to_string();
+
+    let summary = ActivitySummary {
+        id: activity_id.to_string(),
+        name: obj
+            .and_then(|m| m.get("name"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        start_date_local,
+        moving_time: obj
+            .and_then(|m| m.get("moving_time"))
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok()),
+        elapsed_time: obj
+            .and_then(|m| m.get("elapsed_time"))
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok()),
+        distance: obj.and_then(|m| m.get("distance")).and_then(Value::as_f64),
+        training_load: extract_activity_load(Some(detail)).map(|obs| obs.value.round() as i32),
+    };
+
+    (summary, display_date, target_date)
+}
 
 pub async fn analyze_single(
     input: &Value,
     client: &dyn IntervalsClient,
 ) -> Result<AnalyzeReport, IntentError> {
-    let date = input
-        .get("date")
-        .and_then(Value::as_str)
-        .ok_or_else(|| IntentError::validation("Missing required field for single: date"))?;
+    let today = Utc::now().date_naive();
     let desc_filter = input.get("description_contains").and_then(Value::as_str);
 
-    let target_date = parse_date(date, "date")?;
+    let (display_date, target_date, activity, prefetched_detail) =
+        match resolve_single_target(input, today)? {
+            SingleTarget::ActivityId(activity_id) => {
+                let detail = client
+                    .get_activity_details(&activity_id)
+                    .await
+                    .map_err(|e| {
+                        IntentError::api(format!("Failed to fetch activity details: {}", e))
+                    })?;
+                let (summary, display_date, target_date) = summary_from_activity_detail(
+                    &activity_id,
+                    &detail,
+                    input.get("date").and_then(Value::as_str),
+                    today,
+                );
+                (display_date, target_date, summary, Some(detail))
+            }
+            SingleTarget::Date {
+                raw_date,
+                target_date,
+                days_back,
+                limit,
+            } => {
+                let activities = client
+                    .get_recent_activities(limit, Some(days_back))
+                    .await
+                    .map_err(|e| IntentError::api(format!("Failed to fetch activities: {}", e)))?;
 
-    let activities = client
-        .get_recent_activities(Some(50), Some(30))
-        .await
-        .map_err(|e| IntentError::api(format!("Failed to fetch activities: {}", e)))?;
+                tracing::debug!("Fetched {} activities", activities.len());
+                for a in &activities {
+                    tracing::debug!(
+                        "Activity: id={}, name={}, date={}",
+                        a.id,
+                        a.name.as_deref().unwrap_or("N/A"),
+                        a.start_date_local
+                    );
+                }
 
-    tracing::debug!("Fetched {} activities", activities.len());
-    for a in &activities {
-        tracing::debug!(
-            "Activity: id={}, name={}, date={}",
-            a.id,
-            a.name.as_deref().unwrap_or("N/A"),
-            a.start_date_local
-        );
-    }
+                let activity = match select_single_activity(&activities, &target_date, desc_filter)
+                {
+                    SingleSelection::Empty => {
+                        return Ok(AnalyzeReport::SingleEmpty {
+                            date: raw_date,
+                            filter: desc_filter.map(str::to_owned),
+                        });
+                    }
+                    SingleSelection::Multiple(found) => {
+                        return Ok(AnalyzeReport::SingleMultiple {
+                            date: raw_date,
+                            filter: desc_filter.map(str::to_owned),
+                            activities: found,
+                        });
+                    }
+                    SingleSelection::Single(activity) => activity,
+                };
 
-    let activity = match select_single_activity(&activities, &target_date, desc_filter) {
-        SingleSelection::Empty => {
-            return Ok(AnalyzeReport::SingleEmpty {
-                date: date.to_owned(),
-                filter: desc_filter.map(str::to_owned),
-            });
-        }
-        SingleSelection::Multiple(found) => {
-            return Ok(AnalyzeReport::SingleMultiple {
-                date: date.to_owned(),
-                filter: desc_filter.map(str::to_owned),
-                activities: found,
-            });
-        }
-        SingleSelection::Single(activity) => activity,
-    };
+                (raw_date, target_date, activity, None)
+            }
+        };
 
     let analysis_mode =
         SingleAnalysisMode::parse(input.get("analysis_type").and_then(Value::as_str));
@@ -77,7 +201,7 @@ pub async fn analyze_single(
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let fetched = fetch_single_workout_data(
+    let fetched = fetch_single_workout_data_with_detail(
         client,
         &SingleWorkoutFetchRequest {
             activity_id: activity.id.clone(),
@@ -88,6 +212,7 @@ pub async fn analyze_single(
             include_power_histogram: include_hist,
             include_pace_histogram: include_hist,
         },
+        prefetched_detail,
     )
     .await
     .map_err(|e| IntentError::api(e.to_string()))?;
@@ -95,7 +220,7 @@ pub async fn analyze_single(
 
     Ok(AnalyzeReport::Single(build_single_analysis(
         SingleAnalysisRequest {
-            date,
+            date: &display_date,
             target_date,
             activity: &activity,
             analysis_mode,
@@ -173,7 +298,10 @@ fn derive_analysis_metrics(
         .and_then(Value::as_f64)
         .unwrap_or(0.0);
     let elevation = obj
-        .and_then(|o| o.get("total_elevation_gain"))
+        .and_then(|o| {
+            o.get("total_elevation_gain")
+                .or_else(|| o.get("elevation_gain"))
+        })
         .and_then(Value::as_f64)
         .unwrap_or(0.0);
 
@@ -785,5 +913,45 @@ mod tests {
         assert!(report.include_hist);
         assert_eq!(report.context.meta.window_start, march_first());
         assert_eq!(report.context.meta.window_end, march_first());
+    }
+
+    #[test]
+    fn resolve_single_target_computes_dynamic_lookback_and_guards_future_dates() {
+        let today = march_first();
+        let future = resolve_single_target(&json!({"date": "2026-03-05"}), today).unwrap();
+        assert_eq!(
+            future,
+            SingleTarget::Date {
+                raw_date: "2026-03-05".into(),
+                target_date: NaiveDate::from_ymd_opt(2026, 3, 5).unwrap(),
+                days_back: 7,
+                limit: Some(50),
+            }
+        );
+
+        let older = resolve_single_target(&json!({"date": "2025-11-01"}), today).unwrap();
+        assert_eq!(
+            older,
+            SingleTarget::Date {
+                raw_date: "2025-11-01".into(),
+                target_date: NaiveDate::from_ymd_opt(2025, 11, 1).unwrap(),
+                days_back: 127,
+                limit: None,
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_single_target_prefers_activity_id_and_rejects_blank() {
+        let today = march_first();
+        let by_id = resolve_single_target(
+            &json!({"activity_id": "  i42  ", "date": "2020-01-01"}),
+            today,
+        )
+        .unwrap();
+        assert_eq!(by_id, SingleTarget::ActivityId("i42".into()));
+
+        let err = resolve_single_target(&json!({"activity_id": "   "}), today).unwrap_err();
+        assert!(err.to_string().contains("activity_id"));
     }
 }

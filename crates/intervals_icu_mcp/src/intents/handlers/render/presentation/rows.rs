@@ -84,7 +84,165 @@ pub fn build_detailed_workout_rows(workout_detail: Option<&Value>) -> Vec<Vec<St
         rows.push(vec!["Temperature".into(), format!("{temp:.1} °C")]);
     }
 
+    if let Some(activity_type) = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let sub_type = obj
+            .get("sub_type")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "NONE");
+        let label = match sub_type {
+            Some(sub) => format!("{activity_type} ({sub})"),
+            None => activity_type.to_string(),
+        };
+        rows.push(vec!["Activity Type".into(), label]);
+    } else if let Some(sub) = obj
+        .get("sub_type")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "NONE")
+    {
+        rows.push(vec!["Sub Type".into(), sub.to_string()]);
+    }
+
+    let mut flags = Vec::new();
+    if obj.get("trainer").and_then(Value::as_bool) == Some(true) {
+        flags.push("Trainer");
+    }
+    if obj.get("race").and_then(Value::as_bool) == Some(true) {
+        flags.push("Race");
+    }
+    if !flags.is_empty() {
+        rows.push(vec!["Flags".into(), flags.join(", ")]);
+    }
+
+    if let Some(max_hr) = numeric_value(obj, "max_heartrate") {
+        rows.push(vec!["Max HR".into(), format!("{max_hr:.0} bpm")]);
+    }
+
+    if let Some(np) = numeric_value(obj, "icu_weighted_avg_watts") {
+        rows.push(vec!["Normalized Power".into(), format!("{np:.0} W")]);
+    }
+
+    if let Some(intensity) = numeric_value(obj, "icu_intensity") {
+        rows.push(vec!["Intensity (IF)".into(), format!("{intensity:.2}")]);
+    }
+
+    if let Some(vi) = numeric_value(obj, "icu_variability_index") {
+        rows.push(vec!["Variability Index".into(), format!("{vi:.2}")]);
+    }
+
+    if let Some(gap_mps) = numeric_value(obj, "gap").filter(|v| *v > 0.0)
+        && let Some(gap_pace) = format_pace_from_speed(gap_mps)
+    {
+        rows.push(vec!["GAP".into(), gap_pace]);
+    }
+
+    if let Some(feel) = numeric_value(obj, "feel") {
+        rows.push(vec!["Feel".into(), format!("{feel:.0}/5")]);
+    }
+
+    if let Some(rpe) = numeric_value(obj, "icu_rpe") {
+        rows.push(vec!["RPE".into(), format!("{rpe:.0}")]);
+    }
+
+    if let Some(pe) = numeric_value(obj, "perceived_exertion") {
+        rows.push(vec!["Perceived Exertion".into(), format!("{pe:.1}")]);
+    }
+
+    if let Some(srpe) = numeric_value(obj, "session_rpe") {
+        rows.push(vec!["Session RPE".into(), format!("{srpe:.0}")]);
+    }
+
+    if let Some(tags) = obj.get("tags").and_then(Value::as_array) {
+        let joined = tags
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !joined.is_empty() {
+            rows.push(vec!["Tags".into(), joined]);
+        }
+    }
+
+    if let Some(paired_id) = obj.get("paired_event_id").and_then(|v| {
+        v.as_i64()
+            .map(|n| n.to_string())
+            .or_else(|| v.as_str().map(str::to_owned))
+    }) {
+        rows.push(vec!["Paired Event".into(), paired_id]);
+    }
+
     rows
+}
+
+const MAX_WORKOUT_DESCRIPTION_CHARS: usize = 500;
+
+pub fn build_workout_notes_block(workout_detail: Option<&Value>) -> Option<ContentBlock> {
+    let description = workout_detail?
+        .as_object()?
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+
+    let truncated = if description.chars().count() > MAX_WORKOUT_DESCRIPTION_CHARS {
+        let prefix: String = description
+            .chars()
+            .take(MAX_WORKOUT_DESCRIPTION_CHARS)
+            .collect();
+        format!("{prefix}...")
+    } else {
+        description.to_string()
+    };
+
+    Some(ContentBlock::markdown(format!(
+        "Workout Notes\n  {truncated}"
+    )))
+}
+
+pub fn build_hr_zone_times_rows(workout_detail: Option<&Value>) -> Vec<Vec<String>> {
+    let Some(arr) = workout_detail
+        .and_then(Value::as_object)
+        .and_then(|obj| obj.get("icu_hr_zone_times"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+
+    let secs_list: Vec<i64> = arr
+        .iter()
+        .map(|v| {
+            v.as_i64()
+                .or_else(|| v.as_f64().map(|n| n.round() as i64))
+                .unwrap_or(0)
+                .max(0)
+        })
+        .collect();
+    let total: i64 = secs_list.iter().sum();
+    if total <= 0 {
+        return Vec::new();
+    }
+
+    secs_list
+        .into_iter()
+        .enumerate()
+        .filter(|(_, secs)| *secs > 0)
+        .map(|(idx, secs)| {
+            let pct = secs as f64 / total as f64 * 100.0;
+            vec![
+                format!("Z{}", idx + 1),
+                format_duration_compact(secs),
+                format!("{pct:.0}%"),
+            ]
+        })
+        .collect()
 }
 
 pub fn build_activity_message_rows(

@@ -207,7 +207,10 @@ pub(super) fn append_context_sections(
     workout_context: &CoachContext,
 ) {
     if let Some(detail_obj) = workout_detail.and_then(Value::as_object) {
-        let elevation = detail_obj.get("elevation_gain").and_then(Value::as_f64);
+        let elevation = detail_obj
+            .get("total_elevation_gain")
+            .or_else(|| detail_obj.get("elevation_gain"))
+            .and_then(Value::as_f64);
         let distance = detail_obj.get("distance").and_then(Value::as_f64);
         let moving_time = detail_obj.get("moving_time").and_then(Value::as_i64);
         if let (Some(elev), Some(dist), Some(mtime)) = (elevation, distance, moving_time)
