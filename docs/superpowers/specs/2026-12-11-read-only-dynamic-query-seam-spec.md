@@ -316,8 +316,11 @@ An OpenAPI operation from `DynamicRegistry` is **eligible** for the read-only qu
   5. **OpenAPI registry unavailable:**
      - Returns transient error without affecting the 9 core intents.
 
-- **Wire Compatibility (`CallToolResult`):**
-  - Both `discover_raw_data` and `query_raw_data` return `rmcp::model::CallToolResult::structured(payload)` for success and `CallToolResult::structured_error(error_payload)` for domain/size/policy errors, which populate both `structuredContent` and compact JSON `content[0]` text for clients that do not read `structuredContent`.
+- **Wire Compatibility & Native `rmcp 3.13` Integration:**
+  - **Typed schemas:** define strongly typed `DiscoverRawDataInput` / `QueryRawDataInput` (`#[derive(Debug, Deserialize, JsonSchema)] #[serde(deny_unknown_fields)]`) and `DiscoverRawDataOutput` / `QueryRawDataOutput` (`#[derive(Debug, Serialize, JsonSchema)]`) structs, attaching them natively via `Tool::new(...).with_title(...).with_input_schema::<Input>().with_output_schema::<Output>().annotate(ToolAnnotations::new().read_only(true).destructive(false).idempotent(true).open_world(true))` so runtime deserialization and advertised JSON schemas can never drift.
+  - **Typed argument parsing:** parse incoming `JsonObject` arguments via native `rmcp::handler::server::tool::parse_json_object::<Input>(args)` (automatically producing `ErrorData::invalid_params` on unknown or malformed fields).
+  - **Structured results & dual-era wire shaping:** return success payloads via native `rmcp::handler::server::wrapper::Json<Output>` (`IntoCallToolResult` -> `CallToolResult::structured`) and actionable domain/size/policy errors via `CallToolResult::structured_error(error_payload)`. `rmcp 3.13` automatically populates both `structuredContent` and compact JSON `content[0]` text and shapes responses cleanly for both MCP `2026-07-28` and legacy peers.
+  - **Native server metadata & negotiation:** implement `ServerHandler::get_tool(&self, name)` for all active tools (9 intents + 2 raw query tools when enabled), delegate `ServerHandler::initialize` version selection to `self.negotiate_initialize(&request)`, and tag `ListToolsResult` with `.with_cache_scope(CacheScope::Public)` (auto-stripped for legacy peers by `rmcp 3.13`).
 
 ---
 

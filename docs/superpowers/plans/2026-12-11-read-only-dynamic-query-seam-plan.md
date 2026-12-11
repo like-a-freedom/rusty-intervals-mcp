@@ -112,15 +112,19 @@ Follow repository conventions throughout: pathless module layout (`<name>.rs` ne
      - `is_eligible_read_operation(op: &DynamicOperation) -> Result<(), RawQueryDenial>` enforcing `GET` only, binary/download denylist, and path suffix rules.
      - `validate_query_params(op, params)` rejecting non-JSON `ext`/`format` values (path or query) and rejecting caller overrides of auto-injected `athlete_id` params.
      - `redact_sensitive_fields(value: &mut Value) -> Vec<String>` recursively removing sensitive credential/token keys (`icu_api_key`, `icu_friend_invite_token`, `shareToken`, `share_token`, `has_password`, `api_key`, `access_token`, `refresh_token`, `oauth_token`, `password`, `secret`).
-  3. Implement `discover.rs`:
-     - `discover_raw_data_tool() -> rmcp::model::Tool` with input schema, dedicated output schema, boundary-clear description, and read-only `ToolAnnotations`.
-     - Search mode (`query`, `tag`, `limit`) and inspect mode (`operation_id`).
-  4. Implement `execute.rs`:
-     - `query_raw_data_tool() -> rmcp::model::Tool` with input schema, dedicated output schema, boundary-clear description, and read-only `ToolAnnotations`.
+  3. Implement `discover.rs` using native `rmcp 3.13` typed schemas and wrappers:
+     - Define `DiscoverRawDataInput` (`#[derive(Debug, Deserialize, JsonSchema)] #[serde(deny_unknown_fields)]`) and `DiscoverRawDataOutput` (`#[derive(Debug, Serialize, JsonSchema)]`).
+     - Build `discover_raw_data_tool() -> rmcp::model::Tool` via `Tool::new(...).with_title(...).with_input_schema::<DiscoverRawDataInput>().with_output_schema::<DiscoverRawDataOutput>().annotate(ToolAnnotations::new().read_only(true).destructive(false).idempotent(true).open_world(true))`.
+     - Parse args with `rmcp::handler::server::tool::parse_json_object::<DiscoverRawDataInput>(args)` and return success via `rmcp::handler::server::wrapper::Json(output).into_call_tool_result()`.
+     - Support search mode (`query`, `tag`, `limit`) and inspect mode (`operation_id`).
+  4. Implement `execute.rs` using native `rmcp 3.13` typed schemas and wrappers:
+     - Define `QueryRawDataInput` (`#[derive(Debug, Deserialize, JsonSchema)] #[serde(deny_unknown_fields)]`) and `QueryRawDataOutput` (`#[derive(Debug, Serialize, JsonSchema)]`).
+     - Build `query_raw_data_tool() -> rmcp::model::Tool` via `Tool::new(...).with_title(...).with_input_schema::<QueryRawDataInput>().with_output_schema::<QueryRawDataOutput>().annotate(ToolAnnotations::new().read_only(true).destructive(false).idempotent(true).open_world(true))`.
+     - Parse args with `rmcp::handler::server::tool::parse_json_object::<QueryRawDataInput>(args)`.
      - Dispatch via `DynamicRuntime::dispatch_for_request` (HTTP) or `DynamicRuntime::dispatch_openapi` (STDIO), always routed through `ReqwestIntervalsClient::execute_raw`.
      - Apply secret redaction -> array slicing (`offset`/`limit`, default 50, max 200) -> field projection (`fields`) -> 48 KB serialized size check (`MAX_RAW_RESPONSE_BYTES = 49_152`).
-     - On >48 KB, build actionable `CallToolResult::structured_error` with `response_too_large`, actual size, shape summary, `sample_keys`, and guidance.
-     - On success, return `CallToolResult::structured` (populates both `structuredContent` and compact JSON `content[0]` text).
+     - On >48 KB or policy denial, return `CallToolResult::structured_error` with `response_too_large` / policy details, shape summary, `sample_keys`, and guidance.
+     - On success, return `rmcp::handler::server::wrapper::Json(output).into_call_tool_result()` (`CallToolResult::structured`, populating both `structuredContent` and compact JSON `content[0]` text).
 - **Tests:** thorough unit tests for eligibility filter, write rejection, binary download rejection, non-JSON `ext` rejection, secret redaction (flat + nested + array), dot-path projection, array pagination (`has_more`, `next_offset`), and >48 KB error payload.
 
 ### Task 2.4: Wire read-only query seam into `IntervalsMcpHandler` & Observability
@@ -131,9 +135,12 @@ Follow repository conventions throughout: pathless module layout (`<name>.rs` ne
 - **Steps:**
   1. Add `read_only_query_enabled()` reading `MCP_READ_ONLY_QUERY_ENABLED` (default `true`; `"0"` / `"false"` disables) and update `IntervalsMcpHandler::tool_count()` to reflect active public tools (11 when enabled, 9 when disabled).
   2. Add a dedicated `dynamic_runtime_for_request(&self, extensions)` helper in `lib.rs` (decoupled from `INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED`) that resolves and caches the per-`base_url` `DynamicRuntime` bound to the per-request `ReqwestIntervalsClient` so HTTP mode works out of the box when `MCP_READ_ONLY_QUERY_ENABLED=true`.
-  3. In `IntervalsMcpHandler::list_tools()`:
+  3. In `IntervalsMcpHandler::list_tools()` and `get_tool()`:
      - Always emit the 9 intent tools from `IntentRouter`.
      - When enabled, append `discover_raw_data` and `query_raw_data`.
+     - Tag `ListToolsResult::with_all_items(public_tools).with_cache_scope(CacheScope::Public)` (`rmcp 3.13` auto-strips cache hints for legacy peers).
+     - Implement native `ServerHandler::get_tool(&self, name)` to return the matching `Tool` (replacing the `None` stub).
+     - Update `ServerHandler::initialize()` to return `self.negotiate_initialize(&request)` after logging and `set_peer_info` so `rmcp 3.13` negotiates MCP `2026-07-28` and legacy revisions cleanly.
   4. In `IntervalsMcpHandler::call_tool()`:
      - If `intent_name` is `"discover_raw_data"` or `"query_raw_data"` and enabled, dispatch to the read-only query seam using `dynamic_runtime_for_request()` + `DecryptedCredentials` (HTTP) or STDIO runtime.
      - If disabled, fall through to `IntentRouter` (which returns `UnknownIntent`).
