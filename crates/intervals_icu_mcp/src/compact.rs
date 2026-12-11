@@ -139,11 +139,14 @@ fn project_object_path(
 
     match child {
         Value::Object(child_map) => {
-            let entry = dst
-                .entry(head.to_string())
-                .or_insert_with(|| Value::Object(serde_json::Map::new()));
-            if let Value::Object(dst_child) = entry {
+            if let Some(Value::Object(dst_child)) = dst.get_mut(head) {
                 project_object_path(child_map, dst_child, tail);
+            } else if !dst.contains_key(head) {
+                let mut dst_child = serde_json::Map::new();
+                project_object_path(child_map, &mut dst_child, tail);
+                if !dst_child.is_empty() {
+                    dst.insert(head.to_string(), Value::Object(dst_child));
+                }
             }
         }
         Value::Array(items) => {
@@ -385,5 +388,17 @@ mod tests {
         let arr = json!([value]);
         let projected_arr = project_value_fields(&arr, &["gear.name".to_string()]);
         assert_eq!(projected_arr, json!([{ "gear": { "name": "Pegasus" } }]));
+    }
+
+    #[test]
+    fn test_project_value_fields_omits_empty_nested_objects_on_missing_leaf() {
+        let value = json!({
+            "id": "act-1",
+            "gear": { "id": "g1" }
+        });
+        let projected =
+            project_value_fields(&value, &["id".to_string(), "gear.nonexistent".to_string()]);
+        assert_eq!(projected, json!({ "id": "act-1" }));
+        assert!(projected.get("gear").is_none());
     }
 }
