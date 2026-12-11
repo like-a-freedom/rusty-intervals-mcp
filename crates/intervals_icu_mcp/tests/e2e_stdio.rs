@@ -2842,3 +2842,98 @@ async fn e2e_stdio_surfaces_upstream_api_errors_as_structured_is_error_and_suppo
     assert!(fb_result.content[0].as_text().is_some());
     fb_service.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn stdio_exposes_curated_coaching_prompts_and_validates_arguments() {
+    use rmcp::model::GetPromptRequestParams;
+
+    let state = tempfile::tempdir().unwrap();
+    let upstream = MockServer::start().await;
+    let transport = TokioChildProcess::new(stdio_command(
+        &state.path().join("state.sqlite3"),
+        &upstream.uri(),
+        "i111",
+    ))
+    .unwrap();
+    let service = ().serve(transport).await.unwrap();
+
+    // Prompts capability is advertised in serverInfo.
+    assert!(
+        service
+            .peer_info()
+            .expect("peer info")
+            .capabilities
+            .prompts
+            .is_some(),
+        "prompts capability must be enabled"
+    );
+
+    // prompts/list returns all 4 curated coaching prompts.
+    let listed = service.list_prompts(None).await.expect("list_prompts");
+    let names: Vec<&str> = listed.prompts.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "weekly_coaching_review",
+            "race_debrief",
+            "readiness_check",
+            "safe_training_plan_block",
+        ]
+    );
+
+    // prompts/get renders weekly_coaching_review with defaults.
+    let weekly = service
+        .get_prompt(GetPromptRequestParams::new("weekly_coaching_review"))
+        .await
+        .expect("weekly_coaching_review");
+    assert_eq!(weekly.messages.len(), 1);
+    let weekly_text = weekly.messages[0]
+        .content
+        .as_text()
+        .expect("prompt text message")
+        .text
+        .as_str();
+    assert!(weekly_text.contains("analyze_training"));
+    assert!(weekly_text.contains("assess_recovery"));
+
+    // prompts/get renders safe_training_plan_block when required arguments are supplied.
+    let plan = service
+        .get_prompt(
+            GetPromptRequestParams::new("safe_training_plan_block").with_arguments(
+                json!({
+                    "period_start": "2026-06-01",
+                    "period_end": "2026-06-28",
+                    "focus": "aerobic_base"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+        )
+        .await
+        .expect("safe_training_plan_block");
+    let plan_text = plan.messages[0]
+        .content
+        .as_text()
+        .expect("plan text")
+        .text
+        .as_str();
+    assert!(plan_text.contains("idempotency_token"));
+    assert!(plan_text.contains("2026-06-01"));
+
+    // Missing required arguments -> INVALID_PARAMS (-32602).
+    let missing_err = service
+        .get_prompt(GetPromptRequestParams::new("safe_training_plan_block"))
+        .await
+        .expect_err("missing required arguments must return invalid_params");
+    assert!(missing_err.to_string().contains("period_start"));
+
+    // Unknown prompt name -> INVALID_PARAMS (-32602).
+    let unknown_err = service
+        .get_prompt(GetPromptRequestParams::new("does_not_exist"))
+        .await
+        .expect_err("unknown prompt must return invalid_params");
+    assert!(unknown_err.to_string().contains("Unknown prompt"));
+
+    service.cancel().await.unwrap();
+}

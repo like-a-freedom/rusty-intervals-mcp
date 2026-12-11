@@ -3,6 +3,7 @@ pub mod error;
 pub mod handlers;
 pub mod idempotency;
 pub(crate) mod journal;
+pub mod prompts;
 pub mod router;
 pub(crate) mod schema;
 pub mod types;

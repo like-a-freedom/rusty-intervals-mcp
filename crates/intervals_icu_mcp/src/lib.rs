@@ -18,9 +18,11 @@ use std::sync::{Arc, Mutex};
 
 use rmcp::ErrorData;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, ListResourceTemplatesResult, ListResourcesResult,
-    ListToolsResult, PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse,
-    ReadResourceResult, ResourceContents, ServerCapabilities, ServerConfig,
+    CallToolRequestParams, CallToolResponse, GetPromptRequestParams, GetPromptResponse,
+    GetPromptResult, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult,
+    ListToolsResult, PaginatedRequestParams, Prompt, PromptArgument, PromptMessage,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, ResourceContents, Role,
+    ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
@@ -727,6 +729,7 @@ impl ServerHandler for IntervalsMcpHandler {
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_resources()
+                .enable_prompts()
                 .build(),
         )
         .with_server_info(server_implementation_info())
@@ -922,6 +925,60 @@ impl ServerHandler for IntervalsMcpHandler {
         self.public_tools()
             .into_iter()
             .find(|tool| tool.name == name)
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        metrics::record_mcp_method_call("prompts/list");
+        let prompts: Vec<Prompt> = intents::prompts::list_coaching_prompts()
+            .iter()
+            .map(|def| {
+                let args: Vec<PromptArgument> = def
+                    .arguments
+                    .iter()
+                    .map(|arg| {
+                        PromptArgument::new(arg.name)
+                            .with_title(arg.title)
+                            .with_description(arg.description)
+                            .with_required(arg.required)
+                    })
+                    .collect();
+                Prompt::new(def.name, Some(def.description), Some(args)).with_title(def.title)
+            })
+            .collect();
+        Ok(ListPromptsResult::with_all_items(prompts)
+            .with_cache_scope(rmcp::model::CacheScope::Public)
+            .with_ttl_ms(PUBLIC_DISCOVERY_TTL_MS))
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        metrics::record_mcp_method_call("prompts/get");
+        let rendered =
+            intents::prompts::render_coaching_prompt(&request.name, request.arguments.as_ref())
+                .map_err(|err| ErrorData::invalid_params(err.to_string(), None))?;
+
+        let messages = rendered
+            .messages
+            .into_iter()
+            .map(|msg| {
+                let role = match msg.role {
+                    intents::prompts::PromptRole::User => Role::User,
+                    intents::prompts::PromptRole::Assistant => Role::Assistant,
+                };
+                PromptMessage::new_text(role, msg.text)
+            })
+            .collect();
+
+        Ok(GetPromptResult::new(messages)
+            .with_description(rendered.description)
+            .into())
     }
 
     async fn list_resources(
