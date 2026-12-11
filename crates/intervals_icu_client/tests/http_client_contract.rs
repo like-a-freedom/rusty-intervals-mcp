@@ -502,6 +502,7 @@ async fn live_openapi_spec_contract_smoke() {
     ] {
         assert_query_param(&spec, totals_path, "get", parameter);
     }
+    assert_query_param(&spec, "/api/v1/athlete/{id}/activities", "get", "fields");
 
     assert_query_param(
         &spec,

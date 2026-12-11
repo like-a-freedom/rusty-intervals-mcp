@@ -1,6 +1,6 @@
 # Intervals.icu API coverage plan
 
-- **Status** · First slice and plan assignment/library follow-up implemented locally. Later evidence coverage remains proposed.
+- **Status** · First slice and plan assignment/library follow-up implemented locally. Totals and projections trialed with synthetic data. Physiology evidence remains proposed.
 - **Compared revision** · `v3.1.0` (`a84b759`)
 - **Upstream snapshot** · 2026-12-10 UTC, OpenAPI 3.0.1, API v1.0.0, SHA-256 `c4dbc0027541c726d91223c7a72781cbbcb4aeb4b437ca7841449305f9bc560c`. [Official OpenAPI](https://intervals.icu/api/v1/docs)
 
@@ -97,7 +97,7 @@ boundary and a month boundary. It has six recordings, two outside controls,
 null time and distance samples, and one recording flagged `icu_ignore_time`.
 [Official OpenAPI](https://intervals.icu/api/v1/docs)
 
-| Metric | Current MCP | Model of `getAthleteTotals` | Decision |
+| Metric | Current MCP or bounded raw data | Model of `getAthleteTotals` | Decision |
 | --- | ---: | ---: | --- |
 | Recorded activity count | 6 | 6 | Matches this historical unfiltered example. Check mixed actual/planned periods and sport settings before using it. |
 | Moving time | 10,800 s | 8,400 s | Do not substitute. Upstream counts the flagged session but excludes its measurements. |
@@ -116,8 +116,9 @@ and future periods were not validated for replacement.
 
 The measured slice was one activity-list request and six in-range detail requests
 on the existing path (2,470 JSON bytes). The bounded list with six projected fields
-used one read (771 bytes) and reproduced the current count, moving time, and
-distance. The totals candidate used one read (827 bytes for either grouping,
+used one read (736 bytes) and reproduced the current count, moving time, and
+distance. The projection removed null-valued fields as documented without changing
+observation counts. The totals candidate used one read (827 bytes for either grouping,
 including wellness and unknown-field diagnostics). These are serialized fixture
 bodies only. Calendar, fitness, previous-period metrics, out-of-range details,
 headers and transport time were not counted. This is not a production benchmark.
@@ -129,6 +130,6 @@ enable either replacement on fixture evidence alone. The smoke check verifies
 the live public specification, not private athlete responses.
 
 Run the public MCP replay with
-`cargo test --locked -p intervals_icu_mcp --all-features --test e2e_stdio historical_totals_trial -- --nocapture`.
-[Replay](../../../crates/intervals_icu_mcp/tests/e2e_stdio/totals_trial.rs) ·
+`cargo test --locked -p intervals_icu_mcp --all-features --test totals_trial -- --nocapture`.
+[Replay](../../../crates/intervals_icu_mcp/tests/totals_trial.rs) ·
 [Synthetic data](../../../crates/intervals_icu_mcp/tests/fixtures/intervals-icu-totals-trial.json)
