@@ -2739,3 +2739,106 @@ async fn e2e_stdio_emits_progress_notifications_and_honors_cancellation() {
     service.cancel().await.unwrap();
     slow_service.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn e2e_stdio_surfaces_upstream_api_errors_as_structured_is_error_and_supports_text_fallback()
+{
+    let state = tempfile::tempdir().unwrap();
+    let upstream = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/activities"))
+        .respond_with(ResponseTemplate::new(429).set_body_string("rate-limit-secret"))
+        .mount(&upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/wellness/2026-12-10"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&upstream)
+        .await;
+
+    let transport = TokioChildProcess::new(stdio_command(
+        &state.path().join("state.sqlite3"),
+        &upstream.uri(),
+        "i111",
+    ))
+    .unwrap();
+    let service = ().serve(transport).await.unwrap();
+
+    // 1. Upstream 429 on an intent surfaces as Ok(CallToolResult { is_error: Some(true), structured_content })
+    let rate_limited = service
+        .call_tool(
+            CallToolRequestParams::new("analyze_training").with_arguments(
+                json!({
+                    "target_type": "period",
+                    "period_start": "2026-12-01",
+                    "period_end": "2026-12-10"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+        )
+        .await
+        .expect("upstream 429 must return CallToolResult with isError: true");
+    assert_eq!(rate_limited.is_error, Some(true));
+    let structured = rate_limited
+        .structured_content
+        .expect("structured_error payload");
+    assert_eq!(structured["error"], "rate_limited");
+    assert_eq!(structured["retryable"], true);
+    assert!(!structured.to_string().contains("rate-limit-secret"));
+
+    // 2. Validation errors remain JSON-RPC Err (-32602)
+    let validation_err = service
+        .call_tool(CallToolRequestParams::new("analyze_training"))
+        .await
+        .expect_err("missing target_type must remain JSON-RPC error");
+    assert!(validation_err.to_string().contains("target_type"));
+
+    service.cancel().await.unwrap();
+
+    // 3. Opt-in MCP_INCLUDE_TEXT_FALLBACK=true populates content alongside structuredContent
+    let fallback_state = tempfile::tempdir().unwrap();
+    let fallback_upstream = MockServer::start().await;
+    mount_empty_period(&fallback_upstream).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/wellness/2026-12-10"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&fallback_upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/sport-settings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&fallback_upstream)
+        .await;
+
+    let mut cmd = stdio_command(
+        &fallback_state.path().join("state.sqlite3"),
+        &fallback_upstream.uri(),
+        "i111",
+    );
+    cmd.env("MCP_INCLUDE_TEXT_FALLBACK", "true");
+    let fb_transport = TokioChildProcess::new(cmd).unwrap();
+    let fb_service = ().serve(fb_transport).await.unwrap();
+    let fb_result = fb_service
+        .call_tool(
+            CallToolRequestParams::new("analyze_training").with_arguments(
+                json!({
+                    "target_type": "period",
+                    "period_start": "2026-12-01",
+                    "period_end": "2026-12-10",
+                    "analysis_type": "summary"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(fb_result.structured_content.is_some());
+    assert_eq!(fb_result.content.len(), 1);
+    assert!(fb_result.content[0].as_text().is_some());
+    fb_service.cancel().await.unwrap();
+}

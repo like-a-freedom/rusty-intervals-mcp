@@ -1256,8 +1256,22 @@ async fn mutation_tools_call_reports_sanitized_progress_and_blocks_replay() {
     )
     .await;
     assert_eq!(
-        response["error"],
-        json!({"code":-32603,"message":"API request failed. Please try again."})
+        response["result"]["isError"],
+        json!(true),
+        "upstream ApiClientError must return CallToolResult with isError: true: {response}"
+    );
+    assert_eq!(
+        response["result"]["structuredContent"],
+        json!({
+            "error": "upstream_error",
+            "message": "API request failed. Please try again.",
+            "retryable": true
+        }),
+        "{response}"
+    );
+    assert!(
+        !response.to_string().contains("ordinary upstream-secret"),
+        "upstream error body must stay sanitized: {response}"
     );
     server.abort();
 }
@@ -1379,7 +1393,7 @@ async fn mutation_delete_preflights_all_matches_before_any_write() {
         } else {
             assert_eq!(writes, 0, "invalid targets triggered a write: {ids:?}");
             assert!(
-                apply.get("error").is_some(),
+                apply.get("error").is_some() || apply["result"]["isError"] == json!(true),
                 "accepted invalid targets {ids:?}: {apply}"
             );
         }

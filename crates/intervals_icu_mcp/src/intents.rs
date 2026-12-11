@@ -11,6 +11,7 @@ pub use idempotency::IdempotencyMiddleware;
 pub use router::IntentRouter;
 pub use types::{
     ContentBlock, IdempotencyCache, IntentError, IntentHandler, IntentOutput, OutputMetadata,
-    ToolAnnotationsSpec, ToolDefinition, intent_error_to_error_data,
-    intent_output_to_call_tool_result,
+    ToolAnnotationsSpec, ToolDefinition, intent_error_to_call_tool_result,
+    intent_error_to_error_data, intent_output_to_call_tool_result,
+    intent_output_to_call_tool_result_with_fallback,
 };

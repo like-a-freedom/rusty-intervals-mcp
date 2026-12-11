@@ -342,15 +342,86 @@ pub fn standard_output_schema() -> Value {
     })
 }
 
-/// Convert IntentOutput to MCP CallToolResult
+/// Convert IntentOutput to MCP CallToolResult (structuredContent only by default).
 pub fn intent_output_to_call_tool_result(
     output: &IntentOutput,
 ) -> Result<rmcp::model::CallToolResult, serde_json::Error> {
-    use rmcp::model::CallToolResult;
+    intent_output_to_call_tool_result_with_fallback(output, false)
+}
 
-    let mut result = CallToolResult::success(Vec::new());
+/// Convert IntentOutput to MCP CallToolResult, optionally populating a single
+/// compact text block in `content` for legacy MCP clients that ignore
+/// `structuredContent`.
+pub fn intent_output_to_call_tool_result_with_fallback(
+    output: &IntentOutput,
+    include_text_fallback: bool,
+) -> Result<rmcp::model::CallToolResult, serde_json::Error> {
+    use rmcp::model::{CallToolResult, ContentBlock as McpContent};
+
+    let content = if include_text_fallback {
+        let summary = render_text_fallback(output);
+        if summary.is_empty() {
+            Vec::new()
+        } else {
+            vec![McpContent::text(summary)]
+        }
+    } else {
+        Vec::new()
+    };
+
+    let mut result = CallToolResult::success(content);
     result.structured_content = Some(serde_json::to_value(output)?);
     Ok(result)
+}
+
+fn render_text_fallback(output: &IntentOutput) -> String {
+    let mut parts = Vec::new();
+    for block in &output.content {
+        match block {
+            ContentBlock::Text { text } if !text.trim().is_empty() => {
+                parts.push(text.trim().to_string());
+            }
+            ContentBlock::Markdown { markdown } if !markdown.trim().is_empty() => {
+                parts.push(markdown.trim().to_string());
+            }
+            ContentBlock::Table { headers, rows } if !headers.is_empty() => {
+                let mut lines = vec![headers.join(" | ")];
+                for row in rows {
+                    lines.push(row.join(" | "));
+                }
+                parts.push(lines.join("\n"));
+            }
+            _ => {}
+        }
+    }
+    parts.join("\n\n")
+}
+
+/// Convert upstream `IntentError::ApiClientError` into a sanitized
+/// `CallToolResult` with `isError: true` and `structuredContent`.
+///
+/// Protocol, validation, idempotency, cancellation, and internal errors return
+/// `None` so the transport layer maps them to JSON-RPC `ErrorData`.
+pub fn intent_error_to_call_tool_result(
+    error: &IntentError,
+) -> Option<rmcp::model::CallToolResult> {
+    let IntentError::ApiClientError(msg) = error else {
+        return None;
+    };
+    let lower = msg.to_ascii_lowercase();
+    let (code, message) = if lower.contains("status 429") || lower.contains("rate limit") {
+        (
+            "rate_limited",
+            "Rate limit exceeded. Please wait and try again.",
+        )
+    } else {
+        ("upstream_error", "API request failed. Please try again.")
+    };
+    Some(rmcp::model::CallToolResult::structured_error(json!({
+        "error": code,
+        "message": message,
+        "retryable": true
+    })))
 }
 
 /// Byte size of the serialized `structuredContent` payload — the budget an
@@ -1332,5 +1403,62 @@ mod tests {
         let input_number_token = json!({"idempotency_token": 123});
         let token = handler.extract_idempotency_token(&input_number_token);
         assert_eq!(token, None);
+    }
+
+    #[test]
+    fn intent_error_to_call_tool_result_converts_api_client_errors_only() {
+        let rate_err = IntentError::api("Failed: API error: status 429, message: secret-detail");
+        let result = intent_error_to_call_tool_result(&rate_err)
+            .expect("ApiClientError must convert to structured_error CallToolResult");
+        assert_eq!(result.is_error, Some(true));
+        let structured = result
+            .structured_content
+            .expect("structured_error must set structured_content");
+        assert_eq!(structured["error"], "rate_limited");
+        assert_eq!(structured["retryable"], true);
+        assert!(!structured.to_string().contains("secret-detail"));
+
+        let api_err = IntentError::api("upstream 500 internal-secret");
+        let result = intent_error_to_call_tool_result(&api_err).expect("ApiClientError converts");
+        assert_eq!(result.is_error, Some(true));
+        let structured = result.structured_content.unwrap();
+        assert_eq!(structured["error"], "upstream_error");
+        assert_eq!(structured["retryable"], true);
+        assert!(!structured.to_string().contains("internal-secret"));
+
+        // Non-upstream errors remain JSON-RPC ErrorData (return None).
+        assert!(
+            intent_error_to_call_tool_result(&IntentError::UnknownIntent("x".into())).is_none()
+        );
+        assert!(intent_error_to_call_tool_result(&IntentError::validation("bad")).is_none());
+        assert!(
+            intent_error_to_call_tool_result(&IntentError::IdempotencyConflict("dup".into()))
+                .is_none()
+        );
+        assert!(intent_error_to_call_tool_result(&IntentError::cancelled("stop")).is_none());
+        assert!(intent_error_to_call_tool_result(&IntentError::internal("oops")).is_none());
+    }
+
+    #[test]
+    fn intent_output_to_call_tool_result_supports_optional_text_fallback() {
+        let output = IntentOutput::new(vec![
+            ContentBlock::markdown("# Recovery Summary\nReady to train."),
+            ContentBlock::text("All clear."),
+        ]);
+
+        let default_res = intent_output_to_call_tool_result_with_fallback(&output, false).unwrap();
+        assert!(default_res.content.is_empty());
+        assert!(default_res.structured_content.is_some());
+
+        let fallback_res = intent_output_to_call_tool_result_with_fallback(&output, true).unwrap();
+        assert_eq!(fallback_res.content.len(), 1);
+        assert!(fallback_res.structured_content.is_some());
+        let text = fallback_res.content[0]
+            .as_text()
+            .expect("text fallback block")
+            .text
+            .as_str();
+        assert!(text.contains("Recovery Summary"), "{text}");
+        assert!(text.contains("All clear."), "{text}");
     }
 }

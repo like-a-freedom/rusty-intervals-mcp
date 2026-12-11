@@ -35,8 +35,8 @@ use crate::intents::handlers::{
 };
 use crate::intents::journal::OperationJournal;
 use crate::intents::{
-    IdempotencyMiddleware, IntentRouter, intent_error_to_error_data,
-    intent_output_to_call_tool_result,
+    IdempotencyMiddleware, IntentRouter, intent_error_to_call_tool_result,
+    intent_error_to_error_data, intent_output_to_call_tool_result_with_fallback,
 };
 use intervals_icu_client::IntervalsClient;
 
@@ -847,7 +847,10 @@ impl ServerHandler for IntervalsMcpHandler {
         let latency_ms = started.elapsed().as_millis();
         match intent_result {
             Ok(output) => {
-                let result = match intent_output_to_call_tool_result(&output) {
+                let result = match intent_output_to_call_tool_result_with_fallback(
+                    &output,
+                    include_text_fallback_enabled(),
+                ) {
                     Ok(result) => result,
                     Err(e) => {
                         tracing::warn!(
@@ -906,7 +909,11 @@ impl ServerHandler for IntervalsMcpHandler {
                     error = ?e,
                     "tool call completed"
                 );
-                Err(intent_error_to_error_data(&e))
+                if let Some(tool_err) = intent_error_to_call_tool_result(&e) {
+                    Ok(CallToolResponse::from(tool_err))
+                } else {
+                    Err(intent_error_to_error_data(&e))
+                }
             }
         }
     }
@@ -1141,6 +1148,15 @@ fn dynamic_dispatch_enabled() -> bool {
 
 /// Check whether the read-only raw OpenAPI query seam (`discover_raw_data` &
 /// `query_raw_data`) is enabled. Default: `true`; `"0"` or `"false"` disables.
+fn include_text_fallback_enabled() -> bool {
+    std::env::var("MCP_INCLUDE_TEXT_FALLBACK").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
 fn read_only_query_enabled() -> bool {
     !matches!(
         std::env::var("MCP_READ_ONLY_QUERY_ENABLED")
