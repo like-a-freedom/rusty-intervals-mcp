@@ -42,26 +42,13 @@ pub async fn build_athlete_profile_text(
     let fitness = client.get_fitness_summary().await?;
     let sport_settings = client.get_sport_settings().await?;
 
-    let text = format!(
-        r#"{{
-  "profile": {{
-    "id": "{}",
-    "name": {}
-  }},
-  "fitness": {},
-  "sport_settings": {},
-  "timestamp": "{}"
-}}"#,
-        profile.id,
-        profile
-            .name
-            .as_ref()
-            .map(|n| format!("\"{}\"", n))
-            .unwrap_or_else(|| "null".to_string()),
-        serde_json::to_string_pretty(&fitness).unwrap_or_else(|_| "{}".to_string()),
-        serde_json::to_string_pretty(&sport_settings).unwrap_or_else(|_| "[]".to_string()),
-        chrono::Utc::now().to_rfc3339()
-    );
+    let text = serde_json::json!({
+        "profile": { "id": profile.id, "name": profile.name },
+        "fitness": fitness,
+        "sport_settings": sport_settings,
+        "timestamp": chrono::Utc::now().to_rfc3339(),
+    })
+    .to_string();
 
     Ok(text)
 }
@@ -72,8 +59,8 @@ pub async fn build_athlete_profile_text(
 
 const MAX_DOWNSAMPLE_POINTS: usize = 200;
 
-/// Return activity stream descriptors for legacy MCP discovery and Rust callers.
-/// MCP clients can also discover them through the resource templates method.
+/// Return legacy stream descriptors for existing Rust callers.
+/// MCP discovery publishes these only as resource templates, never concrete URIs.
 pub fn activity_stream_resources() -> Vec<Resource> {
     let stream_annotations = assistant_annotations(0.6);
     vec![

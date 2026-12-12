@@ -16,7 +16,9 @@ This specification defines three backward-compatible delivery phases grounded in
 - **Phase 2 (P1): Execution Port (Cancellation & Progress), Error Boundary Alignment, and Typed Schema DRYing**
 - **Phase 3 (P2): Native `Prompts` and `Completions` Capabilities**
 
-Out of scope (explicitly deferred in [ADR-0014](../../adr/0014-native-rmcp-and-mcp-spec-alignment.md)): `Elicitation` / `MRTR`, `Tasks` (`SEP-2663`), `Skills` (`SEP-2640`), `resources/subscribe` / `subscriptions/listen`, `logging/setLevel`, and external `SessionStore`.
+Skills are now implemented under [ADR-0015](../../adr/0015-skills-over-mcp.md).
+
+Out of scope (explicitly deferred in [ADR-0014](../../adr/0014-native-rmcp-and-mcp-spec-alignment.md)): `Elicitation` / `MRTR`, `Tasks` (`SEP-2663`), `resources/subscribe` / `subscriptions/listen`, `logging/setLevel`, and external `SessionStore`.
 
 ---
 
@@ -81,7 +83,7 @@ Exact per-tool contract across all 9 curated intents:
 | `assess_recovery` | `"Assess Recovery"` | `true` | `false` | `true` | `true` | Read-only wellness and readiness evaluation |
 | `compare_periods` | `"Compare Training Periods"` | `true` | `false` | `true` | `true` | Read-only two-window comparison |
 | `track_progress` | `"Track Training Progress"` | `true` | `false` | `true` | `true` | Read-only trend and goal tracking |
-| `plan_training` | `"Plan Training Block"` | `false` | `false` | `true` | `true` | Additive calendar creation, guarded by required `idempotency_token` |
+| `plan_training` | `"Plan Training Block"` | `false` | `false` | `false` | `true` | Additive calendar creation; required token protects retries for 24 hours, not unbounded idempotence |
 | `modify_training` | `"Modify Training Calendar"` | `false` | `true` | `false` | `true` | Supports `create`, `modify`, and `delete` of calendar events |
 | `manage_profile` | `"Manage Athlete Profile & Thresholds"` | `false` | `true` | `false` | `true` | `get` plus `update_thresholds` (mutates thresholds and historical activities) |
 | `manage_gear` | `"Manage Athlete Gear"` | `false` | `true` | `false` | `true` | `list`, `add`, and `retire` gear |
@@ -145,7 +147,7 @@ Only a handler-declared preview may bypass the mutation journal; an arbitrary `d
   - Add optional `MCP_INCLUDE_TEXT_FALLBACK` (default `false`): when `true`, populate `content` with a single compact `ContentBlock::text` summary derived from the markdown blocks for legacy clients that ignore `structuredContent`.
 - **Tool errors (`Err` vs `isError: true`):**
   - Keep JSON-RPC `Err(ErrorData)` for:
-    - `IntentError::UnknownIntent` (`invalid_request`, preserving `"Unknown intent '{name}'"`).
+    - `IntentError::UnknownIntent` (`invalid_params` `-32602`, preserving `"Unknown intent '{name}'"`).
     - `IntentError::ValidationError` (`invalid_params` `-32602`, matching `parse_json_object` in `raw_query` and existing `e2e_stdio.rs` assertions).
     - `IntentError::IdempotencyConflict` (`invalid_request`).
     - `IntentError::InternalError` (`internal_error`, preserving journal unknown-outcome messages).
@@ -206,3 +208,14 @@ Quality gates for every phase:
 - `cargo gc clippy --all-targets --all-features -- -D warnings`
 - `cargo gc test --all-targets --all-features`
 - `cargo gc test --all --all-features --no-fail-fast`
+
+## Contract audit amendment — 2026-12-12
+
+[ADR-0016](../../adr/0016-mcp-contract-fixes-and-jwt-authorization-scope.md)
+amends discovery and error compatibility: list only concrete resources; expose
+activity streams as templates and preserve expanded URI reads. Serialize profile
+JSON as a whole value. All one-page list methods reject any supplied cursor
+(including an empty string) with `-32602`; absent cursors still return the full
+catalog. Unknown tool names also return `-32602`. JWT authorization remains an
+explicit, accepted exception to MCP's HTTP OAuth SHOULD; no OAuth discovery or
+automatic OAuth login is advertised.

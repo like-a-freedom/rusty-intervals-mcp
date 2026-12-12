@@ -8,7 +8,7 @@ use rmcp::model::{
     Resource, ResourceContents, Skill, SkillFrontmatter, SkillResource, SkillResources,
 };
 
-use crate::PUBLIC_DISCOVERY_TTL_MS;
+use crate::{PUBLIC_DISCOVERY_TTL_MS, validate_single_page_request};
 
 struct Bundle {
     name: &'static str,
@@ -122,12 +122,7 @@ fn catalog() -> Result<&'static Catalog, ErrorData> {
 }
 
 pub(crate) fn list(request: Option<PaginatedRequestParams>) -> Result<ListSkillsResult, ErrorData> {
-    if request.is_some_and(|params| params.cursor.is_some()) {
-        return Err(ErrorData::invalid_params(
-            "Skill catalog has no further pages",
-            None,
-        ));
-    }
+    validate_single_page_request(request)?;
     Ok(ListSkillsResult::with_all_items(catalog()?.skills.clone())
         .with_cache_scope(CacheScope::Public)
         .with_ttl_ms(PUBLIC_DISCOVERY_TTL_MS))

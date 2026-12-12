@@ -888,6 +888,13 @@ async fn e2e_stdio_lists_tools_and_calls_profile() {
             .annotations
             .as_ref()
             .unwrap_or_else(|| panic!("{} should expose tool annotations", tool.name));
+        if tool.name == "plan_training" {
+            assert_eq!(
+                annotations.idempotent_hint,
+                Some(false),
+                "bounded replay protection must not advertise unbounded idempotence"
+            );
+        }
         assert!(
             annotations.read_only_hint.is_some()
                 && annotations.destructive_hint.is_some()
@@ -1204,9 +1211,6 @@ async fn stdio_discovers_activity_streams_as_templates() {
             .collect::<Vec<_>>(),
         [
             profile_uri,
-            "activity://{activity_id}/streams/power",
-            "activity://{activity_id}/streams/hr",
-            "activity://{activity_id}/streams/pace",
             "skill://intervals-analyze-training/SKILL.md",
             "skill://intervals-assess-recovery/SKILL.md",
             "skill://intervals-compare-periods/SKILL.md",

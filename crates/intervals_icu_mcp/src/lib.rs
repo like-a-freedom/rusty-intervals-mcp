@@ -619,7 +619,7 @@ impl IntervalsMcpHandler {
                     }
                 }
             }
-            _ => Err(ErrorData::invalid_request(
+            _ => Err(ErrorData::invalid_params(
                 format!("Unknown intent '{tool_name}'"),
                 None,
             )),
@@ -634,6 +634,19 @@ const SLOW_TOOL_CALL_MS: u128 = 10_000;
 /// Public discovery cache TTL (5 minutes) for static tool/resource lists and
 /// `server/discover` under MCP `2026-07-28+`.
 const PUBLIC_DISCOVERY_TTL_MS: u64 = 300_000;
+
+/// Reject continuation tokens for catalogs that never issue another page.
+pub(crate) fn validate_single_page_request(
+    request: Option<PaginatedRequestParams>,
+) -> Result<(), ErrorData> {
+    if request.is_some_and(|params| params.cursor.is_some()) {
+        return Err(ErrorData::invalid_params(
+            "Catalog has no further pages",
+            None,
+        ));
+    }
+    Ok(())
+}
 
 fn server_implementation_info() -> rmcp::model::Implementation {
     rmcp::model::Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))
@@ -783,10 +796,11 @@ impl ServerHandler for IntervalsMcpHandler {
 
     async fn list_tools(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         metrics::record_mcp_method_call("tools/list");
+        validate_single_page_request(request)?;
         Ok(ListToolsResult::with_all_items(self.public_tools())
             .with_cache_scope(rmcp::model::CacheScope::Public)
             .with_ttl_ms(PUBLIC_DISCOVERY_TTL_MS))
@@ -974,10 +988,11 @@ impl ServerHandler for IntervalsMcpHandler {
 
     async fn list_prompts(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, ErrorData> {
         metrics::record_mcp_method_call("prompts/list");
+        validate_single_page_request(request)?;
         let prompts: Vec<Prompt> = intents::prompts::list_coaching_prompts()
             .iter()
             .map(|def| {
@@ -1122,12 +1137,12 @@ impl ServerHandler for IntervalsMcpHandler {
 
     async fn list_resources(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
         metrics::record_mcp_method_call("resources/list");
+        validate_single_page_request(request)?;
         let mut resources = vec![domains::resources::athlete_profile_resource()];
-        resources.extend(domains::resources::activity_stream_resources());
         resources.extend(skills::resources()?);
         Ok(ListResourcesResult::with_all_items(resources)
             .with_cache_scope(rmcp::model::CacheScope::Public)
@@ -1136,10 +1151,11 @@ impl ServerHandler for IntervalsMcpHandler {
 
     async fn list_resource_templates(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, ErrorData> {
         metrics::record_mcp_method_call("resources/templates/list");
+        validate_single_page_request(request)?;
         Ok(ListResourceTemplatesResult::with_all_items(
             domains::resources::activity_stream_resource_templates(),
         )
@@ -1363,6 +1379,202 @@ mod tests {
     // Inline tests for private symbols of `lib.rs`.
     use crate::IntervalsMcpHandler;
     use crate::auth::{DecryptedCredentials, HttpBaseUrl};
+
+    #[tokio::test]
+    async fn single_page_catalogs_reject_supplied_cursors_over_mcp() {
+        use crate::test_support::mock::MockIntervalsClient;
+        use rmcp::ServiceExt;
+
+        let handler = IntervalsMcpHandler::new(std::sync::Arc::new(MockIntervalsClient::default()));
+        let (server_io, client_io) = tokio::io::duplex(8192);
+        let (server, client) = tokio::join!(handler.serve(server_io), ().serve(client_io));
+        let server = server.unwrap();
+        let client = client.unwrap();
+        assert!(client.list_tools(None).await.unwrap().next_cursor.is_none());
+        assert!(
+            client
+                .list_prompts(None)
+                .await
+                .unwrap()
+                .next_cursor
+                .is_none()
+        );
+        assert!(
+            client
+                .list_resources(None)
+                .await
+                .unwrap()
+                .next_cursor
+                .is_none()
+        );
+        assert!(
+            client
+                .list_resource_templates(None)
+                .await
+                .unwrap()
+                .next_cursor
+                .is_none()
+        );
+        assert!(
+            client
+                .list_skills(None)
+                .await
+                .unwrap()
+                .next_cursor
+                .is_none()
+        );
+        for cursor in ["", "unsupported-cursor"] {
+            for method in ["tools", "prompts", "resources", "templates", "skills"] {
+                let params =
+                    Some(serde_json::from_value(serde_json::json!({"cursor": cursor})).unwrap());
+                let error = match method {
+                    "tools" => client.list_tools(params).await.unwrap_err(),
+                    "prompts" => client.list_prompts(params).await.unwrap_err(),
+                    "resources" => client.list_resources(params).await.unwrap_err(),
+                    "templates" => client.list_resource_templates(params).await.unwrap_err(),
+                    "skills" => client.list_skills(params).await.unwrap_err(),
+                    _ => unreachable!(),
+                };
+                let rmcp::ServiceError::McpError(error) = error else {
+                    panic!("expected a protocol error for {method}");
+                };
+                assert_eq!(
+                    error.code,
+                    rmcp::model::ErrorCode::INVALID_PARAMS,
+                    "{method}: {cursor:?}"
+                );
+            }
+        }
+        client.cancel().await.unwrap();
+        server.cancel().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unknown_tool_returns_invalid_params_over_mcp() {
+        use crate::test_support::mock::MockIntervalsClient;
+        use rmcp::ServiceExt;
+
+        let handler = IntervalsMcpHandler::new(std::sync::Arc::new(MockIntervalsClient::default()));
+        let (server_io, client_io) = tokio::io::duplex(8192);
+        let (server, client) = tokio::join!(handler.serve(server_io), ().serve(client_io));
+        let server = server.unwrap();
+        let client = client.unwrap();
+        let error = client
+            .call_tool(rmcp::model::CallToolRequestParams::new("missing_tool"))
+            .await
+            .unwrap_err();
+        let rmcp::ServiceError::McpError(error) = error else {
+            panic!("expected a protocol error");
+        };
+        assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert!(error.message.contains("missing_tool"));
+        client.cancel().await.unwrap();
+        server.cancel().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn resource_discovery_lists_only_concrete_uris_and_keeps_stream_templates_readable() {
+        use crate::test_support::mock::MockIntervalsClient;
+        use rmcp::ServiceExt;
+
+        let upstream =
+            MockIntervalsClient::builder().with_streams(serde_json::json!({"watts": [100, 200]}));
+        let handler = IntervalsMcpHandler::new(std::sync::Arc::new(upstream));
+        let (server_io, client_io) = tokio::io::duplex(8192);
+        let (server, client) = tokio::join!(handler.serve(server_io), ().serve(client_io));
+        let server = server.unwrap();
+        let client = client.unwrap();
+        let resources = client.list_resources(None).await.unwrap();
+        assert!(
+            resources
+                .resources
+                .iter()
+                .all(|r| !r.uri.contains(['{', '}']))
+        );
+        assert!(
+            resources
+                .resources
+                .iter()
+                .any(|r| r.uri == "intervals-icu://athlete/profile")
+        );
+        assert_eq!(
+            resources
+                .resources
+                .iter()
+                .filter(|r| r.uri.starts_with("skill://"))
+                .count(),
+            10
+        );
+        let templates = client.list_resource_templates(None).await.unwrap();
+        let uris: Vec<_> = templates
+            .resource_templates
+            .iter()
+            .map(|t| t.uri_template.as_str())
+            .collect();
+        assert_eq!(
+            uris,
+            [
+                "activity://{activity_id}/streams/power",
+                "activity://{activity_id}/streams/hr",
+                "activity://{activity_id}/streams/pace",
+            ]
+        );
+        let resource = client
+            .read_resource(rmcp::model::ReadResourceRequestParams::new(
+                "activity://a1/streams/power",
+            ))
+            .await
+            .unwrap();
+        let rmcp::model::ResourceContents::TextResourceContents { text, .. } =
+            &resource.contents[0]
+        else {
+            panic!("expected a stream resource");
+        };
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(text).unwrap(),
+            serde_json::json!([100.0, 200.0])
+        );
+        client.cancel().await.unwrap();
+        server.cancel().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn resource_profile_preserves_json_strings_over_mcp() {
+        use crate::test_support::mock::MockIntervalsClient;
+        use rmcp::ServiceExt;
+
+        let name = "Ada \"Fast\" \\ runner\n🚴";
+        let upstream = MockIntervalsClient::builder()
+            .with_athlete_profile(intervals_icu_client::AthleteProfile {
+                id: "athlete-1".into(),
+                name: Some(name.into()),
+            })
+            .with_fitness_summary(serde_json::json!({"ctl": 80}))
+            .with_sport_settings(Default::default());
+        let handler = IntervalsMcpHandler::new(std::sync::Arc::new(upstream));
+        let (server_io, client_io) = tokio::io::duplex(8192);
+        let (server, client) = tokio::join!(handler.serve(server_io), ().serve(client_io));
+        let server = server.unwrap();
+        let client = client.unwrap();
+        let resource = client
+            .read_resource(rmcp::model::ReadResourceRequestParams::new(
+                "intervals-icu://athlete/profile",
+            ))
+            .await
+            .unwrap();
+        let rmcp::model::ResourceContents::TextResourceContents {
+            text, mime_type, ..
+        } = &resource.contents[0]
+        else {
+            panic!("expected a text resource");
+        };
+        assert_eq!(mime_type.as_deref(), Some("application/json"));
+        let profile: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(profile["profile"]["name"], name);
+        assert_eq!(profile["fitness"]["ctl"], 80);
+        client.cancel().await.unwrap();
+        server.cancel().await.unwrap();
+    }
 
     #[test]
     fn request_request_id_returns_none_without_parts() {
@@ -1956,7 +2168,7 @@ mod tests {
                 "Plan Training Block",
                 false,
                 false,
-                true,
+                false,
                 true,
             ),
             (

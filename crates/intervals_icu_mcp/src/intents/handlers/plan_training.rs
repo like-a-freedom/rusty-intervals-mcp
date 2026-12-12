@@ -191,7 +191,8 @@ impl IntentHandler for PlanTrainingHandler {
     }
 
     fn annotations(&self) -> crate::intents::ToolAnnotationsSpec {
-        crate::intents::ToolAnnotationsSpec::additive_idempotent_open_world()
+        // Replay protection expires; it does not guarantee unbounded idempotence.
+        crate::intents::ToolAnnotationsSpec::new(false, false, false, true)
     }
 
     fn description(&self) -> &'static str {

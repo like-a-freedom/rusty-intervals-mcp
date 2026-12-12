@@ -190,7 +190,8 @@ All mutations (`POST`/`PUT`/`PATCH`/`DELETE`), binary/file downloads (`.fit`, `.
 
 Use `resources/templates/list` to discover the activity stream templates. Replace
 `{activity_id}` with the recorded activity ID and use `resources/read` on the resulting URI.
-The same descriptors remain available in `resources/list` for existing clients.
+`resources/list` contains only concrete profile and skill URIs; stream templates
+are available only through `resources/templates/list`.
 
 | URI template | Signal |
 |---|---|
@@ -277,6 +278,7 @@ rather than an MCP error.
 - **Names are outcome-oriented**, not endpoint-oriented.
 - **Arguments are flattened** so agents do not have to invent nested structures.
 - **Every public tool carries MCP `title` and `ToolAnnotations`** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) so hosts can gate writes accurately.
+- **`plan_training` advertises `idempotentHint: false`**: its 24-hour token replay protection does not guarantee idempotence after that window.
 - **Successful intent results use structured MCP output** via `structuredContent` (set `MCP_INCLUDE_TEXT_FALLBACK=true` for legacy clients that only inspect `content[]`).
 - **Upstream runtime failures return `CallToolResult` with `isError: true` and sanitized structured guidance**, while validation, idempotency, and protocol errors remain JSON-RPC errors.
 - **Intent tool calls avoid duplicating the same payload into text `content`**, reducing token waste.
@@ -446,7 +448,7 @@ Response:
 }
 ```
 
-Configure your Streamable HTTP MCP client with the `/mcp` URL and the header `Authorization: Bearer <jwt>` using the returned token. The client initializes the MCP session before making tool calls. The API-key exchange is not OAuth; the client must support supplying the bearer JWT (or use a compatible intermediary).
+Configure your Streamable HTTP MCP client with the `/mcp` URL and the header `Authorization: Bearer <jwt>` using the returned token. The client initializes the MCP session before making tool calls. The API-key exchange is not OAuth; the client must support supplying the bearer JWT (or use a compatible intermediary). OAuth-only automatic sign-in is unsupported; [ADR-0016](docs/adr/0016-mcp-contract-fixes-and-jwt-authorization-scope.md) records this deliberate exception to the HTTP authorization SHOULD.
 
 Current HTTP security/runtime notes:
 - `/auth` is rate-limited separately for brute-force protection (1 req/sec, burst size 3).

@@ -155,7 +155,7 @@ impl ToolAnnotationsSpec {
         Self::new(true, false, true, true)
     }
 
-    /// Preset for additive idempotent write intents (e.g., `plan_training`).
+    /// Preset for additive writes that remain idempotent beyond any replay window.
     #[must_use]
     pub const fn additive_idempotent_open_world() -> Self {
         Self::new(false, false, true, true)
@@ -466,7 +466,7 @@ pub fn structured_response_bytes(result: &rmcp::model::CallToolResult) -> usize 
 pub fn intent_error_to_error_data(error: &IntentError) -> rmcp::ErrorData {
     match error {
         IntentError::UnknownIntent(name) => {
-            rmcp::ErrorData::invalid_request(format!("Unknown intent '{name}'"), None)
+            rmcp::ErrorData::invalid_params(format!("Unknown intent '{name}'"), None)
         }
         IntentError::ValidationError(msg) => {
             rmcp::ErrorData::invalid_params(format!("Invalid input: {msg}"), None)
