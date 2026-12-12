@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [5.0.0] - 2026-12-12
+
+### Breaking changes
+- Discover activity stream templates through `resources/templates/list`; `resources/list` now contains only concrete profile and skill URIs. Expanded stream URIs remain readable.
+- Unknown tool names and unsupported list cursors (including empty cursors) now return JSON-RPC `-32602` instead of `-32600` or a repeated catalog.
+
+### Fixed
+- Preserve quotes, backslashes, newlines and Unicode in the JSON athlete profile resource.
+- Advertise `plan_training` as non-idempotent: its 24-hour replay protection does not guarantee that later identical calls have no additional effect. Calendar creation and retry protection are unchanged.
+
+### Other
+- Keep the existing bearer JWT flow and explicitly document its OAuth-only client limitation in ADR-0016. No new dependencies, configuration or credential migration.
+
 ## [4.1.0] - 2026-12-12
 
 ### Added
