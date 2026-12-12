@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-12
+
+### Added
+- Serve ten coaching skills over MCP: one for each intent and a read-only raw-data workflow. Short entrypoints link to task-specific references loaded on demand.
+- Native `skills/list` and `skills/get` discovery with complete SHA-256 file manifests. Skill files use `resources/read`; entrypoints also appear in `resources/list` for clients without Skills support.
+
+### Other
+- No new dependencies or configuration. `rmcp` remains 3.13.0, MSRV remains 1.99, and `intervals_icu_client` remains 2.19.1.
+
 ## [4.0.0] - 2026-12-11
 
 ### Breaking changes
