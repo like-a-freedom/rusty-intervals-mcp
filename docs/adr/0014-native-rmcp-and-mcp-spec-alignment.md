@@ -65,7 +65,7 @@ At the same time, two important constraints emerged during verification against 
 8. **Explicitly defer or keep excluded:**
    - **Interactive `Elicitation` / `MRTR`:** deferred to a dedicated follow-up ADR/feature because dual-era support requires enabling `rmcp` features `"elicitation"` + `"request-state"` (adding `url` and HMAC `requestState` management) and diverges between legacy `peer.elicit` and `2026-07-28` `InputRequiredResult`.
    - **`Tasks` (`SEP-2663`):** deferred until multi-minute async operations exist; current requests fit synchronous deadlines and mutations are protected by `OperationJournal`.
-   - **`Skills` (`SEP-2640`):** deferred until coaching skills need to be served dynamically over MCP rather than local repository skills.
+   - **`Skills` (`SEP-2640`):** originally deferred; [ADR-0015](0015-skills-over-mcp.md) supersedes this deferral with embedded coaching skills served over MCP.
    - **`resources/subscribe` / `subscriptions/listen`:** not adopted because webhook ingestion was removed ([ADR-0009](0009-delete-unwired-dto-catalogue-and-webhook-path.md)).
    - **`logging/setLevel` / `notifications/message`:** not adopted because deprecated in MCP `2026-07-28` (`SEP-2577`).
    - **External `SessionStore`:** not adopted because server state is single-process SQLite ([ADR-0012](0012-single-process-sqlite-state.md)).

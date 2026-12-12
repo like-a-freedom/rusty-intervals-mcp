@@ -8,7 +8,7 @@ A high-performance **Rust MCP server for Intervals.icu** designed around one ide
 ![Rust](https://img.shields.io/badge/rust-stable-orange.svg)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 
-> **Public contract:** 9 high-level intents + 2 read-only raw query seam tools (`discover_raw_data`, `query_raw_data`) + 1 concrete resource + 3 activity stream templates  
+> **Public contract:** 9 high-level intents + 2 read-only raw query seam tools + athlete/stream resources + 10 coaching skills
 > **Internal execution layer:** dynamic OpenAPI runtime that stays aligned with Intervals.icu  
 > **Design goal:** respect the agent's context window and return decision-ready coaching context
 
@@ -202,6 +202,22 @@ A stream read returns one JSON numeric array in `contents[0].text` and the
 requested URI in `contents[0].uri`. It omits missing values and returns at most
 200 points. Use the windowed streams view of `analyze_training` for timestamp-aligned
 inspection of several signals.
+
+### Coaching skills
+
+Each intent has a short `intervals-<intent-name>` skill; `intervals-raw-data`
+covers the read-only fallback. Names use hyphens, for example
+`skill://intervals-analyze-training/SKILL.md`.
+
+The beta [MCP Skills extension](https://skills.extensions.modelcontextprotocol.io/specification/beta/skills)
+provides `skills/list` and `skills/get` for metadata and complete file manifests.
+Read a selected `SKILL.md` with `resources/read`, then only its relevant references.
+Manifests include SHA-256 digests and byte lengths. The host controls activation
+and approval; a resource read alone does not activate a skill.
+
+Clients without Skills support can find entrypoints in `resources/list` and read
+them as ordinary resources. Files are embedded in the binary; no checkout or new
+configuration is needed. Sources: [coaching skills](crates/intervals_icu_mcp/skills/).
 
 ### Coaching Prompts & Completions
 

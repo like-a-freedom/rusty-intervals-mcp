@@ -1207,6 +1207,16 @@ async fn stdio_discovers_activity_streams_as_templates() {
             "activity://{activity_id}/streams/power",
             "activity://{activity_id}/streams/hr",
             "activity://{activity_id}/streams/pace",
+            "skill://intervals-analyze-training/SKILL.md",
+            "skill://intervals-assess-recovery/SKILL.md",
+            "skill://intervals-compare-periods/SKILL.md",
+            "skill://intervals-analyze-race/SKILL.md",
+            "skill://intervals-track-progress/SKILL.md",
+            "skill://intervals-plan-training/SKILL.md",
+            "skill://intervals-modify-training/SKILL.md",
+            "skill://intervals-manage-profile/SKILL.md",
+            "skill://intervals-manage-gear/SKILL.md",
+            "skill://intervals-raw-data/SKILL.md",
         ]
     );
     let profile = service
@@ -3014,4 +3024,82 @@ async fn stdio_supports_prompt_and_activity_resource_completions() {
     assert_eq!(resource_completion.completion.has_more, Some(false));
 
     service.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn stdio_serves_skills_and_legacy_resource_fallback_without_athlete_fetches() {
+    use rmcp::model::{ClientConfig, GetSkillRequestParams, Implementation, ProtocolVersion};
+    use rmcp::service::{ClientLifecycleMode, ClientServiceExt};
+
+    let state = tempfile::tempdir().unwrap();
+    let upstream = MockServer::start().await;
+    for (index, version) in [ProtocolVersion::V_2026_07_28, ProtocolVersion::V_2025_11_25]
+        .into_iter()
+        .enumerate()
+    {
+        let transport = TokioChildProcess::new(stdio_command(
+            &state.path().join(format!("skills-{index}.sqlite3")),
+            &upstream.uri(),
+            "i111",
+        ))
+        .unwrap();
+        let client = ClientConfig::new(Default::default(), Implementation::new("skills-test", "1"))
+            .with_protocol_version(version.clone());
+        let lifecycle = if version == ProtocolVersion::V_2026_07_28 {
+            ClientLifecycleMode::Discover {
+                preferred_versions: vec![version.clone()],
+            }
+        } else {
+            ClientLifecycleMode::Initialize
+        };
+        let service = client
+            .serve_with_lifecycle(transport, lifecycle)
+            .await
+            .unwrap();
+        let info = service.peer_info().unwrap();
+        assert_eq!(info.protocol_version, version);
+        assert!(info.capabilities.supports_skills());
+        assert!(!info.capabilities.supports_directory_read());
+        let resources = service.list_resources(None).await.unwrap();
+        let entries: Vec<_> = resources
+            .resources
+            .iter()
+            .filter(|r| r.uri.starts_with("skill://"))
+            .collect();
+        assert_eq!(entries.len(), 10);
+        let listed = service.list_skills(None).await.unwrap();
+        for entry in entries {
+            let read = service
+                .read_resource(ReadResourceRequestParams::new(&entry.uri))
+                .await
+                .unwrap();
+            let ResourceContents::TextResourceContents { text, .. } = &read.contents[0] else {
+                panic!("markdown resource")
+            };
+            assert!(text.starts_with("---\n"));
+            let got = service
+                .get_skill(GetSkillRequestParams::new(&entry.uri))
+                .await
+                .unwrap();
+            assert!(listed.skills.contains(&got.skill));
+            let rmcp::model::SkillResources::Files(files) = &got.skill.resources else {
+                panic!("static manifest")
+            };
+            files
+                .iter()
+                .find(|f| f.uri == entry.uri)
+                .unwrap()
+                .verify(text.as_bytes())
+                .unwrap();
+        }
+        service.cancel().await.unwrap();
+    }
+    assert!(
+        !upstream
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.url.path().contains("/athlete/"))
+    );
 }

@@ -59,6 +59,13 @@ private implementation capabilities and are neither listed as individual MCP too
 accepted as `tools/call` names. See [ADR-0013](adr/0013-read-only-dynamic-query-seam.md) and
 [ADR-0014](adr/0014-native-rmcp-and-mcp-spec-alignment.md).
 
+Native `skills/list` and `skills/get` publish ten embedded coaching skills: one
+per intent and a raw-query workflow. `skills.rs` maps an explicit compile-time
+file allowlist to rmcp manifests and `resources/read`, with SHA-256 digests,
+byte sizes and public cache hints. Only entrypoints appear in `resources/list`;
+references load on demand. No filesystem reads or upstream athlete calls occur.
+See [ADR-0015](adr/0015-skills-over-mcp.md).
+
 Authentication runs **before** the `/mcp` governor, so missing or rejected JWTs do not reach its rate limiter. `/auth` and `/ui` have separate peer-IP buckets; `/health` and `/metrics` use neither the MCP JWT middleware nor a governor. See [rate limiting](HTTP_RELIABILITY.md#rate-limiting) for actual refill intervals.
 
 ## Durable local state

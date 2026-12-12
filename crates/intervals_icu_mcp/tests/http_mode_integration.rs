@@ -2335,3 +2335,146 @@ async fn http_completions_are_tenant_isolated_per_athlete() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn modern_http_serves_skills_with_complete_verifiable_manifests() {
+    let handler = intervals_icu_mcp::IntervalsMcpHandler::new(Arc::new(HttpTestMockClient));
+    let service = rmcp::transport::streamable_http_server::tower::StreamableHttpService::new(
+        move || Ok(handler.clone()),
+        Arc::new(
+            rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default(),
+        ),
+        intervals_icu_mcp::build_mcp_rmcp_config_with_origins("", "", 1024 * 1024),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, axum::Router::new().nest_service("/mcp", service))
+            .await
+            .unwrap();
+    });
+    wait_for_server(addr).await;
+    let http = Client::new();
+    let rpc = async |method: &str, mut params: serde_json::Value| {
+        params["_meta"] = serde_json::json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": {"name":"skills-test","version":"1"}
+        });
+        let mut request = http
+            .post(format!("http://{addr}/mcp"))
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", "2026-07-28")
+            .header("Mcp-Method", method);
+        if let Some(uri) = params["uri"].as_str() {
+            request = request.header("Mcp-Name", uri);
+        }
+        let response = request
+            .json(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = response.text().await.unwrap();
+        assert!(
+            status.is_success() || status == reqwest::StatusCode::BAD_REQUEST,
+            "{method}: {status}: {body}"
+        );
+        let response: serde_json::Value = serde_json::from_str(&body).unwrap();
+        response
+    };
+    let discovered = rpc("server/discover", serde_json::json!({})).await;
+    assert_eq!(
+        discovered["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/skills"],
+        serde_json::json!({})
+    );
+    let listed = rpc("skills/list", serde_json::json!({})).await;
+    let skills = listed["result"]["skills"]
+        .as_array()
+        .expect("skills catalog");
+    assert_eq!(skills.len(), 10);
+    let resources = rpc("resources/list", serde_json::json!({})).await;
+    for skill in skills {
+        let uri = skill["uri"].as_str().unwrap();
+        let got = rpc("skills/get", serde_json::json!({"uri":uri})).await;
+        assert_eq!(&got["result"]["skill"], skill);
+        assert_public_cache(&got["result"]);
+        let parsed: rmcp::model::Skill = serde_json::from_value(skill.clone()).unwrap();
+        parsed.validate().unwrap();
+        assert!(
+            resources["result"]["resources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["uri"] == uri
+                    && r["name"] == skill["frontmatter"]["name"]
+                    && r["description"] == skill["frontmatter"]["description"])
+        );
+        let files = skill["resources"].as_array().expect("static manifest");
+        assert!(
+            files.len() > 1,
+            "supporting guidance must be loaded separately"
+        );
+        assert!(files.len() <= 512);
+        assert!(
+            files
+                .iter()
+                .map(|f| f["size"].as_u64().unwrap())
+                .sum::<u64>()
+                <= 16_777_216
+        );
+        for file in files {
+            let read = rpc("resources/read", serde_json::json!({"uri":file["uri"]})).await;
+            assert_public_cache(&read["result"]);
+            let content = &read["result"]["contents"][0];
+            assert_eq!(content["uri"], file["uri"]);
+            assert_eq!(content["mimeType"], "text/markdown");
+            let text = content["text"].as_str().unwrap();
+            let manifest: rmcp::model::SkillResource =
+                serde_json::from_value(file.clone()).unwrap();
+            manifest.verify(text.as_bytes()).unwrap();
+            if file["uri"] == uri {
+                let frontmatter = text
+                    .strip_prefix("---\n")
+                    .unwrap()
+                    .split_once("\n---\n")
+                    .unwrap()
+                    .0;
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(frontmatter).unwrap(),
+                    skill["frontmatter"]
+                );
+            }
+        }
+    }
+    assert_public_cache(&listed["result"]);
+    assert!(listed["result"].get("nextCursor").is_none());
+    let invalid_cursor = rpc("skills/list", serde_json::json!({"cursor":"not-a-page"})).await;
+    assert_eq!(invalid_cursor["error"]["code"], -32602);
+    for uri in [
+        "skill://missing/SKILL.md",
+        "skill://intervals-analyze-training/references/period.md",
+        "skill://intervals-analyze-training/../intervals-safe-training/SKILL.md",
+        "skill://intervals-analyze-training/%53KILL.md",
+        "skill://intervals-analyze-training/SKILL.md?ignored=1",
+        "file:///etc/passwd",
+    ] {
+        let got = rpc("skills/get", serde_json::json!({"uri":uri})).await;
+        assert_eq!(got["error"]["code"], -32602, "{got}");
+    }
+    for uri in [
+        "skill://missing/SKILL.md",
+        "skill://intervals-analyze-training/../../.env",
+        "skill://intervals-analyze-training/SKILL.md#fragment",
+    ] {
+        let got = rpc("resources/read", serde_json::json!({"uri":uri})).await;
+        assert_eq!(got["error"]["code"], -32602, "{got}");
+    }
+    server.abort();
+}
+
+fn assert_public_cache(result: &serde_json::Value) {
+    assert_eq!(result["resultType"], "complete");
+    assert_eq!(result["cacheScope"], "public");
+    assert_eq!(result["ttlMs"], 300_000);
+}

@@ -3,6 +3,7 @@
 > Status: Historical design summary.
 > Original source (no longer tracked): `docs/INTENT_DRIVEN_SKILLS.md`.
 > For current layering and tools, see [ADR-0001](../../adr/0001-two-layer-architecture-with-dynamic-upstream-adapter.md) and the [README intent list](../../../README.md#intents). The design summary records original intent, not a separate skills runtime.
+> Native Skills-over-MCP serving is defined by [ADR-0015](../../adr/0015-skills-over-mcp.md).
 
 ## Problem
 

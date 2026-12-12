@@ -63,6 +63,7 @@ pub mod token_registry;
 mod http_middleware;
 mod http_server;
 mod observability;
+mod skills;
 
 pub use http_middleware::{ClientIp, RequestId};
 pub use http_server::{
@@ -767,12 +768,17 @@ impl ServerHandler for IntervalsMcpHandler {
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_resources()
+                .enable_skills()
                 .enable_prompts()
                 .enable_completions()
                 .build(),
         )
         .with_server_info(server_implementation_info())
-        .with_instructions(instructions)
+        .with_instructions(format!(
+            "{instructions} Coaching workflows: discover via skills/list, then read the selected \
+             SKILL.md and only the references needed via resources/read. Skill entrypoints also \
+             appear in resources/list."
+        ))
     }
 
     async fn list_tools(
@@ -1096,6 +1102,24 @@ impl ServerHandler for IntervalsMcpHandler {
         }
     }
 
+    async fn list_skills(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListSkillsResult, ErrorData> {
+        metrics::record_mcp_method_call("skills/list");
+        skills::list(request)
+    }
+
+    async fn get_skill(
+        &self,
+        request: rmcp::model::GetSkillRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::GetSkillResult, ErrorData> {
+        metrics::record_mcp_method_call("skills/get");
+        skills::get(&request.uri)
+    }
+
     async fn list_resources(
         &self,
         _request: Option<PaginatedRequestParams>,
@@ -1104,6 +1128,7 @@ impl ServerHandler for IntervalsMcpHandler {
         metrics::record_mcp_method_call("resources/list");
         let mut resources = vec![domains::resources::athlete_profile_resource()];
         resources.extend(domains::resources::activity_stream_resources());
+        resources.extend(skills::resources()?);
         Ok(ListResourcesResult::with_all_items(resources)
             .with_cache_scope(rmcp::model::CacheScope::Public)
             .with_ttl_ms(PUBLIC_DISCOVERY_TTL_MS))
@@ -1128,6 +1153,9 @@ impl ServerHandler for IntervalsMcpHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         metrics::record_mcp_method_call("resources/read");
+        if request.uri.starts_with("skill://") {
+            return skills::read(&request.uri).map(Into::into);
+        }
         let client = self.resolve_request_client(&context.extensions)?;
 
         // P4.3 — activity stream resources
