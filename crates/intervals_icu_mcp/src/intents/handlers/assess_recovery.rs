@@ -101,7 +101,8 @@ impl From<PlannedActivityInput> for PlannedActivity {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct AssessRecoveryInput {
-    /// Analysis period (days)
+    /// Recovery lookback in days.
+    #[schemars(range(min = 1, max = 366))]
     #[serde(default = "default_recovery_period_days")]
     period_days: i64,
     /// Planned activity type
@@ -173,7 +174,10 @@ impl IntentHandler for AssessRecoveryHandler {
         }
         let parsed: AssessRecoveryInput = serde_json::from_value(input)
             .map_err(|e| IntentError::validation(format!("Invalid assess_recovery input: {e}")))?;
-        let period_days = parsed.period_days;
+        let period_days = i32::try_from(parsed.period_days)
+            .ok()
+            .filter(|days| (1..=366).contains(days))
+            .ok_or_else(|| IntentError::validation("Use period_days from 1 to 366."))?;
         let planned_activity = parsed
             .for_activity
             .map(PlannedActivity::from)
@@ -189,7 +193,7 @@ impl IntentHandler for AssessRecoveryHandler {
         .await;
 
         let request = RecoveryFetchRequest {
-            period_days: period_days as i32,
+            period_days,
             include_wellness,
         };
         let recovery_report = self
@@ -1734,6 +1738,27 @@ mod tests {
             !output.suggestions.iter().any(|s| s.contains("Key workout")),
             "Expected no key workout suggestion with empty upcoming"
         );
+    }
+
+    #[tokio::test]
+    async fn recovery_rejects_bad_windows_before_calendar_arithmetic() {
+        let handler = AssessRecoveryHandler::new();
+        for days in [0_i64, -1, 367, 4_294_967_303, i64::from(i32::MAX)] {
+            let result = handler
+                .execute(
+                    json!({"period_days":days}),
+                    Arc::new(make_good_client()),
+                    None,
+                )
+                .await;
+            assert!(
+                matches!(result, Err(IntentError::ValidationError(_))),
+                "{days}"
+            );
+        }
+        let schema = handler.input_schema();
+        assert_eq!(schema["properties"]["period_days"]["minimum"], 1);
+        assert_eq!(schema["properties"]["period_days"]["maximum"], 366);
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 # Recovery evidence
 
-Set `for_activity` to `easy`, `intensity`, `long` or `race` when the intended session is known. `period_days` supplies context. The assessment uses the current date and fetches additional history for personal baselines.
+Set `for_activity` to `easy`, `intensity`, `long` or `race` when the intended session is known. `period_days` sets the lookback (1–366 days, default 7). The assessment uses the current date and fetches additional history for personal baselines.
 
 ```json
 {"for_activity":"intensity","period_days":7}
