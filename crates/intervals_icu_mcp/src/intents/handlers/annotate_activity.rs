@@ -107,6 +107,17 @@ struct AnnotateActivityInput {
     /// Meter/device ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     device: Option<String>,
+    /// Athlete-reported exertion, 1..10. Do not infer this from sensors.
+    #[schemars(range(min = 1, max = 10))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    icu_rpe: Option<u8>,
+    /// Athlete-reported feeling, 1 strongest to 5 weakest.
+    #[schemars(range(min = 1, max = 5))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    feel: Option<u8>,
+    /// Reuse the dry_run receipt when saving ratings or targeting by date.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview_id: Option<String>,
     /// Workout note.
     #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<String>,
@@ -204,9 +215,27 @@ fn validate_mutation_payload(parsed: &AnnotateActivityInput) -> Result<(), Inten
         .as_ref()
         .is_some_and(|fields| !fields.is_empty());
 
-    if !has_lactate && !has_note && !has_custom {
+    let ratings = parsed.icu_rpe.is_some() || parsed.feel.is_some();
+    if ratings
+        && (!parsed.target.writes_activity()
+            || parsed.icu_rpe.is_some_and(|v| !(1..=10).contains(&v))
+            || parsed.feel.is_some_and(|v| !(1..=5).contains(&v)))
+    {
         return Err(IntentError::validation(
-            "Provide at least one of: lactate_samples, note, or custom_fields.",
+            "Use icu_rpe 1..10 and feel 1 (strong) to 5 (weak) on the activity.",
+        ));
+    }
+    if parsed.custom_fields.as_ref().is_some_and(|map| {
+        map.keys()
+            .any(|k| matches!(k.to_lowercase().as_str(), "icu_rpe" | "feel"))
+    }) {
+        return Err(IntentError::validation(
+            "Use the standard icu_rpe and feel arguments.",
+        ));
+    }
+    if !has_lactate && !has_note && !has_custom && !ratings {
+        return Err(IntentError::validation(
+            "Provide at least one of: lactate_samples, note, custom_fields, icu_rpe or feel.",
         ));
     }
 
@@ -278,7 +307,7 @@ impl IntentHandler for AnnotateActivityHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Annotates a completed activity with blood lactate (mmol/L), notes, or scalar custom fields \
+        "Annotates a completed activity with athlete-reported icu_rpe or feel, blood lactate (mmol/L), notes, or scalar custom fields \
          (not planned calendar events: use `modify_training`). Aligns timestamps to intervals/streams \
          (mapping draws <=90s after a work rep back to that rep) and upserts `[Blood Lactate]` in \
          `description` (default, free, readable by all agents) and/or comments. Preview with `dry_run: true`; \
@@ -425,6 +454,12 @@ impl IntentHandler for AnnotateActivityHandler {
             }
         }
 
+        let ratings = parsed.icu_rpe.is_some() || parsed.feel.is_some();
+        for (field, v) in [("icu_rpe", parsed.icu_rpe), ("feel", parsed.feel)] {
+            if let Some(v) = v {
+                activity_update_payload.insert(field.into(), json!(v));
+            }
+        }
         let activity_name = activity
             .name
             .as_deref()
@@ -453,16 +488,48 @@ impl IntentHandler for AnnotateActivityHandler {
             warnings: &warnings,
         };
 
-        if parsed.dry_run {
-            return Ok(render_preview(&view));
+        if parsed.dry_run || parsed.preview_id.is_some() || ratings || parsed.date.is_some() {
+            let mut out = render_preview(&view);
+            out.metadata
+                .extra
+                .insert("changes".into(), json!(activity_update_payload));
+            let original: Map<_, _> = activity_update_payload
+                .keys()
+                .map(|k| (k.clone(), workout_detail[k].clone()))
+                .collect();
+            let evidence = json!([
+                activity.id,
+                original,
+                activity_update_payload,
+                comment_content
+            ]);
+            if let Some(preview) = crate::intents::preview::guard(&input, &evidence, out)? {
+                return Ok(preview);
+            }
         }
 
         let mut written_targets = Vec::new();
+        let mut steps = Map::new();
+        let mut verified = None;
         if !activity_update_payload.is_empty() {
             client
-                .update_activity(&activity.id, &Value::Object(activity_update_payload))
+                .update_activity(
+                    &activity.id,
+                    &Value::Object(activity_update_payload.clone()),
+                )
                 .await
                 .map_err(|e| IntentError::api(format!("Failed to update activity: {e}")))?;
+            steps.insert("activity".into(), json!("accepted"));
+            if ratings {
+                written_targets.push("athlete feedback".into());
+                let saved = client.get_activity_details(&activity.id).await.ok();
+                verified = Some(saved.is_some_and(|v| {
+                    v["id"] == activity.id
+                        && activity_update_payload
+                            .iter()
+                            .all(|(k, expected)| v.get(k) == Some(expected))
+                }));
+            }
             if updated_description.is_some() {
                 written_targets.push("activity description".to_string());
             }
@@ -485,10 +552,25 @@ impl IntentHandler for AnnotateActivityHandler {
                         IntentError::api(format!("Failed to post activity comment: {e}"))
                     }
                 })?;
+            steps.insert("comment".into(), json!("accepted"));
             written_targets.push("activity comment".to_string());
         }
 
-        Ok(render_applied(&view, &written_targets))
+        let mut out = render_applied(&view, &written_targets);
+        out.metadata
+            .extra
+            .insert("activity_id".into(), json!(activity.id));
+        out.metadata.extra.insert("steps".into(), json!(steps));
+        if let Some(verified) = verified {
+            out.metadata.extra.insert(
+                "verification".into(),
+                json!(if verified { "verified" } else { "unverified" }),
+            );
+            out.metadata
+                .extra
+                .insert("source".into(), json!("athlete_report"));
+        }
+        Ok(out)
     }
 
     fn requires_idempotency_token(&self) -> bool {

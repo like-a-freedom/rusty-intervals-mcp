@@ -506,3 +506,34 @@ async fn note_only_update_preserves_existing_blood_lactate_block() {
     assert!(desc.contains("[Blood Lactate]"), "{desc}");
     assert!(desc.contains("7.5 mmol/L"), "{desc}");
 }
+
+#[tokio::test]
+async fn athlete_reported_exertion_updates_only_standard_fields_and_checks_readback() {
+    let client = Arc::new(suunto_run_client());
+    let handler = AnnotateActivityHandler::new();
+    let mut args = json!({"activity_id":"i7001","icu_rpe":7,"feel":1,"idempotency_token":"feedback","dry_run":true});
+    let preview = handler
+        .execute(args.clone(), client.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(preview.metadata.extra["changes"]["icu_rpe"], 7);
+    assert!(client.updated_activities.lock().unwrap().is_empty());
+    args["dry_run"] = json!(false);
+    args["preview_id"] = preview.metadata.extra["preview_id"].clone();
+    let saved = handler
+        .execute(args.clone(), client.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        client.updated_activities.lock().unwrap()[0].1,
+        json!({"icu_rpe":7,"feel":1})
+    );
+    assert_eq!(saved.metadata.extra["steps"]["activity"], "accepted");
+    assert_eq!(saved.metadata.extra["verification"], "unverified");
+    for (field, invalid) in [("icu_rpe", 11), ("feel", 6), ("feel", 0)] {
+        let mut bad = args.clone();
+        bad[field] = json!(invalid);
+        assert!(handler.execute(bad, client.clone(), None).await.is_err());
+    }
+    assert_eq!(client.updated_activities.lock().unwrap().len(), 1);
+}
