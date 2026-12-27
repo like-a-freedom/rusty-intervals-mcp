@@ -113,7 +113,7 @@ pub(super) fn render_preview(view: &AnnotationView<'_>) -> IntentOutput {
     }
 
     let mut next_actions = vec![format!(
-        "Apply by re-running `annotate_activity` for activity_id `{}` with `dry_run: false` and a fresh `idempotency_token`.",
+        "Apply by re-running `annotate_activity` for activity_id `{}` with unchanged arguments and idempotency_token, the returned preview_id, and dry_run=false.",
         view.activity_id
     )];
     if !view.warnings.is_empty() {

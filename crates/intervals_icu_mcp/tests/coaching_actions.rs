@@ -1,0 +1,76 @@
+//! Public intent and HTTP contract tests against synthetic athlete data.
+use intervals_icu_client::http_client::ReqwestIntervalsClient;
+use intervals_icu_mcp::intents::{
+    IdempotencyMiddleware, IntentRouter, handlers::ManageProfileHandler,
+};
+use secrecy::SecretString;
+use serde_json::json;
+use std::sync::Arc;
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{body_json, method, path},
+};
+
+fn router(server: &MockServer) -> IntentRouter {
+    let client =
+        ReqwestIntervalsClient::new(&server.uri(), "i111", SecretString::new("synthetic".into()))
+            .unwrap();
+    IntentRouter::new(
+        vec![Box::new(ManageProfileHandler::new())],
+        Arc::new(client),
+        Arc::new(IdempotencyMiddleware::new()),
+    )
+}
+
+#[tokio::test]
+async fn wellness_preserves_unmentioned_fields_and_confirms_only_after_readback() {
+    let server = MockServer::start().await;
+    let endpoint = "/api/v1/athlete/i111/wellness/2026-12-02";
+    Mock::given(method("GET"))
+        .and(path(endpoint))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id":"2026-12-02","fatigue":2,"sleepSecs":36000})),
+        )
+        .up_to_n_times(2)
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path(endpoint))
+        .and(body_json(json!({"fatigue":3})))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"id":"2026-12-02","fatigue":3})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(endpoint))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id":"2026-12-02","fatigue":3,"sleepSecs":36000})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let router = router(&server);
+    let mut args = json!({"action":"update_wellness","date":"2026-12-02","wellness":{"fatigue":3},"idempotency_token":"fatigue","dry_run":true});
+    let preview = router
+        .route("manage_profile", args.clone(), Some("i111"))
+        .await
+        .unwrap();
+    assert_eq!(preview.metadata.extra["writes"], 0);
+    args["preview_id"] = preview.metadata.extra["preview_id"].clone();
+    args["dry_run"] = json!(false);
+    let result = router
+        .route("manage_profile", args.clone(), Some("i111"))
+        .await
+        .unwrap();
+    assert_eq!(result.metadata.extra["verification"], "verified");
+    let retry = router
+        .route("manage_profile", args, Some("i111"))
+        .await
+        .unwrap();
+    assert_eq!(retry.metadata.extra["replayed"], true);
+}

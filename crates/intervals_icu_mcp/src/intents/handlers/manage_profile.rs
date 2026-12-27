@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 mod sections;
+mod wellness;
 
 use sections::{
     ThresholdUpdateView, get_number, render_metrics, render_overview, render_threshold_update,
@@ -76,6 +77,9 @@ impl ManageProfileHandler {
 
     pub(crate) fn validate_before_write(input: &Value) -> Result<(), IntentError> {
         let input = crate::intents::schema::decode_input::<ManageProfileInput>(input.clone())?;
+        if input["action"] == "update_wellness" {
+            return wellness::validate(&input).map(|_| ());
+        }
         ThresholdUpdate::parse(&input).map(|_| ())
     }
 }
@@ -85,6 +89,7 @@ impl ManageProfileHandler {
 enum ManageProfileAction {
     Get,
     UpdateThresholds,
+    UpdateWellness,
     /// Inspect a retained journal entry using the original idempotency_token. Never retries it.
     OperationStatus,
 }
@@ -103,6 +108,12 @@ struct ManageProfileInput {
     /// Sections: overview, zones, thresholds, metrics (fitness/load snapshot)
     #[serde(skip_serializing_if = "Option::is_none")]
     sections: Option<Vec<String>>,
+    /// Local day for update_wellness.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    date: Option<String>,
+    /// Only reported fields. Scores 1..4, sleepSecs in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wellness: Option<wellness::WellnessPatch>,
     /// Sport code, e.g. Ride. Required when more than one setting matches unless an ID is supplied.
     #[serde(skip_serializing_if = "Option::is_none")]
     sport_type: Option<String>,
@@ -153,7 +164,7 @@ impl IntentHandler for ManageProfileHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Manages athlete profile, zones, thresholds, and fitness metrics (view or update AeT/LT thresholds). \
+        "Manages athlete profile, reported daily wellness, zones, thresholds, and fitness metrics (view or update AeT/LT thresholds). \
          Use the original `idempotency_token` with `operation_status` to inspect a write without retrying. Required for `update_thresholds`."
     }
 
@@ -185,6 +196,7 @@ impl IntentHandler for ManageProfileHandler {
             .ok_or_else(|| IntentError::validation("Missing required field: action"))?;
 
         match action {
+            "update_wellness" => wellness::update(&input, client.as_ref()).await,
             "get" => self.get_profile(&input, client.as_ref()).await,
             "update_thresholds" => self.update_thresholds(&input, client.as_ref()).await,
             _ => Err(IntentError::validation(format!(
@@ -202,7 +214,10 @@ impl IntentHandler for ManageProfileHandler {
     }
 
     fn requires_idempotency_for(&self, input: &Value) -> bool {
-        input.get("action").and_then(Value::as_str) == Some("update_thresholds")
+        matches!(
+            input["action"].as_str(),
+            Some("update_thresholds" | "update_wellness")
+        )
     }
 
     fn validate_before_write(&self, input: &Value) -> Result<(), IntentError> {
