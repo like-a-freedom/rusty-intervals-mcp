@@ -147,6 +147,17 @@ pub trait IntervalsClient: Send + Sync + 'static {
             method: "get_training_plan_assignment",
         }))
     }
+    /// Read an inclusive athlete-local calendar range, without a relative lookback or truncating limit.
+    async fn get_events_range(
+        &self,
+        _oldest: chrono::NaiveDate,
+        _newest: chrono::NaiveDate,
+    ) -> Result<Vec<Event>> {
+        Err(IntervalsError::Config(ConfigError::Unsupported {
+            method: "get_events_range",
+        }))
+    }
+
     async fn get_recent_activities(
         &self,
         limit: Option<u32>,

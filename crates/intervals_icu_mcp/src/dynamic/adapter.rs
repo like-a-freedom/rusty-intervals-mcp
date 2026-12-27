@@ -236,6 +236,14 @@ impl IntervalsClient for DynamicClientAdapter {
 
     // ── Delegate to typed fallback (unmapped) ───────────────────────────
 
+    async fn get_events_range(
+        &self,
+        oldest: chrono::NaiveDate,
+        newest: chrono::NaiveDate,
+    ) -> Result<Vec<Event>> {
+        self.fallback.get_events_range(oldest, newest).await
+    }
+
     async fn get_recent_activities(
         &self,
         limit: Option<u32>,

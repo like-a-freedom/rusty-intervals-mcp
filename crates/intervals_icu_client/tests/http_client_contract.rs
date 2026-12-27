@@ -720,3 +720,27 @@ async fn calendar_creation_preserves_the_approved_duration_in_seconds() {
         .unwrap();
     assert_eq!(serde_json::to_value(created).unwrap()["moving_time"], 2700);
 }
+
+#[tokio::test]
+async fn calendar_range_reads_both_athlete_local_boundaries_without_a_relative_limit() {
+    let server = common::setup_mock().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/events"))
+        .and(query_param("oldest", "2027-02-01"))
+        .and(query_param("newest", "2027-02-28"))
+        .and(|r: &wiremock::Request| !r.url.query_pairs().any(|(key, _)| key == "limit"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {"id":41,"category":"RACE_A","name":"Race","start_date_local":"2027-02-28T07:00:00"}
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client =
+        ReqwestIntervalsClient::new(&server.uri(), "i111", SecretString::new("synthetic".into()))
+            .unwrap();
+    let events = client
+        .get_events_range("2027-02-01".parse().unwrap(), "2027-02-28".parse().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(events[0].id.as_deref(), Some("41"));
+}

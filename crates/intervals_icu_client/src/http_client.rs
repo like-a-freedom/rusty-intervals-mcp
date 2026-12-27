@@ -711,6 +711,19 @@ impl crate::IntervalsClient for ReqwestIntervalsClient {
         self.fetch_route_similarity(route_id, other_id).await
     }
 
+    async fn get_events_range(
+        &self,
+        oldest: chrono::NaiveDate,
+        newest: chrono::NaiveDate,
+    ) -> Result<Vec<crate::Event>> {
+        let url = self.api_url(&["athlete", &self.athlete_id, "events"]);
+        let request = self.request(reqwest::Method::GET, &url).query(&[
+            ("oldest", oldest.to_string()),
+            ("newest", newest.to_string()),
+        ]);
+        self.execute_json(request).await
+    }
+
     async fn get_recent_activities(
         &self,
         limit: Option<u32>,
