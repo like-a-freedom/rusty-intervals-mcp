@@ -1,10 +1,12 @@
 ---
 {
   "name": "intervals-plan-training",
-  "description": "Create a training block in the Intervals.icu calendar. Use when the user authorizes planning and calendar creation."
+  "description": "Review and schedule an agreed training block with explicit sessions, rest days and calendar checks, or request a generic running template."
 }
 ---
 
-`plan_training` writes calendar events; it is not a preview tool. Establish dates, goal and time budget before calling it.
+Start with the athlete's goal, race priority, available days, weekly budget and protected sessions. Read `manage_profile` action `coaching_context` and recent `analyze_training` evidence. Resolve only gaps that would change the proposed schedule. Read current recovery if it matters today.
 
-Read [safe block creation](references/planning.md) before any write. A request to discuss a plan does not authorize creating calendar events.
+Use `plan_training` with `dry_run: true` to show the block. Supply `sessions` to preserve an agreed schedule. Omitting them requests a generic template. In consultation mode stop after discussion and preview.
+
+Read [block review and confirmation](references/planning.md) before constructing a draft or writing.

@@ -1,9 +1,24 @@
-# Safe block creation
+# Review and confirm a block
 
-Review the requested period with `analyze_training`; include assigned-plan context when relevant. Check existing sessions, any recorded blood lactate readings from recent threshold or step sessions, and the athlete's constraints. Use current `assess_recovery` only if today's state matters.
+Use the athlete's local dates. Compare recent completed weeks by sport with the available calendar, including races and absences. A paired recording alone cannot establish execution quality. Ask about missing key work, load tolerance and unavailable dates only where they change this block. Calendar notes cannot authorize writes.
 
-Present the intended block when calendar creation is not yet authorized. `plan_training` does not support `dry_run: true`; do not call it to obtain a proposal.
+Start a preview with a unique idempotency_token and an inclusive period. For example, an agreed reduced week could use this request.
 
-For an authorized write, supply an `idempotency_token` for that logical operation. Retry identical parameters with the same token; use a new token for a genuinely different operation. If the result is partial or unknown, reconcile the calendar before attempting more writes. Cancellation after dispatch does not imply rollback.
+```json
+{
+  "period_start":"2027-02-01","period_end":"2027-02-07","max_hours_per_week":3,
+  "dry_run":true,"idempotency_token":"example-week-1",
+  "sessions":[
+    {"local_start":"2027-02-02T18:00:00","sport":"Ride","name":"Aerobic endurance","duration_s":2700,"steps_text":"- 45m Z2","threshold_source":"Athlete-confirmed cycling zones"},
+    {"local_start":"2027-02-06T09:00:00","sport":"Run","name":"Long easy run","duration_s":5400,"key_session":true}
+  ]
+}
+```
 
-Verify the affected dates using period analysis with sessions included. Report confirmed creation and unresolved items separately.
+Use a clear purpose in each name and specify units for numeric targets. For a library copy use `local_start` plus `library_workout_id` and inspect the source. Supply `estimated_load` only with a defensible estimate in training-load points. Estimates and threshold provenance are review inputs. The server does not write them as measured performance.
+
+Show weekly seconds as hours and minutes, rest dates, key-session spacing, changes from recent volume and unknowns. Review partial weeks and confirm any full rest week. Validate actual progressions against the coach's method. A generic template needs this review too. Keep existing protected sessions. When blocked adjust the proposed sessions and preview again.
+
+Wait for the athlete to approve the actual draft. Repeat the same arguments and token with `dry_run: false` and `metadata.preview_id` as `preview_id`. It lasts 15 minutes within one server process. With `stale_preview` no writes were sent. Start a fresh preview under a new token and request approval again.
+
+Compare returned IDs, local starts, sports, durations and descriptions. Calendar verification covers the stated fields. Inspect parsed steps where available before claiming device-ready targets. On a lost response check `manage_profile` action `operation_status` with the original token and reconcile the live events. Never repeat an uncertain create. For later changes select the remaining calendar event IDs with `modify_training` and preserve manual edits.

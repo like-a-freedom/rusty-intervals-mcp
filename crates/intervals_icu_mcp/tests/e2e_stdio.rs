@@ -3471,6 +3471,26 @@ async fn stdio_coaching_workflows_explain_confirmation_and_uncertain_results() {
             &["preview_id", "operation_status"],
         ),
         (
+            "plan-training",
+            "SKILL.md",
+            &["dry_run", "sessions", "coaching_context"],
+        ),
+        (
+            "plan-training",
+            "references/planning.md",
+            &[
+                "preview_id",
+                "threshold_source",
+                "stale_preview",
+                "operation_status",
+            ],
+        ),
+        (
+            "modify-training",
+            "references/calendar.md",
+            &["target_event_ids", "shift_days", "preview_id"],
+        ),
+        (
             "raw-data",
             "references/query.md",
             &["conditional_fields", "RPE"],
