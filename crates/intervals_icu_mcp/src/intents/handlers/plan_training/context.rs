@@ -95,8 +95,9 @@ pub(super) async fn load_planning_context(
 }
 
 async fn load_historical_volume(client: &dyn IntervalsClient) -> Option<HistoricalVolume> {
+    const LIMIT: u32 = 60;
     let activities = client
-        .get_recent_activities(Some(60), Some(56))
+        .get_recent_activities(Some(LIMIT), Some(56))
         .await
         .ok()?;
     let dated: Vec<(chrono::NaiveDate, f64, f64)> = activities
@@ -108,13 +109,17 @@ async fn load_historical_volume(client: &dyn IntervalsClient) -> Option<Historic
             Some((date, moving_secs, elapsed_secs))
         })
         .collect();
-    if dated.is_empty() {
+    // A clipped list or incomplete rows cannot support a volume comparison.
+    if dated.len() != activities.len() || dated.len() >= LIMIT as usize {
         return None;
     }
 
     let oldest = dated.iter().map(|(date, _, _)| *date).min()?;
     let newest = dated.iter().map(|(date, _, _)| *date).max()?;
-    let weeks = ((newest - oldest).num_days() as f64 / 7.0).max(1.0);
+    let weeks = (newest - oldest).num_days() as f64 / 7.0;
+    if weeks < 1.0 {
+        return None;
+    }
     let total_moving_seconds: f64 = dated.iter().map(|(_, seconds, _)| seconds).sum();
     let total_elapsed_seconds: f64 = dated.iter().map(|(_, _, seconds)| seconds).sum();
 

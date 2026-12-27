@@ -170,6 +170,13 @@ async fn approved_schedule_is_the_only_payload_and_is_verified_even_if_the_reply
             .await
             .unwrap();
         assert_eq!(accepted.metadata.extra["replayed"], replay);
+        assert!(
+            accepted
+                .suggestions
+                .iter()
+                .all(|note| !note.contains("85-95%")),
+            "Generic template leaked into agreed sessions"
+        );
         assert_eq!(
             accepted.metadata.extra["status"], "verified",
             "{accepted:?}"
@@ -207,4 +214,22 @@ async fn incomplete_calendar_or_overlapping_sessions_never_authorize_a_block() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("overlap"), "{err}");
+}
+
+#[tokio::test]
+async fn reject_unbounded_or_misspelled_plans_before_contacting_the_calendar() {
+    let (api, router) = fixture(json!([])).await;
+    for mistake in ["period_end", "session", "steps"] {
+        let mut args = plan();
+        match mistake {
+            "period_end" => args["period_end"] = json!("2028-02-02"),
+            "session" => {
+                args["session"] = args.as_object_mut().unwrap().remove("sessions").unwrap()
+            }
+            _ => args["sessions"][0]["steps"] = json!("- 45m Z3"),
+        }
+        let result = router.route("plan_training", args, Some("i111")).await;
+        assert!(result.is_err(), "invalid {mistake} accepted");
+    }
+    assert!(api.received_requests().await.unwrap().is_empty());
 }

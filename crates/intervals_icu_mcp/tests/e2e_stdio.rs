@@ -440,6 +440,12 @@ async fn stdio_journals_plan_writes_before_reading_optional_assignment_context()
             .structured_content
             .unwrap();
         assert_eq!(report["metadata"]["events_created"], 4);
+        assert_eq!(report["metadata"]["status"], "unverified");
+        let text = report["content"].to_string();
+        assert!(
+            text.contains("unverified") && !text.contains("successfully created"),
+            "{text}"
+        );
         assert_eq!(report["metadata"]["replayed"], replayed);
         assert_eq!(
             report["metadata"]["plan_assignment"]["status"],

@@ -163,11 +163,20 @@ pub(super) async fn create_planned_workouts_with_context(
         .collect::<Vec<_>>();
     let verification =
         super::super::modify_training::verification::verify_writes(client, &expected).await;
+    let outcome = if verification
+        .get("status")
+        .and_then(serde_json::Value::as_str)
+        == Some("verified")
+    {
+        "Saved calendar fields verified by readback."
+    } else {
+        "API accepted the events. Calendar fields remain unverified. Inspect the event IDs and mismatches before further changes. Do not retry creation."
+    };
     Ok(CreatedWorkouts {
         count,
         verification,
         content: vec![ContentBlock::markdown(format!(
-            "Created Events: {} workouts\nEvents successfully created in Intervals.icu.",
+            "Created Events: {} workouts\n{outcome}",
             created_events.len()
         ))],
     })

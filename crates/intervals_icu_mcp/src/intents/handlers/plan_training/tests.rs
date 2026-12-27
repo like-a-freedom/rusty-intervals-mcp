@@ -1410,6 +1410,33 @@ async fn test_execute_with_historical_activities_no_overshoot() {
 }
 
 #[tokio::test]
+async fn incomplete_volume_samples_do_not_set_a_weekly_baseline() {
+    let handler = PlanTrainingHandler::new();
+    for size in [2, 60] {
+        let activities = (0..size)
+            .map(|id| ActivitySummary {
+                id: format!("i{id}"),
+                start_date_local: format!("2026-02-{:02}T08:00:00", id % 28 + 1),
+                moving_time: if size == 2 && id == 1 {
+                    None
+                } else {
+                    Some(3600)
+                },
+                elapsed_time: Some(3600),
+                ..Default::default()
+            })
+            .collect();
+        let client = Arc::new(MockIntervalsClient::builder().with_activities(activities));
+        let input = json!({"period_start":"2026-03-01","period_end":"2026-03-07","dry_run":true,"idempotency_token":"baseline"});
+        let preview = handler.execute(input, client, None).await.unwrap();
+        assert_eq!(
+            preview.metadata.extra["facts"]["recent_weekly_moving_seconds"],
+            serde_json::Value::Null
+        );
+    }
+}
+
+#[tokio::test]
 async fn test_execute_historical_avg_accepts_iso_datetime_activity_dates() {
     // Historical volume must compute from ISO datetime activity dates too.
     let handler = PlanTrainingHandler::new();

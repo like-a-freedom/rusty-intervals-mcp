@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(super) struct PlannedSession {
     /// Athlete-local date and time, YYYY-MM-DDTHH:MM:SS.
     local_start: String,

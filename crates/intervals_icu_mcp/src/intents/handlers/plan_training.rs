@@ -93,7 +93,8 @@ impl PlanTrainingHandler {
         let start_date = parse_date(period_start, "period_start")?;
         let end_date = parse_date(period_end, "period_end")?;
 
-        validate_date_range(&start_date, &end_date, None)?;
+        // The draft includes every calendar date, including days without a session.
+        validate_date_range(&start_date, &end_date, Some(365))?;
 
         let weeks: u32 = u32::try_from((end_date - start_date).num_days() / 7 + 1).unwrap_or(0);
 
@@ -154,6 +155,7 @@ enum PlanFocusInput {
 }
 
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct PlanTrainingInput {
     /// Exact agreed sessions. Omit only to request the generic running template.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -166,7 +168,7 @@ struct PlanTrainingInput {
     preview_id: Option<String>,
     /// Period start (YYYY-MM-DD or 'next_monday')
     period_start: String,
-    /// Inclusive period end.
+    /// Inclusive end, up to 366 calendar days per block.
     period_end: String,
     /// Period focus
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -318,7 +320,11 @@ impl IntentHandler for PlanTrainingHandler {
                 .await?;
         content.extend(created.content);
 
-        let suggestions = report::build_plan_suggestions(&inputs, &context, &phases);
+        let suggestions = if input.get("sessions").is_some() {
+            Vec::new()
+        } else {
+            report::build_plan_suggestions(&inputs, &context, &phases)
+        };
         let next_actions = report::build_plan_next_actions(created.count);
         ctx.report_progress(2.0, Some(2.0), Some("Completed training plan block"))
             .await;
