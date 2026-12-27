@@ -303,3 +303,39 @@ async fn missing_annotation_previews_are_rejected_before_fetch_or_reservation() 
     assert_eq!(status.metadata.extra["state"], "unavailable");
     assert!(server.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn gear_acceptance_needs_an_independent_matching_id_and_state() {
+    let server = MockServer::start().await;
+    let item = json!({"id":"b1","name":"Bike","type":"Bike"});
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&item))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([item])))
+        .expect(3)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&item))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let r = router(&server);
+    for (input, verdict) in [
+        (
+            json!({"action":"add","new_gear_name":"Bike","new_gear_type":"bike","idempotency_token":"add-gear"}),
+            "verified",
+        ),
+        (
+            json!({"action":"retire","gear_name":"Bike","idempotency_token":"retire-gear"}),
+            "unverified",
+        ),
+    ] {
+        let result = r.route("manage_gear", input, Some("i111")).await.unwrap();
+        assert_eq!(result.metadata.extra["verification"], verdict);
+        assert_eq!(result.metadata.extra["gear_id"], "b1");
+    }
+}

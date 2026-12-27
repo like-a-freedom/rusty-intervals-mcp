@@ -334,33 +334,58 @@ impl ManageGearHandler {
             .await
             .map_err(|e| IntentError::api(format!("Failed to add gear: {}", e)))?;
 
-        let created_id = created
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("pending");
-
-        let mut content = Vec::new();
-        content.push(ContentBlock::markdown(format!(
-            "# Add Gear\nName: {}\nType: {}\nID: {}\nCreated request accepted by Intervals.icu. Verify the gear list.",
-            new_gear_name, new_gear_type, created_id
-        )));
-
-        let mut out = IntentOutput::new(content)
-            .with_suggestions(vec![
-                "Verify the returned equipment in the athlete's gear list before matching it."
-                    .into(),
-            ])
-            .with_next_actions(vec![
-                "To view updated list: manage_gear action: list".into(),
-            ]);
         let id = created.get("id").filter(|v| {
-            v.as_str().is_some_and(|s| !s.is_empty() && s != "pending") || v.is_number()
+            v.as_str()
+                .is_some_and(|s| !s.trim().is_empty() && s != "pending")
+                || v.is_number()
         });
-        out.metadata.extra.insert("gear_id".into(), json!(id));
+        let verified = if let Some(id) = id {
+            Self::readback(
+                client,
+                id,
+                &json!({"name":new_gear_name,"type":Self::api_gear_type(new_gear_type)}),
+            )
+            .await
+        } else {
+            false
+        };
+        let display = id.map_or_else(
+            || "unknown".to_owned(),
+            |v| v.as_str().map_or_else(|| v.to_string(), str::to_owned),
+        );
+        let content = format!(
+            "# Add Gear\nName: {new_gear_name}\nType: {new_gear_type}\nID: {display}\nCreated item request accepted."
+        );
+        Ok(Self::receipt(content, json!(id), verified))
+    }
+
+    async fn readback(client: &dyn IntervalsClient, id: &Value, fields: &Value) -> bool {
+        let Ok(Value::Array(rows)) = client.get_gear_list().await else {
+            return false;
+        };
+        let mut candidates = rows.iter().filter(|row| row.get("id") == Some(id));
+        let Some(row) = candidates.next() else {
+            return false;
+        };
+        candidates.next().is_none()
+            && fields
+                .as_object()
+                .is_some_and(|patch| patch.iter().all(|(k, v)| row.get(k) == Some(v)))
+    }
+
+    fn receipt(message: String, id: Value, verified: bool) -> IntentOutput {
+        let verdict = if verified { "verified" } else { "unverified" };
+        let mut out = IntentOutput::markdown(format!("{message} Readback: {verdict}."));
+        if !verified {
+            out.suggestions.push("The inventory did not confirm the requested state. Do not send a duplicate change.".into());
+            out.next_actions
+                .push("Check manage_gear action: list before any further changes.".into());
+        }
+        out.metadata.extra.insert("gear_id".into(), id);
         out.metadata
             .extra
-            .insert("verification".into(), json!("unverified"));
-        Ok(out)
+            .insert("verification".into(), json!(verdict));
+        out
     }
 
     async fn retire_gear(
@@ -408,21 +433,16 @@ impl ManageGearHandler {
                 .await
                 .map_err(|e| IntentError::api(format!("Failed to retire gear: {}", e)))?;
 
-            let mut content = Vec::new();
-            content.push(ContentBlock::markdown(format!(
-                "# Retire Gear\nName: {}\nID: {}\nRetired via Intervals.icu API.",
-                gear_name, gear_id
-            )));
-
-            let suggestions = vec![format!(
-                "{} is now excluded from active gear rotation.",
-                gear_name
-            )];
-            let next_actions = vec!["View updated list: manage_gear action: list".into()];
-
-            Ok(IntentOutput::new(content)
-                .with_suggestions(suggestions)
-                .with_next_actions(next_actions))
+            let verified = Self::readback(
+                client,
+                &json!(gear_id),
+                &json!({"retired":updated["retired"]}),
+            )
+            .await;
+            let content = format!(
+                "# Retire Gear\nName: {gear_name}\nID: {gear_id}\nRetired date update accepted."
+            );
+            Ok(Self::receipt(content, json!(gear_id), verified))
         } else {
             let available: Vec<&str> = gear_array
                 .iter()
