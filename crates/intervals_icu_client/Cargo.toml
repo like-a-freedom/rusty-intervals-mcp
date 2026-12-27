@@ -2,24 +2,25 @@
 name = "intervals_icu_client"
 version = "2.21.0"
 edition = "2024"
+rust-version = "1.101"
 
 [lib]
 name = "intervals_icu_client"
 path = "src/lib.rs"
 
 [dependencies]
-tokio = { version = "1.54.1", features = ["macros", "rt"] }
+tokio = { version = "1.55.0", features = ["macros", "rt"] }
 reqwest = { version = "0.13.5", features = ["json", "gzip", "stream", "query"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-thiserror = "2.0.21"
-async-trait = "0.1.92"
+thiserror = "2.0.24"
+async-trait = "0.1.95"
 secrecy = "0.10.3"
 schemars = "1.2.3"
 base64 = "0.23.1"
 futures-util = "0.3.34"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
-tracing = "0.1.44"
+tracing = "0.1.45"
 metrics = "0.25.1"
 
 [dev-dependencies]

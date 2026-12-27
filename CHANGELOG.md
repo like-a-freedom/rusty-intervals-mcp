@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Dependencies
+- Require Rust 1.101 and update direct dependencies, including rmcp 3.17. maud remains at 0.27 because maud-ui 0.22 depends on it.
+
 ### Agent migration
 
 - Refresh `tools/list`. Definitions have a stable order and link to guides available through `resources/read`. Read the guide for the selected task. The [recorded Terra evaluations](evals/README.md#recorded-terra-baseline) can be scored offline.
