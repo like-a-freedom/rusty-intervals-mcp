@@ -414,3 +414,16 @@ async fn single_session_preview_can_derive_its_day_without_guessing_block_bounda
             .is_err()
     );
 }
+
+#[test]
+fn extreme_workout_seconds_cannot_wrap_to_a_shorter_ride() {
+    use intervals_icu_mcp::domains::workout_validator::sum_step_durations_with_repeats;
+    assert_eq!(
+        sum_step_durations_with_repeats("4294967295x\n- 2s 90% FTP"),
+        u32::MAX
+    );
+    assert_eq!(
+        sum_step_durations_with_repeats("- 4294967295h 80% FTP"),
+        u32::MAX
+    );
+}

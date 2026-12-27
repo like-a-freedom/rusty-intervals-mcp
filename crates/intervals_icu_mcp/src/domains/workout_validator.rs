@@ -97,12 +97,12 @@ fn parse_step_duration(line: &str) -> Option<u32> {
 
         match bytes[i] {
             b'h' => {
-                total += num * 3600;
+                total = total.saturating_add(num.saturating_mul(3600));
                 found = true;
                 i += 1;
             }
             b'm' => {
-                total += num * 60;
+                total = total.saturating_add(num.saturating_mul(60));
                 found = true;
                 i += 1;
 
@@ -114,18 +114,18 @@ fn parse_step_duration(line: &str) -> Option<u32> {
                 }
                 if sec_end > sec_start {
                     let sec: u32 = line[sec_start..sec_end].parse().ok()?;
-                    total += sec; // already in seconds
+                    total = total.saturating_add(sec); // already in seconds
                     i = sec_end;
                 }
             }
             b's' => {
-                total += num;
+                total = total.saturating_add(num);
                 found = true;
                 i += 1;
             }
             b'\'' => {
                 // ' for minutes
-                total += num * 60;
+                total = total.saturating_add(num.saturating_mul(60));
                 found = true;
                 i += 1;
 
@@ -137,7 +137,7 @@ fn parse_step_duration(line: &str) -> Option<u32> {
                 }
             }
             b'"' => {
-                total += num;
+                total = total.saturating_add(num);
                 found = true;
                 i += 1;
             }
@@ -185,7 +185,7 @@ pub fn sum_step_durations(description: &str) -> u32 {
     parse_workout_steps(description)
         .iter()
         .map(|s| s.duration_seconds)
-        .sum()
+        .fold(0, u32::saturating_add)
 }
 
 /// A section of a workout, with optional repeat count.
@@ -259,6 +259,13 @@ fn parse_workout_sections(description: &str) -> Vec<WorkoutSection> {
     sections
 }
 
+impl WorkoutSection {
+    fn final_steps(&self, followed: bool) -> &[ParsedStep] {
+        let skip_recovery = followed && self.repeat_count > 1 && self.steps.len() > 1;
+        &self.steps[..self.steps.len() - usize::from(skip_recovery)]
+    }
+}
+
 /// Expand only timed constant FTP targets. Free text and unsupported targets
 /// must not gain a verification claim from matching durations alone.
 pub(crate) fn ftp_steps(description: &str) -> Option<Vec<(u32, f64)>> {
@@ -276,15 +283,8 @@ pub(crate) fn ftp_steps(description: &str) -> Option<Vec<(u32, f64)>> {
             return None;
         }
         for r in 0..s.repeat_count {
-            for (j, step) in s.steps.iter().enumerate() {
-                if s.repeat_count > 1
-                    && r + 1 == s.repeat_count
-                    && i + 1 < sections.len()
-                    && s.steps.len() > 1
-                    && j + 1 == s.steps.len()
-                {
-                    continue;
-                }
+            let steps = s.final_steps(r + 1 == s.repeat_count && i + 1 < sections.len());
+            for step in steps {
                 let mut words = step.text.split_whitespace();
                 let _dash = words.next()?;
                 let _duration = words.next()?;
@@ -317,21 +317,20 @@ pub fn sum_step_durations_with_repeats(description: &str) -> u32 {
         .iter()
         .enumerate()
         .map(|(i, section)| {
-            let step_sum: u32 = section.steps.iter().map(|s| s.duration_seconds).sum();
-            let has_subsequent = i + 1 < len;
-
-            if section.repeat_count > 1
-                && has_subsequent
-                && section.steps.len() > 1
-                && let Some(last) = section.steps.last()
-            {
-                // Drop the trailing step from the last repetition
-                (step_sum * (section.repeat_count - 1)) + (step_sum - last.duration_seconds)
-            } else {
-                step_sum * section.repeat_count
+            if section.repeat_count == 0 {
+                return 0;
             }
+            let seconds = |steps: &[ParsedStep]| {
+                steps
+                    .iter()
+                    .map(|s| s.duration_seconds)
+                    .fold(0, u32::saturating_add)
+            };
+            seconds(&section.steps)
+                .saturating_mul(section.repeat_count - 1)
+                .saturating_add(seconds(section.final_steps(i + 1 < len)))
         })
-        .sum()
+        .fold(0, u32::saturating_add)
 }
 
 // ---------------------------------------------------------------------------
