@@ -1576,6 +1576,7 @@ async fn plan_training_focus_modes_do_not_collapse() {
         .execute(
             json!({
                 "period_start": "2026-03-01",
+                "dry_run": true,
                 "period_end": "2026-03-28",
                 "focus": "intensity",
                 "idempotency_token": "plan-intensity"
@@ -1589,6 +1590,7 @@ async fn plan_training_focus_modes_do_not_collapse() {
         .execute(
             json!({
                 "period_start": "2026-03-01",
+                "dry_run": true,
                 "period_end": "2026-03-28",
                 "focus": "specific",
                 "idempotency_token": "plan-specific"
@@ -1602,6 +1604,7 @@ async fn plan_training_focus_modes_do_not_collapse() {
         .execute(
             json!({
                 "period_start": "2026-03-01",
+                "dry_run": true,
                 "period_end": "2026-03-28",
                 "focus": "recovery",
                 "idempotency_token": "plan-recovery"
@@ -1616,10 +1619,10 @@ async fn plan_training_focus_modes_do_not_collapse() {
     let specific_md = markdown_text(&specific);
     let recovery_md = markdown_text(&recovery);
 
-    // TSB Forecast table must appear for all plan focuses
+    // Session loads are unknown, so a forecast cannot be claimed.
     assert!(
-        intensity_md.contains("TSB Forecast"),
-        "TSB Forecast should appear in intensity plan:\n{}",
+        intensity_md.contains("forecast is unavailable"),
+        "The template must disclose its unavailable load forecast:\n{}",
         intensity_md
     );
 

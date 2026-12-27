@@ -62,18 +62,15 @@ pub(super) async fn load_planning_context(
         .as_ref()
         .map_or_default(WellnessSnapshot::from_value);
 
-    let past_horizon =
-        ((chrono::Utc::now().date_naive() - inputs.start_date).num_days() as i32).max(0) + 30;
     let past_events = client
-        .get_events(Some(past_horizon), None)
+        .get_events_range(inputs.start_date, inputs.end_date)
         .await
-        .ok()
-        .unwrap_or_default();
-
-    let upcoming = client
-        .get_upcoming_workouts(Some(inputs.weeks * 7), Some(100), None)
-        .await
-        .ok();
+        .map_err(|error| {
+            IntentError::api(format!(
+                "Calendar range could not be verified; no workouts were created: {error}"
+            ))
+        })?;
+    let upcoming = None;
 
     let historical_volume = if inputs.adaptive {
         load_historical_volume(client).await

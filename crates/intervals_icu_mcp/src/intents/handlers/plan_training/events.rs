@@ -5,7 +5,6 @@ use chrono::Datelike;
 use super::TrainingFocus;
 use crate::content::ExecutionContext;
 use crate::domains::events::validate_and_prepare_event;
-use crate::engines::shared::parse_activity_date;
 use crate::intents::{ContentBlock, IntentError};
 use intervals_icu_client::{Event, IntervalsClient};
 
@@ -14,6 +13,7 @@ use intervals_icu_client::{Event, IntervalsClient};
 pub(super) struct CreatedWorkouts {
     pub(super) count: u32,
     pub(super) content: Vec<ContentBlock>,
+    pub(super) verification: std::collections::HashMap<String, serde_json::Value>,
 }
 
 /// Generate the recurring workout events for one training focus.
@@ -68,15 +68,6 @@ pub(super) fn generate_events(
     ];
 
     for week in 0..weeks {
-        // Skip recovery weeks only for long-term periodization focuses.
-        let skip_recovery = matches!(
-            focus,
-            TrainingFocus::AerobicBase | TrainingFocus::Intensity | TrainingFocus::Specific
-        );
-        if skip_recovery && week > 0 && (week + 1) % 4 == 0 {
-            continue;
-        }
-
         let week_start = start_date + chrono::Duration::weeks(week as i64);
         for (index, day_offset) in days_of_week.iter().enumerate() {
             let mut current = week_start;
@@ -102,19 +93,9 @@ pub(super) fn generate_events(
 /// Generate, validate, and create the workout events for one plan.
 pub(super) async fn create_planned_workouts_with_context(
     client: &dyn IntervalsClient,
-    start_date: chrono::NaiveDate,
-    end_date: chrono::NaiveDate,
-    focus: TrainingFocus,
-    weeks: u32,
+    events_to_create: Vec<Event>,
     ctx: &ExecutionContext,
 ) -> Result<CreatedWorkouts, IntentError> {
-    let events_to_create: Vec<Event> = generate_events(start_date, focus, weeks)
-        .into_iter()
-        .filter(|event| {
-            parse_activity_date(&event.start_date_local)
-                .is_some_and(|date| date >= start_date && date <= end_date)
-        })
-        .collect();
     let count = u32::try_from(events_to_create.len()).unwrap_or(0);
 
     let validated_events = events_to_create
@@ -126,6 +107,7 @@ pub(super) async fn create_planned_workouts_with_context(
     if validated_events.is_empty() {
         return Ok(CreatedWorkouts {
             count,
+            verification: std::collections::HashMap::new(),
             content: vec![ContentBlock::markdown(
                 "No workouts generated for the selected period; no events were created.",
             )],
@@ -141,6 +123,7 @@ pub(super) async fn create_planned_workouts_with_context(
         )
         .await;
     }
+    let expected_events = validated_events.clone();
     let created_events = client
         .bulk_create_events(validated_events)
         .await
@@ -165,8 +148,24 @@ pub(super) async fn create_planned_workouts_with_context(
         ));
     }
 
+    let expected = expected_events
+        .iter()
+        .map(|event| {
+            let accepted = created_events.iter().find(|created| {
+                created.start_date_local == event.start_date_local
+                    && created.name == event.name
+                    && created.r#type == event.r#type
+            });
+            let mut value = serde_json::to_value(event).unwrap_or_default();
+            value["id"] = serde_json::json!(accepted.and_then(|event| event.id.as_deref()));
+            value
+        })
+        .collect::<Vec<_>>();
+    let verification =
+        super::super::modify_training::verification::verify_writes(client, &expected).await;
     Ok(CreatedWorkouts {
         count,
+        verification,
         content: vec![ContentBlock::markdown(format!(
             "Created Events: {} workouts\nEvents successfully created in Intervals.icu.",
             created_events.len()

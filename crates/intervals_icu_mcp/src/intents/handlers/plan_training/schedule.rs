@@ -17,16 +17,23 @@ pub(super) struct RaceAnchor {
     pub(super) category: String,
 }
 
-/// Find non-race events and scheduled workouts that block plan creation.
+/// Keep calendar notes as context and protect dates with races or other commitments.
 pub(super) fn detect_schedule_conflicts(
     context: &PlanningContext,
+    draft: &[Event],
+    explicit_sessions: bool,
     start_date: chrono::NaiveDate,
     end_date: chrono::NaiveDate,
 ) -> Option<ScheduleConflicts> {
     let existing_events: Vec<Event> = context
         .past_events
         .iter()
-        .filter(|event| !is_race_category(&event.category))
+        .filter(|event| event.category != EventCategory::Note)
+        .filter(|event| {
+            if !explicit_sessions && !is_race_category(&event.category) { return true; }
+            let date = parse_activity_date(&event.start_date_local);
+            draft.iter().any(|session| parse_activity_date(&session.start_date_local)==date)
+        })
         .filter(|event| {
             parse_activity_date(&event.start_date_local)
                 .is_some_and(|date| date >= start_date && date <= end_date)

@@ -1,4 +1,156 @@
 use super::*;
+
+#[tokio::test]
+async fn block_preview_never_places_a_workout_on_a_protected_race_date() {
+    let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        id: Some("900".into()),
+        start_date_local: "2027-02-02T09:00:00".into(),
+        name: "Priority race".into(),
+        category: EventCategory::RaceA,
+        description: None,
+        r#type: Some("Ride".into()),
+        moving_time: None,
+    }]));
+    let output=PlanTrainingHandler::new().execute(json!({"period_start":"2027-02-01","period_end":"2027-02-07",
+        "adaptive":false,"dry_run":true,"idempotency_token":"protected-race",
+        "sessions":[{"local_start":"2027-02-02T18:00:00","sport":"Ride","name":"Extra ride","duration_s":2700}]
+    }),client,None).await.unwrap();
+    assert_eq!(output.metadata.extra.get("status"), Some(&json!("blocked")));
+    assert_eq!(output.metadata.events_created, Some(0));
+}
+
+#[tokio::test]
+async fn agreed_block_can_place_a_versioned_library_workout() {
+    let mut client = MockIntervalsClient::builder();
+    client.workout_library = serde_json::from_value(json!([{"id":27,"name":"Endurance ride",
+        "type":"workout","sport_type":"Ride","description":"- 45m Z2","moving_time":2700}]))
+    .unwrap();
+    let output = PlanTrainingHandler::new()
+        .execute(
+            json!({
+                "period_start":"2027-02-01","period_end":"2027-02-07","adaptive":false,
+                "dry_run":true,"idempotency_token":"block-library",
+                "sessions":[{"local_start":"2027-02-02T18:00:00","library_workout_id":27}]
+            }),
+            Arc::new(client),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.metadata.extra["changes"][0]["moving_time"], 2700);
+    assert_eq!(output.metadata.extra["library_sources"][0]["id"], 27);
+}
+
+#[tokio::test]
+async fn template_preview_does_not_invent_a_load_forecast() {
+    let output = PlanTrainingHandler::new()
+        .execute(
+            json!({
+                "period_start":"2027-02-01", "period_end":"2027-02-07",
+                "dry_run":true, "idempotency_token":"honest-forecast"
+            }),
+            Arc::new(
+                MockIntervalsClient::builder()
+                    .with_fitness_summary(json!({"fitness":65,"fatigue":45})),
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    let text = format!("{:?}", output.content);
+    assert!(!text.contains("TSB Forecast"));
+    assert!(text.contains("unavailable"));
+}
+
+#[tokio::test]
+async fn template_preview_scales_duration_and_keeps_recovery_sessions() {
+    let handler = PlanTrainingHandler::new();
+    let mut totals = Vec::new();
+    for hours in [3, 10] {
+        let output = handler.execute(json!({"period_start":"2027-02-01", "period_end":"2027-02-28",
+            "max_hours_per_week":hours, "adaptive":false, "dry_run":true, "idempotency_token":"template-budget"}),
+            Arc::new(MockIntervalsClient::builder()), None).await.unwrap();
+        totals.push(
+            output.metadata.extra["facts"]["total_seconds"]
+                .as_i64()
+                .unwrap(),
+        );
+        assert!(
+            output.metadata.extra["changes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| event["start_date_local"].as_str().unwrap() >= "2027-02-22")
+        );
+    }
+    assert!(totals[0] > 0 && totals[0] < totals[1]);
+}
+
+#[tokio::test]
+async fn applying_the_agreed_block_returns_verified_saved_sessions() {
+    let client = Arc::new(MockIntervalsClient::builder());
+    let handler = PlanTrainingHandler::new();
+    let mut input = json!({"period_start":"2027-02-01", "period_end":"2027-02-07",
+        "adaptive":false, "dry_run":true, "idempotency_token":"block-readback",
+        "sessions":[{"local_start":"2027-02-06T09:00:00", "sport":"Ride", "name":"Endurance", "duration_s":5400, "steps_text":"- 90m Z2"}]});
+    let preview = handler
+        .execute(input.clone(), client.clone(), None)
+        .await
+        .unwrap();
+    input["dry_run"] = json!(false);
+    input["preview_id"] = preview.metadata.extra["preview_id"].clone();
+    let output = handler.execute(input, client.clone(), None).await.unwrap();
+    assert_eq!(
+        output.metadata.extra.get("status"),
+        Some(&json!("verified"))
+    );
+    let id = output.metadata.extra["events"][0]["id"].as_str().unwrap();
+    let saved = client.get_event(id).await.unwrap();
+    assert_eq!(saved.start_date_local, "2027-02-06T09:00:00");
+    assert_eq!(saved.moving_time, Some(5400));
+}
+
+#[tokio::test]
+async fn agreed_block_preview_contains_the_exact_mixed_sport_sessions() {
+    let client = Arc::new(MockIntervalsClient::builder());
+    let observations = client.observations();
+    let output = PlanTrainingHandler::new().execute(json!({
+        "period_start":"2027-02-01", "period_end":"2027-02-07", "max_hours_per_week":3,
+        "adaptive":false, "dry_run":true, "idempotency_token":"mixed-block",
+        "sessions":[
+            {"local_start":"2027-02-02T18:00:00", "sport":"Ride", "name":"Easy ride", "duration_s":2700, "steps_text":"- 45m Z2"},
+            {"local_start":"2027-02-06T09:00:00", "sport":"Run", "name":"Long run", "duration_s":5400, "steps_text":"- 90m Z2"}
+        ]
+    }), client, None).await.unwrap();
+    assert_eq!(output.metadata.extra["changes"][0]["type"], "Ride");
+    assert_eq!(
+        output.metadata.extra["changes"][1]["start_date_local"],
+        "2027-02-06T09:00:00"
+    );
+    assert_eq!(output.metadata.extra["facts"]["total_seconds"], 8100);
+    assert_eq!(output.metadata.events_created, Some(0));
+    assert!(observations.bulk_events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn plan_refuses_to_write_when_calendar_read_fails() {
+    let client = Arc::new(MockIntervalsClient::builder().with_events_on_error(
+        intervals_icu_client::IntervalsError::from_status(503, "calendar unavailable"),
+    ));
+    let observations = client.observations();
+    let result = PlanTrainingHandler::new()
+        .execute(
+            json!({
+                "period_start":"2027-02-01", "period_end":"2027-02-07",
+                "adaptive":false, "idempotency_token":"calendar-read-error"
+            }),
+            client,
+            None,
+        )
+        .await;
+    assert!(result.is_err());
+    assert!(observations.bulk_events.lock().unwrap().is_empty());
+}
 use chrono::NaiveDate;
 use intervals_icu_client::{ActivitySummary, Event, EventCategory};
 use std::sync::Arc;
@@ -514,7 +666,7 @@ fn test_generate_events_aerobic_base() {
     let start = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap(); // Monday
     let events = generate_events(start, TrainingFocus::AerobicBase, 4);
     // 4 weeks, week 4 is recovery (skip) -> 3 weeks * 4 events = 12
-    assert_eq!(events.len(), 12);
+    assert_eq!(events.len(), 16);
     assert!(
         events
             .iter()
@@ -524,11 +676,11 @@ fn test_generate_events_aerobic_base() {
 }
 
 #[test]
-fn test_generate_events_recovery_week_skip() {
+fn test_generate_events_include_recovery_weeks() {
     let start = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
     let events = generate_events(start, TrainingFocus::AerobicBase, 8);
     // Weeks 1-8, recovery at week 4 and 8 -> 6 active weeks * 4 = 24
-    assert_eq!(events.len(), 24);
+    assert_eq!(events.len(), 32);
 }
 
 #[test]
@@ -551,7 +703,7 @@ fn test_generate_events_intensity() {
     let start = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
     let events = generate_events(start, TrainingFocus::Intensity, 6);
     // 6 weeks, week 4 is recovery -> 5 * 4 = 20
-    assert_eq!(events.len(), 20);
+    assert_eq!(events.len(), 24);
     assert!(events.iter().all(|e| e.name.contains("Session")
         || e.name.contains("Intervals")
         || e.name.contains("Aerobic")
@@ -687,7 +839,7 @@ async fn test_execute_start_date_after_end_date() {
         "period_end": "2026-03-01",
         "idempotency_token": "test-token"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_err());
     let err = result.unwrap_err();
     assert!(
@@ -706,13 +858,13 @@ async fn test_execute_adaptive_false() {
         "idempotency_token": "test-token",
         "adaptive": false
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
     assert!(content_str.contains("Training Plan"));
     assert!(content_str.contains("AEROBIC BASE"));
-    assert_eq!(output.metadata.events_created, Some(12));
+    assert_eq!(output.metadata.events_created, Some(16));
 }
 
 #[tokio::test]
@@ -724,13 +876,13 @@ async fn test_execute_basic_success() {
         "period_end": "2026-03-28",
         "idempotency_token": "test-token"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
     assert!(content_str.contains("Training Plan"));
     assert!(content_str.contains("Test Athlete"));
-    assert_eq!(output.metadata.events_created, Some(12));
+    assert_eq!(output.metadata.events_created, Some(16));
 }
 
 #[tokio::test]
@@ -746,7 +898,7 @@ async fn test_execute_partial_week_bulk_payload_stays_within_inclusive_period() 
     }]));
     let observations = client.observations();
     let output = PlanTrainingHandler::new()
-        .execute(
+        .execute_confirmed(
             json!({
                 "period_start": "2026-03-03",
                 "period_end": "2026-03-05",
@@ -782,7 +934,7 @@ async fn test_execute_empty_period_skips_bulk_create() {
             input["dry_run"] = json!(false);
         }
         let output = PlanTrainingHandler::new()
-            .execute(input, client, None)
+            .execute_confirmed(input, client, None)
             .await
             .unwrap();
 
@@ -795,7 +947,7 @@ async fn test_execute_empty_period_skips_bulk_create() {
 }
 
 #[tokio::test]
-async fn test_router_rejects_unsupported_dry_run_without_writing() {
+async fn test_router_previews_a_block_and_rejects_invalid_preview_types() {
     let client = Arc::new(MockIntervalsClient::builder());
     let observations = client.observations();
     let router = crate::intents::IntentRouter::new(
@@ -822,11 +974,13 @@ async fn test_router_rejects_unsupported_dry_run_without_writing() {
             .await;
 
         assert!(observations.bulk_events.lock().unwrap().is_empty());
-        let error = result.unwrap_err().to_string();
-        assert!(
-            error.contains("dry_run") && error.contains("not supported"),
-            "{error}"
-        );
+        if index == 0 {
+            let output = result.unwrap();
+            assert_eq!(output.metadata.extra["status"], "preview");
+            assert_eq!(output.metadata.events_created, Some(0));
+        } else {
+            assert!(result.is_err());
+        }
     }
 }
 
@@ -847,7 +1001,7 @@ async fn test_execute_with_existing_conflicts() {
         "period_end": "2026-03-31",
         "idempotency_token": "test-token"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
@@ -861,7 +1015,7 @@ async fn test_execute_with_upcoming_conflicts_only() {
     let handler = PlanTrainingHandler::new();
     let client = Arc::new(
         MockIntervalsClient::builder().with_upcoming_workouts(json!([
-            {"start_date_local": "2026-03-15", "name": "Planned Workout"}
+            {"id":"91", "start_date_local": "2026-03-15", "name": "Planned Workout", "category":"WORKOUT"}
         ])),
     );
     let input = json!({
@@ -869,12 +1023,12 @@ async fn test_execute_with_upcoming_conflicts_only() {
         "period_end": "2026-03-31",
         "idempotency_token": "test-token"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
-    assert!(content_str.contains("Existing Plan Detected"));
-    assert!(content_str.contains("1 workouts"));
+    assert!(content_str.contains("Conflict Detected"));
+    assert!(content_str.contains("Planned Workout"));
     assert_eq!(output.metadata.events_created, Some(0));
 }
 
@@ -897,7 +1051,7 @@ async fn test_execute_conflict_detects_iso_datetime_event_dates() {
         "period_end": "2026-03-31",
         "idempotency_token": "test-token"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
@@ -911,7 +1065,7 @@ async fn test_execute_upcoming_conflict_accepts_iso_datetime_dates() {
     let handler = PlanTrainingHandler::new();
     let client = Arc::new(
         MockIntervalsClient::builder().with_upcoming_workouts(json!([
-            {"start_date_local": "2026-03-15T10:00:00", "name": "Planned Workout"}
+            {"id":"92", "start_date_local": "2026-03-15T10:00:00", "name": "Planned Workout", "category":"WORKOUT"}
         ])),
     );
     let input = json!({
@@ -919,11 +1073,11 @@ async fn test_execute_upcoming_conflict_accepts_iso_datetime_dates() {
         "period_end": "2026-03-31",
         "idempotency_token": "test-token"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
-    assert!(content_str.contains("Existing Plan Detected"));
+    assert!(content_str.contains("Conflict Detected"));
     assert_eq!(output.metadata.events_created, Some(0));
 }
 
@@ -942,7 +1096,7 @@ async fn test_execute_with_both_conflicts() {
                 r#type: None,
             }])
             .with_upcoming_workouts(json!([
-                {"start_date_local": "2026-03-20", "name": "Upcoming Workout"}
+                {"id":"93", "start_date_local": "2026-03-20", "name": "Upcoming Workout", "category":"WORKOUT"}
             ])),
     );
     let input = json!({
@@ -950,13 +1104,13 @@ async fn test_execute_with_both_conflicts() {
         "period_end": "2026-03-31",
         "idempotency_token": "test-token"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
     assert!(content_str.contains("Conflict Detected"));
     assert!(content_str.contains("Existing Event"));
-    assert!(content_str.contains("Existing Plan Detected"));
+    assert!(content_str.contains("Conflict Detected"));
     assert_eq!(output.metadata.events_created, Some(0));
 }
 
@@ -977,7 +1131,7 @@ async fn test_execute_with_race_anchors() {
         "period_end": "2026-03-31",
         "idempotency_token": "test-token"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
@@ -1004,7 +1158,7 @@ async fn test_execute_race_anchors_accept_iso_datetime_event_dates() {
         "period_end": "2026-03-31",
         "idempotency_token": "test-token"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
@@ -1031,7 +1185,7 @@ async fn test_execute_with_sport_settings() {
         "period_end": "2026-03-28",
         "idempotency_token": "test-token"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
@@ -1053,7 +1207,7 @@ async fn test_execute_with_tsb_fresh_and_good_wellness() {
         "period_end": "2026-03-14",
         "idempotency_token": "test-token"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
@@ -1088,7 +1242,7 @@ async fn test_execute_header_includes_ctl_atl_ramp_rate() {
         "period_end": "2026-03-14",
         "idempotency_token": "test-token-ctl"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let content_str = format!("{:?}", result.unwrap().content);
     assert!(
@@ -1118,7 +1272,7 @@ async fn test_execute_with_tsb_fatigued() {
         "period_end": "2026-03-07",
         "idempotency_token": "test-token"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
@@ -1140,7 +1294,7 @@ async fn test_execute_with_tsb_balanced() {
         "period_end": "2026-03-07",
         "idempotency_token": "test-token"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
@@ -1158,7 +1312,7 @@ async fn test_execute_with_wellness_fair() {
         "period_end": "2026-03-07",
         "idempotency_token": "test-token"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
@@ -1197,7 +1351,7 @@ async fn test_execute_with_all_suggestions_and_volume_overshoot() {
         "idempotency_token": "test-token",
         "max_hours_per_week": 8.0
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
@@ -1247,7 +1401,7 @@ async fn test_execute_with_historical_activities_no_overshoot() {
         "idempotency_token": "test-token",
         "max_hours_per_week": 1.0
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
@@ -1282,7 +1436,7 @@ async fn test_execute_historical_avg_accepts_iso_datetime_activity_dates() {
         "period_end": "2026-03-07",
         "idempotency_token": "test-token"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
@@ -1304,7 +1458,7 @@ async fn test_execute_with_target_race() {
         "idempotency_token": "test-token",
         "target_race": "Boston Marathon"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
@@ -1321,7 +1475,7 @@ async fn test_execute_with_intensity_focus() {
         "idempotency_token": "test-token",
         "focus": "intensity"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
@@ -1338,7 +1492,7 @@ async fn test_execute_with_specific_focus() {
         "idempotency_token": "test-token",
         "focus": "specific"
     });
-    let result = handler.execute(input, client, None).await;
+    let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_ok());
     let output = result.unwrap();
     let content_str = format!("{:?}", output.content);
@@ -1361,12 +1515,19 @@ async fn ambiguous_bulk_create_failure_warns_and_same_key_retry_does_not_dispatc
         client,
         Arc::new(crate::intents::IdempotencyMiddleware::new()),
     );
-    let input = json!({
+    let mut input = json!({
         "period_start": "2026-03-01",
         "period_end": "2026-03-28",
         "adaptive": false,
         "idempotency_token": "ambiguous-bulk-create"
     });
+    let mut preview_input = input.clone();
+    preview_input["dry_run"] = json!(true);
+    let preview = router
+        .route("plan_training", preview_input, None)
+        .await
+        .unwrap();
+    input["preview_id"] = preview.metadata.extra["preview_id"].clone();
 
     let first_error = router
         .route("plan_training", input.clone(), None)
@@ -1404,16 +1565,12 @@ async fn lost_bulk_create_response_warns_that_upstream_may_have_applied_events()
         Arc::new(crate::intents::IdempotencyMiddleware::new()),
     );
     let error = router
-        .route(
-            "plan_training",
-            json!({
-                "period_start": "2026-03-01",
-                "period_end": "2026-03-28",
-                "adaptive": false,
-                "idempotency_token": "lost-bulk-response"
-            }),
-            None,
-        )
+        .route_confirmed_plan(json!({
+            "period_start": "2026-03-01",
+            "period_end": "2026-03-28",
+            "adaptive": false,
+            "idempotency_token": "lost-bulk-response"
+        }))
         .await
         .unwrap_err()
         .to_string();
@@ -1432,12 +1589,19 @@ async fn assert_invalid_bulk_response_ids_are_unknown(ids: Vec<Option<String>>, 
         client,
         Arc::new(crate::intents::IdempotencyMiddleware::new()),
     );
-    let input = json!({
+    let mut input = json!({
         "period_start": "2026-03-01",
         "period_end": "2026-03-28",
         "adaptive": false,
         "idempotency_token": token
     });
+    let mut preview_input = input.clone();
+    preview_input["dry_run"] = json!(true);
+    let preview = router
+        .route("plan_training", preview_input, None)
+        .await
+        .unwrap();
+    input["preview_id"] = preview.metadata.extra["preview_id"].clone();
 
     let first = router.route("plan_training", input.clone(), None).await;
     assert!(first.is_err(), "invalid response IDs were accepted");
@@ -1487,12 +1651,19 @@ async fn oversized_bulk_response_is_unknown_and_not_retried() {
         client,
         Arc::new(crate::intents::IdempotencyMiddleware::new()),
     );
-    let input = json!({
+    let mut input = json!({
         "period_start": "2026-03-01",
         "period_end": "2026-03-28",
         "adaptive": false,
         "idempotency_token": "oversized-bulk-response"
     });
+    let mut preview_input = input.clone();
+    preview_input["dry_run"] = json!(true);
+    let preview = router
+        .route("plan_training", preview_input, None)
+        .await
+        .unwrap();
+    input["preview_id"] = preview.metadata.extra["preview_id"].clone();
 
     let first_error = router
         .route("plan_training", input.clone(), None)
@@ -1527,12 +1698,19 @@ async fn short_bulk_response_is_unknown_and_retry_after_reopen_does_not_dispatch
             crate::intents::journal::OperationJournal::new(store),
         )),
     );
-    let input = json!({
+    let mut input = json!({
         "period_start": "2026-03-01",
         "period_end": "2026-03-28",
         "adaptive": false,
         "idempotency_token": "short-bulk-response"
     });
+    let mut preview_input = input.clone();
+    preview_input["dry_run"] = json!(true);
+    let preview = router
+        .route("plan_training", preview_input, None)
+        .await
+        .unwrap();
+    input["preview_id"] = preview.metadata.extra["preview_id"].clone();
 
     let first_error = router
         .route("plan_training", input.clone(), None)
@@ -1561,4 +1739,36 @@ async fn short_bulk_response_is_unknown_and_retry_after_reopen_does_not_dispatch
         .to_string();
     assert!(retry_error.contains("unknown outcome"), "{retry_error}");
     assert_eq!(observations.bulk_events.lock().unwrap().len(), 1);
+}
+
+impl PlanTrainingHandler {
+    async fn execute_confirmed(
+        &self,
+        mut input: Value,
+        client: Arc<dyn IntervalsClient>,
+        cache: Option<&IdempotencyCache>,
+    ) -> Result<IntentOutput, IntentError> {
+        if input.get("dry_run").and_then(Value::as_bool) != Some(true) {
+            let mut preview_input = input.clone();
+            preview_input["dry_run"] = json!(true);
+            let preview = self.execute(preview_input, client.clone(), cache).await?;
+            let Some(id) = preview.metadata.extra.get("preview_id") else {
+                return Ok(preview);
+            };
+            input["preview_id"] = id.clone();
+        }
+        self.execute(input, client, cache).await
+    }
+}
+
+impl crate::intents::IntentRouter {
+    async fn route_confirmed_plan(&self, mut input: Value) -> Result<IntentOutput, IntentError> {
+        let mut preview_input = input.clone();
+        preview_input["dry_run"] = json!(true);
+        let preview = self.route("plan_training", preview_input, None).await?;
+        if let Some(id) = preview.metadata.extra.get("preview_id") {
+            input["preview_id"] = id.clone();
+        }
+        self.route("plan_training", input, None).await
+    }
 }

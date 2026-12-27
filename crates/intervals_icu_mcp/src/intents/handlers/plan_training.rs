@@ -13,6 +13,7 @@ use std::sync::Arc;
 use crate::content::date::{parse_date, validate_date_range};
 
 mod context;
+mod draft;
 mod events;
 mod report;
 mod schedule;
@@ -34,6 +35,15 @@ impl PlanTrainingHandler {
     }
 
     pub(crate) fn validate_before_write(input: &Value) -> Result<(), IntentError> {
+        if input
+            .get("preview_id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| id.trim().is_empty())
+        {
+            return Err(IntentError::validation(
+                "Preview required before writing a training block. Run dry_run=true, then pass preview_id with the same arguments and idempotency_token.",
+            ));
+        }
         Self::parse_plan_inputs(input).map(|_| ())
     }
 
@@ -56,11 +66,6 @@ impl PlanTrainingHandler {
     /// `PlanInputs` value or an `IntentError::validation` describing the
     /// first problem found.
     fn parse_plan_inputs(input: &Value) -> Result<PlanInputs, IntentError> {
-        if input.get("dry_run").is_some_and(|value| value != false) {
-            return Err(IntentError::validation(
-                "dry_run is not supported by plan_training; no events were created",
-            ));
-        }
         let input = crate::intents::schema::decode_input::<PlanTrainingInput>(input.clone())?;
         let period_start = input
             .get("period_start")
@@ -75,6 +80,11 @@ impl PlanTrainingHandler {
             .get("max_hours_per_week")
             .and_then(Value::as_f64)
             .unwrap_or(10.0);
+        if !max_hours.is_finite() || !(0.0..=168.0).contains(&max_hours) || max_hours == 0.0 {
+            return Err(IntentError::validation(
+                "max_hours_per_week must be positive and no greater than 168.",
+            ));
+        }
         let adaptive = input
             .get("adaptive")
             .and_then(Value::as_bool)
@@ -121,15 +131,6 @@ impl TrainingFocus {
         }
     }
 
-    fn to_load_label(self) -> &'static str {
-        match self {
-            Self::AerobicBase | Self::Recovery => "easy",
-            Self::Intensity => "tempo",
-            Self::Specific => "hard",
-            Self::Taper => "easy",
-        }
-    }
-
     #[must_use]
     fn as_str(self) -> &'static str {
         match self {
@@ -154,6 +155,15 @@ enum PlanFocusInput {
 
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 struct PlanTrainingInput {
+    /// Exact agreed sessions. Omit only to request the generic running template.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sessions: Option<Vec<draft::PlannedSession>>,
+    /// Preview the complete block without writing calendar events.
+    #[serde(default)]
+    dry_run: bool,
+    /// Matching preview returned for the identical block and live calendar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview_id: Option<String>,
     /// Period start (YYYY-MM-DD or 'next_monday')
     period_start: String,
     /// Period end (YYYY-MM-DD or '12weeks')
@@ -196,9 +206,10 @@ impl IntentHandler for PlanTrainingHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Plans training across a date range with periodized phases, +7-10% progression, recovery weeks, \
-         calendar conflict checks, Banister TSB forecast, and adaptive fitness/wellness calibration.\n\n\
-         Use to generate and schedule a training plan. Do NOT use to analyze past training (`analyze_training`), \
+        "Plans training by previewing and scheduling the exact supplied sessions, with calendar checks and readback. \
+         Without sessions, proposes a generic running template with illustrative periodized phases; it is not an adaptive coaching prescription.\n\n\
+         Start with dry_run=true, review changes, then apply identical arguments with preview_id and dry_run=false. \
+         Do NOT use to analyze past training (`analyze_training`), \
          assess recovery (`assess_recovery`), or read the current assignment (`analyze_training` with `include_plan_context`). \
          Requires `idempotency_token`."
     }
@@ -224,15 +235,38 @@ impl IntentHandler for PlanTrainingHandler {
         _cache: Option<&IdempotencyCache>,
         ctx: &ExecutionContext,
     ) -> Result<IntentOutput, IntentError> {
+        let input = crate::intents::schema::decode_input::<PlanTrainingInput>(input)?;
         let inputs = Self::parse_plan_inputs(&input)?;
         ctx.report_progress(0.0, Some(2.0), Some("Loading athlete planning context"))
             .await;
         let context = context::load_planning_context(client.as_ref(), &inputs).await?;
 
+        let (draft, library_sources) = draft::build_draft(&input, &inputs, client.as_ref()).await?;
+        let mut calendar = context.past_events.clone();
+        calendar.sort_by(|left, right| left.id.cmp(&right.id));
+        let snapshot = serde_json::json!({"calendar": calendar, "draft": draft, "library_sources":library_sources});
+        let dry_run = input.get("dry_run").and_then(Value::as_bool) == Some(true);
         if let Some(conflicts) =
-            schedule::detect_schedule_conflicts(&context, inputs.start_date, inputs.end_date)
+            schedule::detect_schedule_conflicts(&context, &draft, input.get("sessions").is_some(), inputs.start_date, inputs.end_date)
         {
-            return Ok(report::render_conflict_output(&conflicts));
+            let mut output = report::render_conflict_output(&conflicts);
+            output.metadata.extra.insert("conflicts".into(), serde_json::json!(conflicts.existing_events.iter().map(|event|serde_json::json!({"id":event.id,"category":event.category,"local_start":event.start_date_local,"name":event.name})).collect::<Vec<_>>()));
+            output
+                .metadata
+                .extra
+                .insert("status".into(), serde_json::json!("blocked"));
+            output
+                .metadata
+                .extra
+                .insert("writes".into(), serde_json::json!(0));
+            if !dry_run
+                && input.get("preview_id").is_some()
+                && let Some(stale) =
+                    crate::intents::preview::guard(&input, &snapshot, output.clone())?
+            {
+                return Ok(stale);
+            }
+            return Ok(output);
         }
 
         let race_anchors =
@@ -240,24 +274,38 @@ impl IntentHandler for PlanTrainingHandler {
         let (phases, structure) =
             report::build_periodization(inputs.weeks, inputs.focus, inputs.max_hours);
         let target_race = input.get("target_race").and_then(|race| race.as_str());
-        let mut content = report::render_plan_report(&report::PlanReport {
-            inputs: &inputs,
-            context: &context,
-            race_anchors: &race_anchors,
-            phases: &phases,
-            structure: &structure,
-            target_race,
+        let mut content = if input.get("sessions").is_some() {
+            vec![crate::content::ContentBlock::markdown(
+                "Training Plan: exact agreed sessions. Load forecast is unavailable without session-specific loads.",
+            )]
+        } else {
+            report::render_plan_report(&report::PlanReport {
+                inputs: &inputs,
+                context: &context,
+                race_anchors: &race_anchors,
+                phases: &phases,
+                structure: &structure,
+                target_race,
+            })
+        };
+        content.extend(draft::render_draft(&draft));
+        let preview = IntentOutput::new(content.clone()).with_metadata(OutputMetadata {
+            events_created: Some(0),
+            extra: std::collections::HashMap::from([
+                ("changes".into(), serde_json::json!(draft)),
+                ("would_create".into(), serde_json::json!(draft.len())),
+                ("facts".into(), draft::draft_facts(&draft)),
+                ("library_sources".into(), serde_json::json!(library_sources)),
+            ]),
+            ..Default::default()
         });
+        if let Some(output) = crate::intents::preview::guard(&input, &snapshot, preview)? {
+            return Ok(output);
+        }
 
-        let created = events::create_planned_workouts_with_context(
-            client.as_ref(),
-            inputs.start_date,
-            inputs.end_date,
-            inputs.focus,
-            inputs.weeks,
-            ctx,
-        )
-        .await?;
+        let created =
+            events::create_planned_workouts_with_context(client.as_ref(), draft.clone(), ctx)
+                .await?;
         content.extend(created.content);
 
         let suggestions = report::build_plan_suggestions(&inputs, &context, &phases);
@@ -265,17 +313,28 @@ impl IntentHandler for PlanTrainingHandler {
         ctx.report_progress(2.0, Some(2.0), Some("Completed training plan block"))
             .await;
 
-        Ok(IntentOutput::new(content)
+        let mut output = IntentOutput::new(content)
             .with_suggestions(suggestions)
             .with_next_actions(next_actions)
             .with_metadata(OutputMetadata {
                 events_created: Some(created.count),
+                extra: std::collections::HashMap::from([
+                    ("facts".into(), draft::draft_facts(&draft)),
+                    ("library_sources".into(), serde_json::json!(library_sources)),
+                    ("changes".into(), serde_json::json!(draft)),
+                ]),
                 ..Default::default()
-            }))
+            });
+        output.metadata.extra.extend(created.verification);
+        Ok(output)
     }
 
     fn requires_idempotency_token(&self) -> bool {
         true
+    }
+
+    fn is_preview(&self, input: &Value) -> bool {
+        input.get("dry_run").and_then(Value::as_bool) == Some(true)
     }
 
     fn validate_before_write(&self, input: &Value) -> Result<(), IntentError> {

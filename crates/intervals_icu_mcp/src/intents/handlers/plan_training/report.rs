@@ -1,9 +1,6 @@
 use super::context::PlanningContext;
 use super::schedule::{RaceAnchor, ScheduleConflicts};
 use super::{PlanInputs, TrainingFocus};
-use crate::engines::forecast::{
-    TAPER_ACTUAL_REDUCTION_PCT, TAPER_TARGET_REDUCTION_PCT, parameterized_load, project_tsb,
-};
 use crate::intents::{ContentBlock, IntentOutput, OutputMetadata};
 
 /// One phase in the generated training periodization.
@@ -32,7 +29,7 @@ pub(super) fn render_conflict_output(conflicts: &ScheduleConflicts) -> IntentOut
     if !conflicts.existing_events.is_empty() {
         content.push(ContentBlock::markdown(
             "# Conflict Detected\nExisting events overlap with the planned period. \
-             Remove or reschedule them before creating a new plan."
+             Keep the existing events and revise the proposed dates."
                 .to_string(),
         ));
         let mut conflict_rows = vec![vec!["Date".into(), "Name".into(), "Category".into()]];
@@ -52,7 +49,7 @@ pub(super) fn render_conflict_output(conflicts: &ScheduleConflicts) -> IntentOut
     if !conflicts.upcoming_workouts.is_empty() {
         content.push(ContentBlock::markdown(format!(
             "# Existing Plan Detected\n{} workouts already scheduled in this period. \
-             Remove existing plan before creating a new one.",
+             Keep the existing plan and inspect occupied dates.",
             conflicts.upcoming_workouts.len()
         )));
     }
@@ -60,11 +57,10 @@ pub(super) fn render_conflict_output(conflicts: &ScheduleConflicts) -> IntentOut
     IntentOutput::new(content)
         .with_suggestions(vec![
             "Events or workouts found in planning period.".into(),
-            "Remove conflicts or adjust period_start/period_end.".into(),
+            "Adjust the proposed sessions or planning window.".into(),
         ])
         .with_next_actions(vec![
-            "To delete conflicts: modify_training with action: delete".into(),
-            "To reschedule: modify_training with action: modify".into(),
+            "Review the calendar and preview revised dates with plan_training.".into(),
         ])
         .with_metadata(OutputMetadata {
             events_created: Some(0),
@@ -80,12 +76,7 @@ pub(super) fn render_plan_report(report: &PlanReport<'_>) -> Vec<ContentBlock> {
         report.phases,
         report.structure,
     ));
-    content.extend(render_tsb_forecast_section(report.inputs, report.context));
-    content.push(ContentBlock::markdown(build_sample_week(
-        report.inputs.focus,
-        report.inputs.max_hours,
-        report.context.sport_info.lthr,
-    )));
+    content.push(ContentBlock::markdown("Generic running template. Durations use the selected budget, with reduced recovery-week sessions. Physiological calibration and race-specific progression require coaching review. Training-load forecast is unavailable without session-specific loads."));
     content
 }
 
@@ -224,76 +215,6 @@ fn render_periodization_section(phases: &[Phase], structure: &str) -> Vec<Conten
     ]
 }
 
-fn render_tsb_forecast_section(
-    inputs: &PlanInputs,
-    context: &PlanningContext,
-) -> Vec<ContentBlock> {
-    let Some(fitness) = &context.fitness_metrics else {
-        return Vec::new();
-    };
-    let (Some(current_ctl), Some(current_atl)) = (fitness.ctl, fitness.atl) else {
-        return Vec::new();
-    };
-
-    let daily_tss = parameterized_load(inputs.focus.to_load_label());
-    let daily_loads =
-        std::iter::repeat_n(daily_tss, (inputs.weeks as usize) * 7).collect::<Vec<_>>();
-    let projection = project_tsb(current_ctl, current_atl, &daily_loads);
-
-    let mut forecast_rows = vec![vec![
-        "Day".into(),
-        "CTL".into(),
-        "ATL".into(),
-        "TSB".into(),
-        "Status".into(),
-    ]];
-    for entry in &projection {
-        if entry.day == 1
-            || entry.day % 7 == 0
-            || entry.day == projection.last().map(|last| last.day).unwrap_or(0)
-        {
-            forecast_rows.push(vec![
-                entry.day.to_string(),
-                format!("{:.1}", entry.ctl),
-                format!("{:.1}", entry.atl),
-                format!("{:.1}", entry.tsb),
-                entry.fatigue_class.replace('_', " ").to_string(),
-            ]);
-        }
-    }
-
-    let mut content = vec![
-        ContentBlock::markdown("TSB Forecast".to_string()),
-        ContentBlock::table(forecast_rows[0].clone(), forecast_rows[1..].to_vec()),
-    ];
-
-    if inputs.focus == TrainingFocus::Taper {
-        let first_tsb = projection.first().map(|entry| entry.tsb).unwrap_or(0.0);
-        let last_tsb = projection.last().map(|entry| entry.tsb).unwrap_or(0.0);
-        let tsb_gain = last_tsb - first_tsb;
-        let (efficiency, tsb_response) = crate::engines::forecast::compute_taper_efficiency(
-            TAPER_ACTUAL_REDUCTION_PCT,
-            TAPER_TARGET_REDUCTION_PCT,
-            tsb_gain,
-        );
-        let efficiency_label = if efficiency >= 1.0 {
-            "effective"
-        } else if efficiency >= 0.7 {
-            "moderate"
-        } else {
-            "ineffective"
-        };
-        content.push(ContentBlock::markdown(format!(
-            "Taper Efficiency\n\
-             ️ Efficiency Ratio: {:.2} ({})\n\
-             ️ TSB Response: {:.1} pts per % volume reduced",
-            efficiency, efficiency_label, tsb_response
-        )));
-    }
-
-    content
-}
-
 /// Build plan suggestions from readiness, load, and requested volume.
 pub(super) fn build_plan_suggestions(
     inputs: &PlanInputs,
@@ -306,7 +227,7 @@ pub(super) fn build_plan_suggestions(
             inputs.weeks.min(4),
             phases[0].name
         ),
-        "Volume progression: max +7-10% per week".into(),
+        "Review progression against the athlete's agreed methodology".into(),
     ];
 
     if let Some(tsb) = context
@@ -328,7 +249,7 @@ pub(super) fn build_plan_suggestions(
             ));
         } else if readiness >= 7.0 {
             suggestions.push(format!(
-                "Readiness {readiness:.1} (Good) - safe to progress load."
+                "Readiness {readiness:.1} reported. Review recent execution and other domains before changing load."
             ));
         }
     }
@@ -336,7 +257,7 @@ pub(super) fn build_plan_suggestions(
         && hrv < 40.0
     {
         suggestions.push(format!(
-            "HRV very low ({hrv:.0} ms) - monitor recovery before increasing intensity."
+            "Recorded HRV {hrv:.0} ms. Compare with the athlete's personal baseline before interpreting it."
         ));
     }
     if let Some(sleep) = context.wellness_snapshot.sleep_avg
@@ -475,6 +396,7 @@ pub(super) fn build_periodization(
 }
 
 /// Render a representative training week for the selected focus.
+#[cfg(test)]
 pub(super) fn build_sample_week(focus: TrainingFocus, max_hours: f64, lthr: Option<f64>) -> String {
     let hr_hint = lthr.map_or_default(|lthr| format!(" (HR < {:.0} bpm)", lthr * 0.85));
     match focus {
