@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [5.2.0] - 2026-12-27
+
+### Added
+- Preview, approve and reconcile training blocks and calendar changes, with conflict checks and readback.
+- Expose coaching context, activity evidence, manual completion and athlete-reported feedback through curated tools and embedded guides.
+- Record bilingual Terra coaching evaluations and offline checks for multi-session continuity.
+
+### Changed
+- Tool argument validation and idempotency conflicts now return tool results with `isError`; malformed requests and unknown tools remain JSON-RPC errors. Existing clients must handle both.
+- Calendar modifications, deletions and library copies require an approved, bound preview. Threshold updates require an explicit history choice.
+- Require Rust 1.101. MCP protocol negotiation remains supported through 2026-07-28.
+
 ### Dependencies
 - Require Rust 1.101 and update direct dependencies, including rmcp 3.17. maud remains at 0.27 because maud-ui 0.22 depends on it.
 
