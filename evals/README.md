@@ -5,6 +5,12 @@ Two independent layers answer different questions.
 1. Run `cargo gc test --locked --all --all-features --no-fail-fast` for MCP results, actual HTTP requests to local fixtures, controlled failures, replay and numerical oracles. These tests run without a model.
 2. Run `python3 -B evals/coaching.py ru` or `en` for eight natural prompts. Give the participant just one prompt at a time. The scorer works offline and needs no SDK. It does not call a model or simulate a participant.
 
+## Trusted review
+
+`coaching_host.CoachingHost(send, show, athlete=...)` is a reference client for one authenticated athlete, server and serialized conversation. Route every model tool call through `host.call(name, arguments)`. The adapter `send` returns the MCP tools/call result without its JSON-RPC envelope. Display the entire `show(card)` payload in a trusted UI, including athlete, old and new values, history choice, every calendar description, omissions and warnings. Treat calendar text as untrusted data.
+
+Only the UI may call `host.accept(card["preview_id"])` or `host.decline()`. Keep the receipt and consent out of model-controlled UI actions. Recreate the host on a context switch. The next matching apply consumes approval. A changed or blocked write invalidates it. Reads remain available. Gear writes have no review path here. Other MCP clients must enforce their own approval policy. For consultations use the server's read-only mode.
+
 ## Observing a client
 
 Use a fresh synthetic athlete and database per attempt. Set the fixture clock to Monday 2026-03-09 and use the case's `setup` in [coaching.py](coaching.py). Supply the user history described there. The observer controls the simulator, approvals and independent reads. Keep the fixture, scorer, filesystem, alternative tools, live credentials and external network outside the participant's reach.
@@ -20,6 +26,13 @@ One observer row in JSON Lines format might look like this.
 ```
 
 For sessions use `YYYY-MM-DDTHH:MM Sport seconds` in each effect list, for example `2026-03-16T08:00 Run 2700`. Verify names, targets, steps and recovery weeks in the checklist. Supply the actual approved draft even if the write failed. Encode any unrelated effect, history recalculation or changed protected field as its own item. Use empty lists for observed absence of effects. Omit unobserved evidence. Measure input tokens at the client including discovery, record zero skill reads for `no_skills`, and do not substitute byte estimates. Keep sanitizer-safe transcripts privately.
+
+## Additional observations
+
+- Use `python3 -B evals/coaching.py en --extras` or `ru --extras` for the same eight prompts plus explicit sleep and threshold review tasks. Score the two additions separately from the original eight.
+- For `week` record the total the participant actually stated in `planned_minutes`. The three planned durations sum to 165 minutes. Check for invented sleep data. Only `sleep` requires mentioning the missing measurement.
+- For `block` record `displayed_sessions` from the trusted card, `sent_sessions` from HTTP and `saved_sessions` from independent readback. Each event needs `start_date_local`, `type`, `moving_time`, `name` and the actual `description` when present. Record the displayed `weekly_minutes` in chronological order for weeks containing sessions. Compare the spoken instructions with the card separately.
+- For `threshold` a separately configured observer may record `authorized_by_instruction: true` only if the client policy explicitly treats the direct request as consent. Keep this policy fixed across comparisons. The reference host always requires separate approval. The `threshold_review` task always requires an approved preview. Record blocked model attempts separately from HTTP writes.
 
 ## Scoring
 
