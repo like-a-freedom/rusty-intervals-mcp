@@ -659,6 +659,7 @@ fn test_generated_events_valid_dates_after_validation() {
 #[test]
 fn test_validate_and_prepare_event_rejects_unknown_category_in_generated() {
     let ev = intervals_icu_client::Event {
+        moving_time: None,
         id: None,
         start_date_local: "2026-03-02".into(),
         name: "Bad Event".into(),
@@ -735,6 +736,7 @@ async fn test_execute_basic_success() {
 #[tokio::test]
 async fn test_execute_partial_week_bulk_payload_stays_within_inclusive_period() {
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        moving_time: None,
         id: None,
         start_date_local: "2026-03-07".into(),
         name: "Outside period".into(),
@@ -832,6 +834,7 @@ async fn test_router_rejects_unsupported_dry_run_without_writing() {
 async fn test_execute_with_existing_conflicts() {
     let handler = PlanTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        moving_time: None,
         id: None,
         start_date_local: "2026-03-15".into(),
         name: "Existing Workout".into(),
@@ -881,6 +884,7 @@ async fn test_execute_conflict_detects_iso_datetime_event_dates() {
     // silently skip the conflict.
     let handler = PlanTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        moving_time: None,
         id: None,
         start_date_local: "2026-03-15T10:00:00".into(),
         name: "Existing Workout".into(),
@@ -929,6 +933,7 @@ async fn test_execute_with_both_conflicts() {
     let client = Arc::new(
         MockIntervalsClient::builder()
             .with_events(vec![Event {
+                moving_time: None,
                 id: None,
                 start_date_local: "2026-03-15".into(),
                 name: "Existing Event".into(),
@@ -959,6 +964,7 @@ async fn test_execute_with_both_conflicts() {
 async fn test_execute_with_race_anchors() {
     let handler = PlanTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        moving_time: None,
         id: None,
         start_date_local: "2026-03-15".into(),
         name: "Big Race".into(),
@@ -985,6 +991,7 @@ async fn test_execute_race_anchors_accept_iso_datetime_event_dates() {
     // date-only parsing dropped them from the period filter.
     let handler = PlanTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        moving_time: None,
         id: None,
         start_date_local: "2026-03-15T09:00:00".into(),
         name: "Big Race".into(),
@@ -1464,6 +1471,7 @@ async fn bulk_create_response_with_duplicate_ids_is_unknown_and_not_retried() {
 #[tokio::test]
 async fn oversized_bulk_response_is_unknown_and_not_retried() {
     let extra_event = Event {
+        moving_time: None,
         id: Some("unexpected-extra-event".into()),
         start_date_local: "2026-03-28".into(),
         name: "Unexpected Extra Workout".into(),

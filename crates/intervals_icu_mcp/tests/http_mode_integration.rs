@@ -37,6 +37,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn mock_event(event_id: Option<&str>) -> intervals_icu_client::Event {
     intervals_icu_client::Event {
+        moving_time: None,
         id: event_id.map(str::to_owned),
         start_date_local: "2026-03-04".to_string(),
         name: "Mock event".to_string(),

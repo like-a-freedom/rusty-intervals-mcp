@@ -213,6 +213,7 @@ mod tests {
     #[test]
     fn validate_and_prepare_event_rejects_empty_name() {
         let ev = intervals_icu_client::Event {
+            moving_time: None,
             id: None,
             start_date_local: "2026-01-19".into(),
             name: "".into(),
@@ -229,6 +230,7 @@ mod tests {
     #[test]
     fn validate_and_prepare_event_normalizes_start_date_and_defaults_workout_type() {
         let ev = intervals_icu_client::Event {
+            moving_time: None,
             id: None,
             start_date_local: "2026-01-19".into(),
             name: "Test".into(),
@@ -245,6 +247,7 @@ mod tests {
     #[test]
     fn validate_and_prepare_event_rejects_unknown_category() {
         let ev = intervals_icu_client::Event {
+            moving_time: None,
             id: None,
             start_date_local: "2026-01-19".into(),
             name: "Test".into(),
@@ -262,6 +265,7 @@ mod tests {
 
     fn make_event(id: &str, name: &str) -> intervals_icu_client::Event {
         intervals_icu_client::Event {
+            moving_time: None,
             id: Some(id.to_string()),
             start_date_local: "2026-03-01".into(),
             name: name.into(),

@@ -46,6 +46,7 @@ impl IntervalsClient for MockClient {
 
     async fn create_event(&self, _event: Event) -> Result<Event, IntervalsError> {
         Ok(Event {
+            moving_time: None,
             id: Some("test_event".to_string()),
             start_date_local: "2025-01-01".to_string(),
             name: "Test Event".to_string(),
@@ -57,6 +58,7 @@ impl IntervalsClient for MockClient {
 
     async fn get_event(&self, _event_id: &str) -> Result<Event, IntervalsError> {
         Ok(Event {
+            moving_time: None,
             id: Some("test_event".to_string()),
             start_date_local: "2025-01-01".to_string(),
             name: "Test Event".to_string(),
@@ -76,6 +78,7 @@ impl IntervalsClient for MockClient {
         _limit: Option<u32>,
     ) -> Result<Vec<Event>, IntervalsError> {
         Ok(vec![Event {
+            moving_time: None,
             id: Some("test_event".to_string()),
             start_date_local: "2025-01-01".to_string(),
             name: "Test Event".to_string(),

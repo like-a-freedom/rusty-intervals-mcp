@@ -696,3 +696,27 @@ async fn get_retries_on_429_with_shared_cooldown_while_post_does_not_retry() {
     );
     assert_eq!(post_hits.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn calendar_creation_preserves_the_approved_duration_in_seconds() {
+    let server = common::setup_mock().await;
+    let payload = serde_json::json!({"category":"WORKOUT", "name":"Easy ride", "type":"Ride",
+        "start_date_local":"2027-02-02T18:00:00", "moving_time":2700});
+    Mock::given(method("POST"))
+        .and(path("/api/v1/athlete/i111/events"))
+        .and(wiremock::matchers::body_partial_json(
+            serde_json::json!({"moving_time":2700}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&payload))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client =
+        ReqwestIntervalsClient::new(&server.uri(), "i111", SecretString::new("synthetic".into()))
+            .unwrap();
+    let created = client
+        .create_event(serde_json::from_value(payload).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(serde_json::to_value(created).unwrap()["moving_time"], 2700);
+}

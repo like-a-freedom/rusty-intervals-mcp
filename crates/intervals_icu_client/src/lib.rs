@@ -105,6 +105,9 @@ pub enum EventCategory {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
 pub struct Event {
+    /// Planned duration in seconds. Omit when the event has no duration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving_time: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_opt_string")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,

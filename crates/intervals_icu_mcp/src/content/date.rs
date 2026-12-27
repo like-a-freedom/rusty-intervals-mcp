@@ -566,6 +566,7 @@ mod tests {
 
     fn evt(id: &str, date: &str) -> Event {
         Event {
+            moving_time: None,
             id: Some(id.into()),
             start_date_local: date.into(),
             name: "Test Event".into(),

@@ -98,6 +98,7 @@ impl super::ModifyTrainingHandler {
         };
 
         validate_and_prepare_event(intervals_icu_client::Event {
+            moving_time: None,
             id: None,
             start_date_local: new_date.to_string(),
             name: new_name.to_string(),

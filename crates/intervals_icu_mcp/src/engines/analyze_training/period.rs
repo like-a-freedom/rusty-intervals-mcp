@@ -291,6 +291,7 @@ mod tests {
         let end = Utc::now().date_naive() - Duration::days(1);
         let start = end - Duration::days(2);
         let event = |id: &str, date: String| Event {
+            moving_time: None,
             id: Some(id.into()),
             start_date_local: date,
             name: "Workout".into(),

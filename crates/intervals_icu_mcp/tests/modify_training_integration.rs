@@ -176,6 +176,7 @@ impl IntervalsClient for TrackingMockClient {
 
     async fn get_event(&self, event_id: &str) -> Result<Event, IntervalsError> {
         Ok(Event {
+            moving_time: None,
             id: Some(event_id.to_string()),
             start_date_local: TrackingMockClient::relative_date(0),
             name: "Mock event".into(),

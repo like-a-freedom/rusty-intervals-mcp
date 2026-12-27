@@ -139,6 +139,7 @@ fn test_resolve_target_scope_requires_both_range_bounds() {
 fn test_dedupe_events_keeps_unique_id_and_fallback_keys() {
     let deduped = dedupe_and_sort_events(vec![
         Event {
+            moving_time: None,
             id: Some("event-1".to_string()),
             start_date_local: "2026-03-01".to_string(),
             name: "Tempo Session".to_string(),
@@ -147,6 +148,7 @@ fn test_dedupe_events_keeps_unique_id_and_fallback_keys() {
             r#type: Some("Run".to_string()),
         },
         Event {
+            moving_time: None,
             id: Some("event-1".to_string()),
             start_date_local: "2026-03-01".to_string(),
             name: "Tempo Session".to_string(),
@@ -155,6 +157,7 @@ fn test_dedupe_events_keeps_unique_id_and_fallback_keys() {
             r#type: Some("Run".to_string()),
         },
         Event {
+            moving_time: None,
             id: None,
             start_date_local: "2026-03-02".to_string(),
             name: "Strength".to_string(),
@@ -163,6 +166,7 @@ fn test_dedupe_events_keeps_unique_id_and_fallback_keys() {
             r#type: Some("Gym".to_string()),
         },
         Event {
+            moving_time: None,
             id: None,
             start_date_local: "2026-03-02".to_string(),
             name: "Strength".to_string(),
@@ -171,6 +175,7 @@ fn test_dedupe_events_keeps_unique_id_and_fallback_keys() {
             r#type: Some("Gym".to_string()),
         },
         Event {
+            moving_time: None,
             id: None,
             start_date_local: "2026-03-03".to_string(),
             name: "Long Run".to_string(),
@@ -640,6 +645,7 @@ fn test_resolve_target_scope_invalid_single_date() {
 #[test]
 fn test_event_matches_description_by_name() {
     let event = Event {
+        moving_time: None,
         id: Some("e1".to_string()),
         start_date_local: "2026-03-01".to_string(),
         name: "Tempo Run Session".to_string(),
@@ -665,6 +671,7 @@ fn test_event_matches_description_by_name() {
 #[test]
 fn test_event_matches_description_by_description() {
     let event = Event {
+        moving_time: None,
         id: Some("e1".to_string()),
         start_date_local: "2026-03-01".to_string(),
         name: "Workout".to_string(),
@@ -688,6 +695,7 @@ fn test_event_matches_description_by_description() {
 #[test]
 fn test_event_matches_description_case_insensitive() {
     let event = Event {
+        moving_time: None,
         id: Some("e1".to_string()),
         start_date_local: "2026-03-01".to_string(),
         name: "LONG RUN Z2".to_string(),
@@ -735,6 +743,7 @@ fn test_dedupe_events_empty_list() {
 fn test_dedupe_events_all_unique() {
     let events = vec![
         Event {
+            moving_time: None,
             id: Some("e1".to_string()),
             start_date_local: "2026-03-01".to_string(),
             name: "Event 1".to_string(),
@@ -743,6 +752,7 @@ fn test_dedupe_events_all_unique() {
             r#type: None,
         },
         Event {
+            moving_time: None,
             id: Some("e2".to_string()),
             start_date_local: "2026-03-02".to_string(),
             name: "Event 2".to_string(),
@@ -759,6 +769,7 @@ fn test_dedupe_events_all_unique() {
 fn test_dedupe_events_fallback_key_uses_date_name_category() {
     let events = vec![
         Event {
+            moving_time: None,
             id: None,
             start_date_local: "2026-03-01".to_string(),
             name: "Same Name".to_string(),
@@ -767,6 +778,7 @@ fn test_dedupe_events_fallback_key_uses_date_name_category() {
             r#type: None,
         },
         Event {
+            moving_time: None,
             id: None,
             start_date_local: "2026-03-01".to_string(),
             name: "Same Name".to_string(),
@@ -792,6 +804,7 @@ use std::sync::Arc;
 async fn test_modify_training_update_action_dry_run() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        moving_time: None,
         id: Some("event-123".to_string()),
         start_date_local: "2026-03-01".to_string(),
         name: "Tempo Run".to_string(),
@@ -820,6 +833,7 @@ async fn test_modify_training_update_action_dry_run() {
 async fn test_modify_training_update_action_apply() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        moving_time: None,
         id: Some("event-123".to_string()),
         start_date_local: "2026-03-01".to_string(),
         name: "Tempo Run".to_string(),
@@ -848,6 +862,7 @@ async fn test_modify_training_update_action_apply() {
 async fn missing_id_in_later_match_prevents_all_updates() {
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
         Event {
+            moving_time: None,
             id: Some("event-1".into()),
             start_date_local: "2026-03-01".into(),
             name: "Workout 1".into(),
@@ -856,6 +871,7 @@ async fn missing_id_in_later_match_prevents_all_updates() {
             r#type: None,
         },
         Event {
+            moving_time: None,
             id: None,
             start_date_local: "2026-03-01".into(),
             name: "Workout 2".into(),
@@ -890,6 +906,7 @@ async fn blank_id_in_later_match_prevents_all_updates() {
     for invalid_id in ["", "   "] {
         let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
             Event {
+                moving_time: None,
                 id: Some("event-1".into()),
                 start_date_local: "2026-03-01".into(),
                 name: "Workout 1".into(),
@@ -898,6 +915,7 @@ async fn blank_id_in_later_match_prevents_all_updates() {
                 r#type: None,
             },
             Event {
+                moving_time: None,
                 id: Some(invalid_id.into()),
                 start_date_local: "2026-03-01".into(),
                 name: "Workout 2".into(),
@@ -956,6 +974,7 @@ async fn test_modify_training_with_description_filter() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
         Event {
+            moving_time: None,
             id: Some("event-123".to_string()),
             start_date_local: "2026-03-01".to_string(),
             name: "Easy Run".to_string(),
@@ -964,6 +983,7 @@ async fn test_modify_training_with_description_filter() {
             r#type: None,
         },
         Event {
+            moving_time: None,
             id: Some("event-124".to_string()),
             start_date_local: "2026-03-01".to_string(),
             name: "Tempo Run".to_string(),
@@ -992,6 +1012,7 @@ async fn test_modify_training_with_description_filter() {
 async fn test_modify_training_description_filter_no_match() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        moving_time: None,
         id: Some("event-123".to_string()),
         start_date_local: "2026-03-01".to_string(),
         name: "Easy Run".to_string(),
@@ -1021,6 +1042,7 @@ async fn test_modify_training_update_error() {
     let client = Arc::new(
         MockIntervalsClient::builder()
             .with_events(vec![Event {
+                moving_time: None,
                 id: Some("event-123".to_string()),
                 start_date_local: "2026-03-01".to_string(),
                 name: "Tempo Run".to_string(),
@@ -1048,6 +1070,7 @@ async fn test_modify_training_range_scope() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
         Event {
+            moving_time: None,
             id: Some("event-123".to_string()),
             start_date_local: "2026-03-01".to_string(),
             name: "Run 1".to_string(),
@@ -1056,6 +1079,7 @@ async fn test_modify_training_range_scope() {
             r#type: None,
         },
         Event {
+            moving_time: None,
             id: Some("event-124".to_string()),
             start_date_local: "2026-03-02".to_string(),
             name: "Run 2".to_string(),
@@ -1297,6 +1321,7 @@ async fn test_create_training_dry_run_with_duration_mismatch_warning() {
 async fn test_delete_training_dry_run_single() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        moving_time: None,
         id: Some("event-123".to_string()),
         start_date_local: "2026-03-01".to_string(),
         name: "Tempo Run".to_string(),
@@ -1324,6 +1349,7 @@ async fn test_delete_training_dry_run_single() {
 async fn test_delete_training_apply_single() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        moving_time: None,
         id: Some("event-123".to_string()),
         start_date_local: "2026-03-01".to_string(),
         name: "Tempo Run".to_string(),
@@ -1352,6 +1378,7 @@ async fn test_delete_training_dry_run_multiple() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
         Event {
+            moving_time: None,
             id: Some("event-123".to_string()),
             start_date_local: "2026-03-01".to_string(),
             name: "Run 1".to_string(),
@@ -1360,6 +1387,7 @@ async fn test_delete_training_dry_run_multiple() {
             r#type: None,
         },
         Event {
+            moving_time: None,
             id: Some("event-124".to_string()),
             start_date_local: "2026-03-01".to_string(),
             name: "Run 2".to_string(),
@@ -1388,6 +1416,7 @@ async fn test_delete_training_with_description_filter() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
         Event {
+            moving_time: None,
             id: Some("event-123".to_string()),
             start_date_local: "2026-03-01".to_string(),
             name: "Easy Run".to_string(),
@@ -1396,6 +1425,7 @@ async fn test_delete_training_with_description_filter() {
             r#type: None,
         },
         Event {
+            moving_time: None,
             id: Some("event-124".to_string()),
             start_date_local: "2026-03-01".to_string(),
             name: "Tempo Run".to_string(),
@@ -1530,6 +1560,7 @@ async fn partial_modify_reports_progress_and_retry_does_not_restart_batch() {
         MockIntervalsClient::builder()
             .with_events(vec![
                 Event {
+                    moving_time: None,
                     id: Some("event-1".into()),
                     start_date_local: "2026-03-01".into(),
                     name: "Workout 1".into(),
@@ -1538,6 +1569,7 @@ async fn partial_modify_reports_progress_and_retry_does_not_restart_batch() {
                     r#type: None,
                 },
                 Event {
+                    moving_time: None,
                     id: Some("event-2".into()),
                     start_date_local: "2026-03-01".into(),
                     name: "Workout 2".into(),
@@ -1546,6 +1578,7 @@ async fn partial_modify_reports_progress_and_retry_does_not_restart_batch() {
                     r#type: None,
                 },
                 Event {
+                    moving_time: None,
                     id: Some("event-3".into()),
                     start_date_local: "2026-03-01".into(),
                     name: "Workout 3".into(),

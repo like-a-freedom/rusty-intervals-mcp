@@ -545,6 +545,7 @@ pub mod mock {
 
         pub fn mock_event(event_id: Option<&str>) -> Event {
             Event {
+                moving_time: None,
                 id: event_id.map(str::to_owned),
                 start_date_local: "2026-03-04".to_string(),
                 name: "Mock event".to_string(),
@@ -589,6 +590,7 @@ pub mod mock {
             Self {
                 activities: vec![Self::activity("race-1", "Mountain 50K", "2026-03-01")],
                 events: vec![Event {
+                    moving_time: None,
                     id: Some("event-race-1".to_string()),
                     start_date_local: "2026-03-01".to_string(),
                     name: "Mountain 50K Plan".to_string(),
@@ -1008,6 +1010,7 @@ pub mod mock {
                     Self::activity("race-2", "City Marathon Race", "2026-03-01"),
                 ],
                 events: vec![Event {
+                    moving_time: None,
                     id: Some("planned-race-2".to_string()),
                     start_date_local: "2026-03-01".to_string(),
                     name: "City Marathon Race Plan".to_string(),
@@ -1794,6 +1797,7 @@ pub mod mock {
 
         async fn create_event(&self, _event: Event) -> Result<Event, IntervalsError> {
             Ok(Event {
+                moving_time: None,
                 id: Some("test".to_string()),
                 start_date_local: "2026-01-01".to_string(),
                 name: "Test".to_string(),
@@ -3129,6 +3133,7 @@ mod tests {
     #[test]
     fn test_mock_with_events() {
         let e = Event {
+            moving_time: None,
             id: Some("evt-1".into()),
             start_date_local: "2026-03-21".into(),
             name: "Test".into(),
@@ -3345,6 +3350,7 @@ mod tests {
     #[tokio::test]
     async fn test_mock_get_events() {
         let e = Event {
+            moving_time: None,
             id: Some("evt-1".into()),
             start_date_local: "2026-03-21".into(),
             name: "Test".into(),
@@ -3439,6 +3445,7 @@ mod tests {
     async fn test_mock_create_event() {
         let client = MockIntervalsClient::default();
         let e = Event {
+            moving_time: None,
             id: None,
             start_date_local: "2026-03-21".into(),
             name: "New".into(),

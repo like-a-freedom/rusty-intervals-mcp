@@ -72,6 +72,7 @@ impl IntervalsClient for E2eMockClient {
     ) -> Result<Vec<intervals_icu_client::Event>, intervals_icu_client::IntervalsError> {
         Ok(vec![
             intervals_icu_client::Event {
+                moving_time: None,
                 id: Some("ev-1".to_string()),
                 start_date_local: "2026-03-15".to_string(),
                 name: "Planned Run".to_string(),
@@ -80,6 +81,7 @@ impl IntervalsClient for E2eMockClient {
                 r#type: None,
             },
             intervals_icu_client::Event {
+                moving_time: None,
                 id: Some("ev-2".to_string()),
                 start_date_local: "2026-03-17".to_string(),
                 name: "Planned Intervals".to_string(),
@@ -102,6 +104,7 @@ impl IntervalsClient for E2eMockClient {
         event_id: &str,
     ) -> Result<intervals_icu_client::Event, intervals_icu_client::IntervalsError> {
         Ok(intervals_icu_client::Event {
+            moving_time: None,
             id: Some(event_id.to_string()),
             start_date_local: "2026-03-15".to_string(),
             name: "Mock".to_string(),

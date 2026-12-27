@@ -131,6 +131,7 @@ mod tests {
     fn build_calendar_event_rows_basic() {
         let events = [
             Event {
+                moving_time: None,
                 id: Some("1".into()),
                 start_date_local: "2026-03-23T10:00:00".into(),
                 name: "Morning Ride".into(),
@@ -139,6 +140,7 @@ mod tests {
                 r#type: None,
             },
             Event {
+                moving_time: None,
                 id: Some("2".into()),
                 start_date_local: "2026-03-24".into(),
                 name: "Rest Day".into(),
