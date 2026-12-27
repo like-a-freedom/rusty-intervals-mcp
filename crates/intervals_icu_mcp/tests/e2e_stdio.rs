@@ -382,7 +382,7 @@ async fn stdio_journals_plan_writes_before_reading_optional_assignment_context()
     Mock::given(method("GET"))
         .and(path("/api/v1/athlete/i111/training-plan"))
         .respond_with(ResponseTemplate::new(403))
-        .expect(2)
+        .expect(3)
         .mount(&upstream)
         .await;
     let service = ()
@@ -396,11 +396,24 @@ async fn stdio_journals_plan_writes_before_reading_optional_assignment_context()
         )
         .await
         .unwrap();
-    let input = json!({
+    let mut input = json!({
         "period_start":"2026-12-07","period_end":"2026-12-13",
         "adaptive":false,"idempotency_token":"planning-with-context-failure"
     });
-    for _ in 0..2 {
+    input["dry_run"] = json!(true);
+    let preview = service
+        .call_tool(
+            CallToolRequestParams::new("plan_training")
+                .with_arguments(input.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    input["preview_id"] = preview["metadata"]["preview_id"].clone();
+    assert!(input["preview_id"].is_string(), "{preview}");
+    input["dry_run"] = json!(false);
+    for replayed in [false, true] {
         let report = service
             .call_tool(
                 CallToolRequestParams::new("plan_training")
@@ -411,6 +424,7 @@ async fn stdio_journals_plan_writes_before_reading_optional_assignment_context()
             .structured_content
             .unwrap();
         assert_eq!(report["metadata"]["events_created"], 4);
+        assert_eq!(report["metadata"]["replayed"], replayed);
         assert_eq!(
             report["metadata"]["plan_assignment"]["status"],
             "unavailable"
@@ -427,6 +441,7 @@ async fn stdio_journals_plan_writes_before_reading_optional_assignment_context()
     assert_eq!(
         receipts,
         [
+            "/api/v1/athlete/i111/training-plan",
             "/api/v1/athlete/i111/events/bulk",
             "/api/v1/athlete/i111/training-plan",
             "/api/v1/athlete/i111/training-plan",
@@ -438,7 +453,7 @@ async fn stdio_journals_plan_writes_before_reading_optional_assignment_context()
 fn mutation_call(token: &str) -> CallToolRequestParams {
     CallToolRequestParams::new("modify_training").with_arguments(
         serde_json::json!({
-            "action": "create", "new_date": "2026-01-01", "new_name": "Run",
+            "action": "create", "new_type":"Run", "new_date": "2026-01-01", "new_name": "Run",
             "idempotency_token": token
         })
         .as_object()
@@ -554,7 +569,7 @@ async fn stdio_restart_blocks_a_mutation_interrupted_before_or_after_dispatch() 
             "modify_training",
             "POST",
             "/api/v1/athlete/i111/events",
-            serde_json::json!({"action":"create", "new_date":"2026-01-01", "new_name":"Run", "idempotency_token":"interrupted"}),
+            serde_json::json!({"action":"create", "new_type":"Run", "new_date":"2026-01-01", "new_name":"Run", "idempotency_token":"interrupted"}),
             1,
         ),
     ] {
@@ -1603,6 +1618,16 @@ async fn stdio_replays_threshold_only_and_blocks_an_unavailable_history_apply() 
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
             {"id":12,"types":["Run"],"threshold_aet_hr":150,"lthr":170}
         ])))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&mcp.upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/sport-settings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id":12,"types":["Run"],"threshold_aet_hr":155,"lthr":175}
+        ])))
+        .expect(1)
         .mount(&mcp.upstream)
         .await;
     Mock::given(method("PUT"))
@@ -1637,13 +1662,12 @@ async fn stdio_replays_threshold_only_and_blocks_an_unavailable_history_apply() 
     );
     let mut preview = input.clone();
     preview["dry_run"] = json!(true);
-    assert!(
-        call(preview)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("dry_run is not supported")
+    let preview = call(preview).await.unwrap().structured_content.unwrap();
+    assert_eq!(
+        preview["metadata"]["threshold_update"]["history_apply"],
+        "unavailable"
     );
+    assert!(preview["metadata"]["preview_id"].is_null());
     let blocked = call(input.clone())
         .await
         .unwrap()
@@ -2661,7 +2685,7 @@ async fn e2e_stdio_emits_progress_notifications_and_honors_cancellation() {
                 "target_type": "period",
                 "period_start": "2026-12-01",
                 "period_end": "2026-12-10",
-                "analysis_type": "summary"
+                "analysis_type": "detailed"
             })
             .as_object()
             .unwrap()
@@ -3360,4 +3384,57 @@ async fn stdio_discovery_matches_the_active_catalog_and_redacts_conditional_fiel
         }
         client.cancel().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn stdio_coaching_workflows_explain_confirmation_and_uncertain_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let upstream = MockServer::start().await;
+    let cmd = stdio_command(&dir.path().join("skills.db"), &upstream.uri(), "i111");
+    let service = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
+    for (skill, file, terms) in [
+        (
+            "manage-profile",
+            "SKILL.md",
+            &["coaching_context", "operation_status", "update_wellness"][..],
+        ),
+        (
+            "manage-profile",
+            "references/thresholds.md",
+            &["sport_settings_id", "preview_id", "apply_to_activities"],
+        ),
+        (
+            "manage-gear",
+            "references/gear.md",
+            &["operation_status", "unverified"],
+        ),
+        (
+            "annotate-activity",
+            "SKILL.md",
+            &["icu_rpe", "feel", "mark_done_event_id"],
+        ),
+        (
+            "annotate-activity",
+            "references/lactate.md",
+            &["preview_id", "operation_status"],
+        ),
+        (
+            "raw-data",
+            "references/query.md",
+            &["conditional_fields", "RPE"],
+        ),
+    ] {
+        let uri = format!("skill://intervals-{skill}/{file}");
+        let result = service
+            .read_resource(ReadResourceRequestParams::new(&uri))
+            .await
+            .unwrap();
+        let ResourceContents::TextResourceContents { text, .. } = &result.contents[0] else {
+            panic!("expected markdown")
+        };
+        for term in terms {
+            assert!(text.contains(term), "{uri} should explain {term}");
+        }
+    }
+    service.cancel().await.unwrap();
 }

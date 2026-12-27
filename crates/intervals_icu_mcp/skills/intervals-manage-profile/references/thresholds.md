@@ -1,7 +1,23 @@
-# Threshold updates
+# Changes and scope
 
-Read current thresholds and their source. Confirm the new AeT and LT heart rates (informed by recent lab or blood lactate step sessions read via `analyze_training`, when available) and whether historical activities should be recalculated.
+For a supported update, start with `dry_run: true` and a unique `idempotency_token`. Show the proposed changes, then wait for approval. Keep the arguments and token, add the returned `preview_id` and set `dry_run: false`. With `stale_preview` start over with a new token. Never treat a completed journal entry as proof of the saved fields.
 
-`update_thresholds` requires an `idempotency_token` and does not support `dry_run`. `apply_to_activities` defaults to true: set it explicitly to the authorized scope. If historical application is unavailable, the request makes no changes; do not silently substitute a threshold-only update.
+## Heart rate
 
-Reuse the same token and identical parameters for an ordinary retry. Reconcile uncertain outcomes before another write. Read the profile after success and report threshold persistence separately from any historical recalculation.
+Choose `sport_type` or `sport_settings_id` from the athlete's actual settings. If several settings match, ask which to use. Check all sports sharing the selected setting. Confirm `new_aet_hr` and `new_lt_hr` in bpm, plus `thresholds_source` (manual or lab_test). A workout estimate alone cannot authorize an update.
+
+Set `apply_to_activities` explicitly. Its default is true. When history application is unavailable, no thresholds change. Ask before switching to false. Check `threshold_update` for the separate readbacks of AeT and LT and the history outcome. Missing values remain unknown.
+
+## Daily report
+
+Use the athlete's local YYYY-MM-DD and only the fields they reported in `wellness`. Scores range from 1 to 4. Sleep duration uses `sleepSecs`. Confirm the meaning of any ambiguous rating. Report the readback verdict separately from acceptance.
+
+## Calendar context
+
+Save only an expressly agreed rule. Use `modify_training` to preview a NOTE with `new_name` exactly `Coaching context`, effective date in `new_date` and this kind of JSON string in `new_description`.
+
+```json
+{"kind":"availability","value":"No Friday sessions","confirmed_on":"2026-12-01","valid_until":"2026-12-18"}
+```
+
+Use one of goal, availability, constraint, preference, phase or race_priority. Limit the value to 512 UTF-8 bytes and validity to 365 days from the note date. Read back `coaching_context` on the effective date. If rules disagree, ask the athlete before planning.

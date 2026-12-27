@@ -1,7 +1,7 @@
 # Gear changes
 
-List gear before a write. Confirm the intended name and type for addition. Retirement matches the gear name without case sensitivity; resolve duplicate names before calling it.
+List the inventory first. Confirm the new name and type for `add`. For `retire` confirm the exact item. A name match ignores case. Stop on duplicates. Retirement leaves activity history intact.
 
-`add` and `retire` require an `idempotency_token` and do not support `dry_run`. Keep the token stable for identical retries. Gear writes do not have the same durable SQLite journal coverage as calendar and threshold writes: after an ambiguous failure, list gear and reconcile before retrying.
+Neither write supports dry_run. Ask for approval before calling. Use one `idempotency_token` per change. The standard server journals gear writes. For a lost response check `manage_profile` with `action: "operation_status"` and the original token, then list gear again.
 
-Retirement marks equipment retired; it does not delete activity history. List again after success and report the confirmed change.
+Treat an unverified response or a missing ID as unresolved. Check the saved item and retirement date. Avoid a second add when the first may already have succeeded.
