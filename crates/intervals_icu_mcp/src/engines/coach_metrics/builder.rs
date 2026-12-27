@@ -3,7 +3,7 @@ use crate::engines::traits::RecoveryMetricsBuilder;
 use intervals_icu_client::IntervalsError;
 use serde_json::Value;
 
-use super::{parse_fitness_metrics, parse_wellness_metrics};
+use super::parse_fitness_metrics;
 
 pub struct CoachMetricsBuilder;
 
@@ -24,7 +24,10 @@ impl RecoveryMetricsBuilder for CoachMetricsBuilder {
         }
 
         if let Some(wellness_value) = wellness {
-            context.metrics.wellness = parse_wellness_metrics(Some(wellness_value));
+            context.metrics.wellness = super::parse::parse_wellness_metrics_for_date(
+                Some(wellness_value),
+                chrono::Local::now().date_naive(),
+            );
         }
 
         Ok(context)

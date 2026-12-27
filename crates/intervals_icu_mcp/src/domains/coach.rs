@@ -167,6 +167,12 @@ pub struct DailyWellnessEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct WellnessMetrics {
+    /// Last dated wellness observation, independent of fetch time.
+    #[serde(default)]
+    pub latest_observed_date: Option<String>,
+    /// Date used to select the seven calendar days of current evidence.
+    #[serde(default)]
+    pub recent_as_of: Option<String>,
     pub avg_sleep_hours: Option<f64>,
     pub avg_resting_hr: Option<f64>,
     pub avg_hrv: Option<f64>,

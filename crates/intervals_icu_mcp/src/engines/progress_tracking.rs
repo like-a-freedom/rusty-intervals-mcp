@@ -16,10 +16,10 @@ use crate::engines::coach_metrics::parse::{
 };
 use crate::engines::coach_metrics::{
     compute_acwr, compute_lnrmssd_rollup, compute_monotony, compute_strain, compute_tid_entropy,
-    extract_ctl_series, extract_hrv_series, parse_wellness_metrics,
+    extract_ctl_series, extract_hrv_series,
 };
 use crate::engines::coach_metrics_constants::{HRV_KEYS, RESTING_HR_KEYS};
-use crate::engines::shared::{compute_zone_distribution, parse_activity_date};
+use crate::engines::shared::{aggregate_five_zone_seconds, parse_activity_date};
 
 const DEFAULT_TID_DRIFT_DELTA_THRESHOLD: f64 = 0.15;
 const TID_WINDOW_WEEKS: usize = 4;
@@ -76,7 +76,9 @@ pub fn derive_ctl_series_from_activity_loads(
     let derivation_window = AnalysisWindow::new(first_activity_date, window.end_date);
     let activity_refs = activities.iter().collect::<Vec<_>>();
     let daily_loads = build_daily_load_series(&activity_refs, activity_details, &derivation_window);
-    if daily_loads.activities_with_load == 0 {
+    if daily_loads.activities_with_load == 0
+        || daily_loads.activities_with_load < daily_loads.activities_total
+    {
         return None;
     }
 
@@ -128,7 +130,8 @@ fn build_weekly_zone_distributions_in_window(
 
         let Some((z1, z2, z3)) = detail
             .get("icu_zone_times")
-            .and_then(compute_zone_distribution)
+            .and_then(aggregate_five_zone_seconds)
+            .map(|zones| (zones[0] + zones[1], zones[2], zones[3] + zones[4]))
         else {
             continue;
         };
@@ -161,18 +164,24 @@ fn build_weekly_zone_distributions_in_window(
             if samples.is_empty() {
                 return (0.0, 0.0, 0.0);
             }
-            let n = samples.len() as f64;
-            let z1 = samples.iter().map(|sample| sample.0).sum::<f64>() / n;
-            let z2 = samples.iter().map(|sample| sample.1).sum::<f64>() / n;
-            let z3 = samples.iter().map(|sample| sample.2).sum::<f64>() / n;
-            (z1, z2, z3)
+            let z1 = samples.iter().map(|sample| sample.0).sum::<f64>();
+            let z2 = samples.iter().map(|sample| sample.1).sum::<f64>();
+            let z3 = samples.iter().map(|sample| sample.2).sum::<f64>();
+            let total = z1 + z2 + z3;
+            (z1 / total, z2 / total, z3 / total)
         })
         .collect()
 }
 
 pub fn compute_tid_drift(weekly: &[(f64, f64, f64)]) -> TidDriftMetrics {
     if weekly.len() < MIN_WEEKS_FOR_TID_DRIFT {
-        return TidDriftMetrics::default();
+        return TidDriftMetrics {
+            weekly_samples: weekly
+                .iter()
+                .filter(|(z1, z2, z3)| z1 + z2 + z3 > 0.0)
+                .count(),
+            ..Default::default()
+        };
     }
 
     let Some(entropies) = weekly[weekly.len() - MIN_WEEKS_FOR_TID_DRIFT..]
@@ -180,7 +189,13 @@ pub fn compute_tid_drift(weekly: &[(f64, f64, f64)]) -> TidDriftMetrics {
         .map(|(z1, z2, z3)| compute_tid_entropy(*z1, *z2, *z3))
         .collect::<Option<Vec<_>>>()
     else {
-        return TidDriftMetrics::default();
+        return TidDriftMetrics {
+            weekly_samples: weekly
+                .iter()
+                .filter(|(z1, z2, z3)| z1 + z2 + z3 > 0.0)
+                .count(),
+            ..Default::default()
+        };
     };
 
     let (prior, recent) = entropies.split_at(TID_WINDOW_WEEKS);
@@ -202,9 +217,9 @@ pub fn compute_tid_drift(weekly: &[(f64, f64, f64)]) -> TidDriftMetrics {
         entropy_recent_4w: Some(recent_mean),
         entropy_prior_4w: Some(prior_mean),
         drift_state: if delta <= -drift_band {
-            TidDriftState::Converging
+            TidDriftState::MoreConcentrated
         } else if delta >= drift_band {
-            TidDriftState::Polarizing
+            TidDriftState::MoreEven
         } else {
             TidDriftState::Stable
         },
@@ -233,7 +248,8 @@ pub fn match_hypotheses(report: &ProgressReport) -> Vec<ProgressHypothesis> {
             report
                 .monotony
                 .is_some_and(|value| value < MONOTONY_HIGH_THRESHOLD),
-            matches!(report.tid_drift.drift_state, TidDriftState::Stable),
+            report.tid_drift.supported
+                && matches!(report.tid_drift.drift_state, TidDriftState::Stable),
         ],
         &[0.35, 0.25, 0.20, 0.20],
     );
@@ -265,7 +281,10 @@ pub fn match_hypotheses(report: &ProgressReport) -> Vec<ProgressHypothesis> {
             report
                 .monotony
                 .is_some_and(|value| value >= MONOTONY_HIGH_THRESHOLD),
-            matches!(report.tid_drift.drift_state, TidDriftState::Converging),
+            matches!(
+                report.tid_drift.drift_state,
+                TidDriftState::MoreConcentrated
+            ),
             report.tid_drift.dominant_zone == Some(2),
         ],
         &[0.30, 0.25, 0.25, 0.20],
@@ -447,9 +466,21 @@ pub fn build_progress_report_with_ctl_fallback(
     };
 
     let acwr = compute_acwr(&daily_load_values);
+    let complete_load = daily_load_series.activities_total > 0
+        && daily_load_series.activities_total == daily_load_series.activities_with_load;
+    report.warnings.push(format!(
+        "Load coverage: {}/{} recorded sessions have observed load in {}..{}.",
+        daily_load_series.activities_with_load,
+        daily_load_series.activities_total,
+        window.start_date,
+        window.end_date
+    ));
+    let acwr = if complete_load { acwr } else { None };
     report.acwr_ratio = acwr.as_ref().map(|metrics| metrics.ratio);
     report.acwr_state = acwr.as_ref().map(|metrics| metrics.state.clone());
-    report.monotony = compute_monotony(trailing_7d);
+    report.monotony = complete_load
+        .then(|| compute_monotony(trailing_7d))
+        .flatten();
     report.strain = report
         .monotony
         .map(|monotony| compute_strain(trailing_7d, monotony));
@@ -460,7 +491,10 @@ pub fn build_progress_report_with_ctl_fallback(
             .push("Daily load history too short for ACWR.".into());
     }
 
-    let wellness_metrics = parse_wellness_metrics(Some(wellness));
+    let wellness_metrics = crate::engines::coach_metrics::parse::parse_wellness_metrics_for_date(
+        Some(wellness),
+        window.end_date,
+    );
     report.hrv_ratio = wellness_metrics
         .as_ref()
         .and_then(|metrics| metrics.hrv_ratio);

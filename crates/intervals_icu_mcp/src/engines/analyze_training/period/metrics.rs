@@ -7,13 +7,13 @@ use crate::engines::coach_metrics::{
     TrendSnapshot, aggregate_period_etvs, compute_consistency_index, compute_heat_metrics_7d,
     compute_ndli_7d, compute_wdr_7d_rollup, derive_espe_metrics, derive_trend_metrics,
     derive_volume_metrics, enrich_anchors_from_activity, extract_sportinfo_anchors,
-    parse_api_load_snapshot, parse_polarisation_from_api,
+    parse_api_load_snapshot,
 };
 use crate::engines::endurance_evidence::{CyclingSessionInput, compute_endurance_evidence};
 use crate::engines::fitness_context::FitnessContext;
 use crate::engines::metric_streams::parse_metric_streams;
 use crate::engines::shared::parse_activity_date;
-use intervals_icu_client::{ActivitySummary, Event, EventCategory};
+use intervals_icu_client::{ActivitySummary, Event};
 
 /// Inputs used to derive the coach metrics for one period.
 pub(super) struct PeriodMetricContext<'a> {
@@ -102,12 +102,17 @@ impl PeriodMetricContext<'_> {
             self.period_ids,
         ));
 
-        if let Some(last_id) = self.period_ids.last()
-            && let Some(last_detail) = self.fetched.activity_details.get(last_id)
-        {
-            context.metrics.polarisation =
-                parse_polarisation_from_api(Some(last_detail), last_detail.get("icu_zone_times"));
-        }
+        let distributions = crate::engines::coach_metrics::tid::aggregate_intensity(
+            self.period,
+            &self.fetched.activity_details,
+        );
+        context.metrics.polarisation = distributions
+            .first()
+            .filter(|_| distributions.len() == 1)
+            .and_then(|distribution| distribution.shares)
+            .and_then(|[easy, threshold, high]| {
+                crate::engines::coach_metrics::compute_polarisation(easy, threshold, high)
+            });
     }
 
     /// Populate ESPE, endurance evidence, WDRM, and ETVS metrics.
@@ -158,14 +163,16 @@ impl PeriodMetricContext<'_> {
 
     /// Populate consistency, alerts, and guidance from the derived metrics.
     pub(super) fn populate_consistency_and_guidance(&self, context: &mut CoachContext) {
-        let planned_count = self
-            .calendar_events
-            .iter()
-            .filter(|event| matches!(event.category, EventCategory::Workout))
-            .count();
+        let facts = crate::engines::analysis_fetch::period_facts(
+            self.period,
+            self.calendar_events,
+            &self.fetched.activity_details,
+            self.window,
+            chrono::Local::now().date_naive(),
+        );
         context.metrics.consistency = Some(compute_consistency_index(
-            self.period_snapshot.activity_count,
-            planned_count,
+            facts.adherence.linked,
+            facts.adherence.due,
         ));
 
         context.alerts = crate::engines::coach_guidance::build_alerts(&context.metrics);

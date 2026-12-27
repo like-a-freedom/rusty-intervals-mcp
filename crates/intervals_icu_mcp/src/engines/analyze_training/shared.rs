@@ -248,6 +248,7 @@ pub(crate) fn sport_presentation(workout_detail: Option<&Value>) -> SportPresent
 
 /// Aggregated data for one side of a comparison.
 pub struct PeriodStats {
+    pub(crate) facts: Option<crate::engines::analysis_fetch::PeriodFacts>,
     pub snapshot: crate::engines::coach_metrics::TrendSnapshot,
     pub window_days: i64,
     pub activities: Vec<ActivitySummary>,

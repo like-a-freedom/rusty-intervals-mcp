@@ -87,24 +87,7 @@ pub(crate) async fn fetch_period_stats_with_context(
 
     let period = filter_activities_by_range(&fetched.activities, &start_date, &end_date);
 
-    let planned_count =
-        filter_events_by_range(&fetched.calendar_events, &start_date, &end_date).len();
-
-    if period.is_empty() {
-        return Ok(PeriodStats {
-            snapshot: crate::engines::coach_metrics::TrendSnapshot {
-                activity_count: 0,
-                total_time_secs: 0,
-                total_distance_m: 0.0,
-                total_elevation_m: 0.0,
-            },
-            window_days: window.window_days(),
-            activities: Vec::new(),
-            activity_details: fetched.activity_details,
-            planned_count,
-            etvs: None,
-        });
-    }
+    let events = filter_events_by_range(&fetched.calendar_events, &start_date, &end_date);
 
     let period = if let Some(filter) = workout_type {
         period
@@ -138,7 +121,16 @@ pub(crate) async fn fetch_period_stats_with_context(
 
     let etvs = aggregate_period_etvs(&period, &activity_details);
 
+    let facts = crate::engines::analysis_fetch::period_facts(
+        &period,
+        &events,
+        &activity_details,
+        &window,
+        chrono::Local::now().date_naive(),
+    );
+    let planned_count = facts.adherence.due;
     Ok(PeriodStats {
+        facts: Some(facts),
         snapshot,
         window_days: window.window_days(),
         activities: period.into_iter().cloned().collect(),
@@ -218,11 +210,11 @@ pub async fn analyze_period_with_context(
         period
     };
 
-    if period.is_empty() {
+    if period.is_empty() && calendar_events.is_empty() {
         return Ok(AnalyzeReport::PeriodEmpty {
             start: request.start,
             end: request.end,
-            events: calendar_events.into_iter().cloned().collect(),
+            events: Vec::new(),
         });
     }
 

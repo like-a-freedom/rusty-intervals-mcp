@@ -92,7 +92,10 @@ pub fn build_daily_load_series(
     let mut source_counts = BTreeMap::new();
 
     for activity in activities {
-        if let Some(activity_date) = parse_activity_date(&activity.start_date_local) {
+        if let Some(activity_date) = parse_activity_date(&activity.start_date_local)
+            && activity_date >= window.start_date
+            && activity_date <= window.end_date
+        {
             activities_total += 1;
             if let Some(observation) = activity_load(activity, details.get(&activity.id)) {
                 activities_with_load += 1;

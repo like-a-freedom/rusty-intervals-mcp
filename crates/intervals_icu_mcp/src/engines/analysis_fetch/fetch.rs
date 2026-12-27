@@ -1,3 +1,4 @@
+#[cfg(test)]
 use std::collections::HashSet;
 
 use chrono::NaiveDate;
@@ -53,6 +54,7 @@ pub async fn fetch_calendar_events_between(
     Ok(dedupe_and_sort_events(events))
 }
 
+#[cfg(test)]
 pub(crate) fn parse_planned_workout(
     event: &Value,
     known_activity_ids: &HashSet<String>,
@@ -130,11 +132,6 @@ pub async fn fetch_period_data_with_context(
             .is_some_and(|date| date >= required_start && date <= required_end)
     });
 
-    let known_activity_ids = activities
-        .iter()
-        .map(|activity| activity.id.clone())
-        .collect::<HashSet<_>>();
-
     let mut fetched = FetchedAnalysisData {
         activities,
         ..Default::default()
@@ -142,7 +139,6 @@ pub async fn fetch_period_data_with_context(
 
     let today = chrono::Utc::now().date_naive();
     let mut calendar_events = Vec::new();
-    let mut upcoming_workouts_payload: Option<Value> = None;
 
     if request.window.start_date <= today {
         let days_back = (today - request.window.start_date).num_days() as i32;
@@ -166,7 +162,6 @@ pub async fn fetch_period_data_with_context(
                         FetchError::ClientError(format!("Failed to decode upcoming events: {}", e))
                     })?;
                 calendar_events.append(&mut parsed);
-                upcoming_workouts_payload = Some(upcoming);
             }
             Err(e) if e.is_rate_limited() => {
                 fetched.fetch_warnings.push(upcoming_rate_limit_warning());
@@ -237,22 +232,6 @@ pub async fn fetch_period_data_with_context(
             fetched.fetch_warnings.push(format!(
                 "{failed_detail_count} of {requested_detail_count} activity details unavailable{reason_suffix}; period totals remain available, but HR, zones, TSS, and load-derived metrics may be partial"
             ));
-        }
-    }
-
-    if let Some(upcoming_workouts) = upcoming_workouts_payload.as_ref()
-        && let Some(events) = upcoming_workouts.as_array()
-    {
-        for event in events {
-            if event.get("category").and_then(Value::as_str) != Some("WORKOUT") {
-                continue;
-            }
-            if let Some((activity, detail)) = parse_planned_workout(event, &known_activity_ids) {
-                if request.include_activity_details {
-                    fetched.activity_details.insert(activity.id.clone(), detail);
-                }
-                fetched.activities.push(activity);
-            }
         }
     }
 

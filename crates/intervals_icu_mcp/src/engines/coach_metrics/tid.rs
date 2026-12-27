@@ -5,6 +5,72 @@ use serde_json::Value;
 
 use super::helpers::get_number;
 
+/// Time-weighted intensity evidence for one upstream sport and zone source.
+#[derive(Debug, Clone, serde::Serialize, Default)]
+pub(crate) struct IntensityDistribution {
+    pub sport: String,
+    pub method: &'static str,
+    pub zone_source: &'static str,
+    pub approximation: &'static str,
+    pub activities_total: usize,
+    pub activities_with_zones: usize,
+    pub observed_seconds: f64,
+    pub recorded_seconds: f64,
+    pub shares: Option<[f64; 3]>,
+    #[serde(skip)]
+    seconds: [f64; 3],
+}
+
+pub(crate) fn aggregate_intensity(
+    activities: &[&intervals_icu_client::ActivitySummary],
+    details: &std::collections::HashMap<String, Value>,
+) -> Vec<IntensityDistribution> {
+    let mut groups = std::collections::BTreeMap::<String, IntensityDistribution>::new();
+    for activity in activities {
+        let detail = details.get(&activity.id);
+        let sport = detail
+            .and_then(|d| d.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let group = groups
+            .entry(sport.to_owned())
+            .or_insert_with(|| IntensityDistribution {
+                sport: sport.to_owned(),
+                method: "time_in_zone_seconds",
+                zone_source: "icu_zone_times",
+                approximation: "zone_numbers_mapped_to_three_zones_thresholds_not_verified",
+                ..Default::default()
+            });
+        group.activities_total += 1;
+        group.recorded_seconds += detail
+            .and_then(|d| d.get("moving_time"))
+            .and_then(Value::as_f64)
+            .or(activity.moving_time.map(f64::from))
+            .filter(|n| n.is_finite() && *n > 0.0)
+            .unwrap_or_default();
+        if let Some(zones) = detail
+            .and_then(|d| d.get("icu_zone_times"))
+            .and_then(crate::engines::shared::aggregate_five_zone_seconds)
+        {
+            group.activities_with_zones += 1;
+            let seconds = [zones[0] + zones[1], zones[2], zones[3] + zones[4]];
+            for (total, value) in group.seconds.iter_mut().zip(seconds) {
+                *total += value;
+            }
+        }
+    }
+    groups
+        .into_values()
+        .map(|mut group| {
+            group.observed_seconds = group.seconds.iter().sum();
+            if group.observed_seconds > 0.0 {
+                group.shares = Some(group.seconds.map(|n| n / group.observed_seconds));
+            }
+            group
+        })
+        .collect()
+}
+
 pub fn compute_tid_entropy(z1_pct: f64, z2_pct: f64, z3_pct: f64) -> Option<f64> {
     let total = z1_pct + z2_pct + z3_pct;
     if total <= f64::EPSILON {

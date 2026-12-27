@@ -7,3 +7,5 @@ Compare HRV with its personal baseline, sleep, resting HR, load and athlete feed
 For another date, use dated training and wellness evidence. `assess_recovery` always evaluates the current window. State what cannot be reconstructed.
 
 Return the supported recommendation, the evidence that could change it and practical session guardrails. Calendar changes require separate authorization.
+
+Read `metadata.facts.status` before interpreting readiness. `insufficient_data` cannot authorize training. Inspect the seven-calendar-day coverage and last observation date. Absence of detected alerts is limited to the available evidence. Ask the one follow-up that can change the decision.

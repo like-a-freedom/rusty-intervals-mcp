@@ -5,7 +5,9 @@ use crate::domains::coach::{ConsistencyMetrics, PolarisationMetrics, TrendMetric
 use crate::domains::load::{ComparableLoadSeries, LoadSource};
 use crate::engines::analysis::LikeForLikeComparison;
 use crate::engines::cp_regression::CpResult;
-use intervals_icu_client::{ActivitySummary, Event};
+#[cfg(test)]
+use intervals_icu_client::ActivitySummary;
+use intervals_icu_client::Event;
 
 pub(crate) fn period_no_activities_blocks(
     start: &str,
@@ -152,7 +154,12 @@ pub(crate) fn tid_distribution_block(
 ) -> ContentBlock {
     let mut tid_lines = vec!["Training Intensity Distribution".to_string()];
     tid_lines.push(format!("  TID Model: {}", tid_model));
-    tid_lines.push(format!("  Z1: {:.1}%  Z2: {:.1}%  Z3: {:.1}%", z1, z2, z3));
+    tid_lines.push(format!(
+        "  Z1: {:.1}%  Z2: {:.1}%  Z3: {:.1}%",
+        z1 * 100.0,
+        z2 * 100.0,
+        z3 * 100.0
+    ));
     if let Some(pi_val) = pi {
         tid_lines.push(format!("  Polarization Index: {:.3}", pi_val));
     }
@@ -344,6 +351,7 @@ pub(crate) fn build_load_data_quality_section(series: &ComparableLoadSeries) -> 
     ContentBlock::markdown(lines.join("\n"))
 }
 
+#[cfg(test)]
 pub(crate) fn planned_workout_date_cell(activity: &ActivitySummary) -> String {
     activity
         .start_date_local

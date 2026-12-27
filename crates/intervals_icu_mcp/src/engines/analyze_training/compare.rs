@@ -110,11 +110,21 @@ pub async fn compare_periods_with_context(
     );
 
     let later_consistency = compute_consistency_index(
-        later_stats.snapshot.activity_count,
+        later_stats
+            .facts
+            .as_ref()
+            .map_or(later_stats.snapshot.activity_count, |facts| {
+                facts.adherence.linked
+            }),
         later_stats.planned_count,
     );
     let earlier_consistency = compute_consistency_index(
-        earlier_stats.snapshot.activity_count,
+        earlier_stats
+            .facts
+            .as_ref()
+            .map_or(earlier_stats.snapshot.activity_count, |facts| {
+                facts.adherence.linked
+            }),
         earlier_stats.planned_count,
     );
 
@@ -223,6 +233,7 @@ mod compare_tests {
     #[test]
     fn test_requested_metric_value_volume() {
         let stats = PeriodStats {
+            facts: None,
             snapshot: crate::engines::coach_metrics::TrendSnapshot {
                 activity_count: 5,
                 total_time_secs: 18000,
@@ -243,6 +254,7 @@ mod compare_tests {
     #[test]
     fn test_requested_metric_value_pace() {
         let stats = PeriodStats {
+            facts: None,
             snapshot: crate::engines::coach_metrics::TrendSnapshot {
                 activity_count: 3,
                 total_time_secs: 7200,
@@ -268,6 +280,7 @@ mod compare_tests {
         let mut details = std::collections::HashMap::new();
         details.insert("a1".to_string(), serde_json::json!({"tss": 100.0}));
         let stats = PeriodStats {
+            facts: None,
             snapshot: crate::engines::coach_metrics::TrendSnapshot {
                 activity_count: 1,
                 total_time_secs: 3600,
@@ -289,6 +302,7 @@ mod compare_tests {
         let mut details = std::collections::HashMap::new();
         details.insert("a1".to_string(), serde_json::json!({"training_load": 70.0}));
         let stats = PeriodStats {
+            facts: None,
             snapshot: crate::engines::coach_metrics::TrendSnapshot {
                 activity_count: 1,
                 total_time_secs: 3600,
@@ -315,6 +329,7 @@ mod compare_tests {
             serde_json::json!({"icu_training_load": 88.0, "training_load": 65.0, "tss": 73.0}),
         );
         let stats = PeriodStats {
+            facts: None,
             snapshot: crate::engines::coach_metrics::TrendSnapshot {
                 activity_count: 1,
                 total_time_secs: 3600,
@@ -346,6 +361,7 @@ mod compare_tests {
     #[test]
     fn test_build_period_summary_basic() {
         let stats = PeriodStats {
+            facts: None,
             snapshot: crate::engines::coach_metrics::TrendSnapshot {
                 activity_count: 10,
                 total_time_secs: 36000,

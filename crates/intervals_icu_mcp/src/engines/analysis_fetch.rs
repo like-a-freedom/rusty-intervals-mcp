@@ -1,3 +1,5 @@
+mod adherence;
+pub(crate) use adherence::{PeriodFacts, period_facts};
 use std::collections::HashMap;
 
 use intervals_icu_client::{ActivityMessage, ActivitySummary, Event};

@@ -1,11 +1,9 @@
 use super::presentation::*;
 use crate::content::date::data_availability_block;
 use crate::domains::coach::CoachContext;
-use crate::engines::analysis_fetch::{FetchedAnalysisData, extract_activity_load};
 use crate::engines::analyze_training::shared::*;
-use crate::engines::interval_analysis::is_planned_workout_id;
 use crate::intents::{ContentBlock, IntentOutput};
-use intervals_icu_client::{ActivitySummary, Event, EventCategory};
+use intervals_icu_client::{Event, EventCategory};
 
 mod metrics;
 mod power;
@@ -58,11 +56,11 @@ pub(crate) fn render_period(report: PeriodReport) -> IntentOutput {
         content.push(block);
     }
 
-    let planned_workouts = period_activities
+    let planned_workouts = events
         .iter()
-        .filter(|activity| is_planned_workout_id(&activity.id))
+        .filter(|event| matches!(event.category, EventCategory::Workout))
         .collect::<Vec<_>>();
-    append_planned_workouts_section(&mut content, &planned_workouts, &fetched);
+    append_planned_workouts_section(&mut content, &planned_workouts);
     append_calendar_events_section(&mut content, &calendar_events);
 
     if !requested.is_empty() {
@@ -117,50 +115,43 @@ pub(crate) fn render_period(report: PeriodReport) -> IntentOutput {
         },
     );
 
-    build_period_output(content, &period_context, weekly_hrs, period.len())
+    let facts = crate::engines::analysis_fetch::period_facts(
+        &period,
+        &calendar_events,
+        &fetched.activity_details,
+        &window,
+        chrono::Local::now().date_naive(),
+    );
+    let mut output = build_period_output(content, &period_context, weekly_hrs, period.len());
+    output.metadata.extra.insert(
+        "facts".into(),
+        serde_json::to_value(facts).unwrap_or_default(),
+    );
+    output.metadata.extra.insert(
+        "intensity".into(),
+        serde_json::json!(crate::engines::coach_metrics::tid::aggregate_intensity(
+            &period,
+            &fetched.activity_details
+        )),
+    );
+    output
 }
 
-fn append_planned_workouts_section(
-    content: &mut Vec<ContentBlock>,
-    planned_workouts: &[&ActivitySummary],
-    fetched: &FetchedAnalysisData,
-) {
-    if planned_workouts.is_empty() {
+fn append_planned_workouts_section(content: &mut Vec<ContentBlock>, planned: &[&Event]) {
+    if planned.is_empty() {
         return;
     }
-
-    let rows = planned_workouts
+    let rows = planned
         .iter()
-        .map(|activity| {
-            let detail = fetched.activity_details.get(&activity.id);
-            let moving_duration = detail
-                .and_then(|value| value.get("moving_time"))
-                .and_then(|value| value.as_i64())
-                .map(format_duration_hhmm);
-            let elapsed_duration = detail
-                .and_then(|value| value.get("elapsed_time"))
-                .and_then(|value| value.as_i64())
-                .map(format_duration_hhmm);
-            let duration = planned_workout_duration_cell(moving_duration, elapsed_duration);
-            let load = planned_workout_load_cell(
-                detail
-                    .and_then(|activity| extract_activity_load(Some(activity)))
-                    .map(|observation| observation.value),
-            );
-            let date = planned_workout_date_cell(activity);
-
+        .map(|event| {
             vec![
-                date,
-                activity
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| "Planned workout".to_string()),
-                duration,
-                load,
+                event.start_date_local.clone(),
+                event.name.clone(),
+                planned_workout_duration_cell(event.moving_time.map(format_duration_hhmm), None),
+                planned_workout_load_cell(None),
             ]
         })
-        .collect::<Vec<_>>();
-
+        .collect();
     content.extend(planned_workouts_blocks(rows));
 }
 

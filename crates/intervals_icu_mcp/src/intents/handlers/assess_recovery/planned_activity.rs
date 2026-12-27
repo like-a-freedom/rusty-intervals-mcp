@@ -65,6 +65,43 @@ impl PlannedActivity {
         let tsb = fitness.tsb.unwrap_or(0.0);
         let has_flags = !red_flags.is_empty();
 
+        let incomplete = wellness.avg_sleep_hours.is_none()
+            || (self != Self::Easy
+                && (fitness.tsb.is_none()
+                    || wellness.baseline_relative_recovery_index().is_none()));
+        let (sleep_floor, tsb_floor) = match self {
+            Self::Easy => (super::constants::READINESS_SLEEP_EASY, f64::NEG_INFINITY),
+            Self::Intensity => (
+                super::constants::READINESS_SLEEP_INTENSITY,
+                super::constants::READINESS_TSB_INTENSITY,
+            ),
+            Self::Long => (
+                super::constants::READINESS_SLEEP_LONG,
+                super::constants::READINESS_TSB_LONG,
+            ),
+            Self::Race => (
+                super::constants::READINESS_SLEEP_RACE,
+                super::constants::READINESS_TSB_RACE,
+            ),
+        };
+        let known_contraindication = wellness
+            .avg_sleep_hours
+            .is_some_and(|value| value < sleep_floor)
+            || fitness.tsb.is_some_and(|value| value <= tsb_floor);
+        if !has_flags && incomplete && !known_contraindication {
+            return (
+                "Insufficient data".into(),
+                format!(
+                    "Current recovery evidence is incomplete for {}. How did your most recent session feel?",
+                    if self == Self::Race {
+                        "a race effort"
+                    } else {
+                        self.as_str()
+                    }
+                ),
+            );
+        }
+
         match self {
             Self::Easy => {
                 let verdict = if has_flags && sleep < super::constants::READINESS_SLEEP_EASY {

@@ -26,7 +26,7 @@ pub(super) fn render_summary(report: &ProgressReport) -> ContentBlock {
     };
 
     ContentBlock::markdown(format!(
-        "## Progress Tracking Report\n\n### Plateau Detection\n{}\n\n### Load Context\n- ACWR: {}\n- Monotony: {} (higher = samey)\n- Strain: {} (total load × monotony)\n\n### HRV Context\n- HRV ratio: {} (1.0 = recovered)\n- HRV trend: {}\n- HRV suppressed: {}\n\n### lnRMSSD 7-day Rollup\n- Supported: {}\n- Recent mean: {} (ln-scale)\n- Recent CV: {} (variability)\n- Trend slope: {} (per day)\n- Sample count: {}\n\n### TID Drift\n- Supported: {}\n- Weekly samples: {}\n- Entropy recent 4w: {} (lower = concentrated)\n- Entropy prior 4w: {} (reference)\n- Drift state: {:?}\n- Dominant zone: {}",
+        "## Progress Tracking Report\n\n### Plateau Detection\n{}\n\n### Load Context\n- ACWR: {}\n- Monotony: {} (higher = samey)\n- Strain: {} (total load × monotony)\n\n### HRV Context\n- HRV ratio: {} (ratio to personal reference, not a recovery verdict)\n- HRV trend: {}\n- HRV suppressed: {}\n\n### lnRMSSD 7-day Rollup\n- Supported: {}\n- Recent mean: {} (ln-scale)\n- Recent CV: {} (variability)\n- Trend slope: {} (per day)\n- Sample count: {}\n\n### TID Drift\n- Supported: {}\n- Weekly samples: {}\n- Entropy recent 4w: {} (lower = concentrated)\n- Entropy prior 4w: {} (reference)\n- Drift state: {}\n- Dominant zone: {}",
         plateau_text,
         report
             .acwr_ratio
@@ -86,7 +86,11 @@ pub(super) fn render_summary(report: &ProgressReport) -> ContentBlock {
             .entropy_prior_4w
             .map(|value| format!("{value:.3}"))
             .unwrap_or_else(|| "unavailable".into()),
-        report.tid_drift.drift_state,
+        if report.tid_drift.supported {
+            format!("{:?}", report.tid_drift.drift_state)
+        } else {
+            "unavailable".into()
+        },
         report
             .tid_drift
             .dominant_zone
@@ -190,7 +194,7 @@ pub(super) fn render_hypotheses(report: &ProgressReport) -> Option<ContentBlock>
         .iter()
         .map(|hypothesis| {
             format!(
-                "- {:?} ({:.0}%): {}\n  - Evidence: {}\n  - Track: {}",
+                "- {:?} (heuristic evidence score {:.0}%): {}\n  - Evidence: {}\n  - Track: {}",
                 hypothesis.domain,
                 hypothesis.confidence * 100.0,
                 hypothesis.suggested_intervention,

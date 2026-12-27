@@ -214,16 +214,12 @@ impl IntentHandler for AssessRecoveryHandler {
             .get_upcoming_workouts(Some(7), Some(5), None)
             .await
             .ok();
-        let red_flags = if include_red_flags {
-            recovery_report
-                .coach_context
-                .alerts
-                .iter()
-                .map(|alert| format!("{}: {}", alert.title, alert.evidence.join(", ")))
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
+        let red_flags = recovery_report
+            .coach_context
+            .alerts
+            .iter()
+            .map(|alert| format!("{}: {}", alert.title, alert.evidence.join(", ")))
+            .collect::<Vec<_>>();
 
         let content = report::render_recovery_report(&report::RecoveryRenderInput {
             report: &recovery_report,
@@ -235,17 +231,48 @@ impl IntentHandler for AssessRecoveryHandler {
             &recovery_report.coach_context.guidance,
             upcoming.as_ref(),
         );
-        let next_actions = actions::build_recovery_next_actions(
+        let mut next_actions = actions::build_recovery_next_actions(
             &recovery_report.coach_context.guidance,
             planned_activity,
             &red_flags,
         );
+        let wellness = recovery_report
+            .coach_context
+            .metrics
+            .wellness
+            .clone()
+            .unwrap_or_default();
+        let fitness = recovery_report
+            .coach_context
+            .metrics
+            .fitness
+            .clone()
+            .unwrap_or_default();
+        let (verdict, reason) = planned_activity.readiness_copy(&wellness, &fitness, &red_flags);
+        let insufficient = verdict == "Insufficient data";
+        if insufficient {
+            next_actions = vec![
+                "Ask the athlete how their most recent session felt before changing training."
+                    .into(),
+            ];
+        }
         ctx.report_progress(2.0, Some(2.0), Some("Completed recovery assessment"))
             .await;
-
-        Ok(IntentOutput::new(content)
+        let mut output = IntentOutput::new(content)
             .with_suggestions(suggestions)
-            .with_next_actions(next_actions))
+            .with_next_actions(next_actions);
+        output.metadata.extra.insert("facts".into(), serde_json::json!({
+            "as_of":chrono::Local::now().date_naive(), "timezone":"server_local_fallback",
+            "status":if insufficient {"insufficient_data"} else {"assessed"},
+            "verdict":verdict,"reason":reason,"for_activity":planned_activity.as_str(),
+            "evidence": {"sleep_hours":wellness.avg_sleep_hours,"tsb":fitness.tsb,
+                "baseline_relative_recovery_index":wellness.baseline_relative_recovery_index()},
+            "unknowns": if insufficient {vec!["current_recovery_evidence"]} else {Vec::<&str>::new()},
+            "wellness_coverage": {"observed_days":wellness.wellness_days_count,"window_days":7,
+                "as_of":wellness.recent_as_of,"latest_observed_date":wellness.latest_observed_date},
+            "alerts":red_flags,
+        }));
+        Ok(output)
     }
 
     fn requires_idempotency_token(&self) -> bool {
@@ -1432,9 +1459,9 @@ mod tests {
         with_history.extend(vec![recent.clone(); 7]);
 
         for (activity, ready, conservative) in [
-            ("intensity", "Ready for quality", "Hold intensity"),
-            ("long", "Long run acceptable", "Trim the long day"),
-            ("race", "Race-ready", "Not race-ready"),
+            ("intensity", "Ready for quality", "Insufficient data"),
+            ("long", "Long run acceptable", "Insufficient data"),
+            ("race", "Race-ready", "Insufficient data"),
         ] {
             for (wellness, expected) in [
                 (vec![recent.clone(); 7], conservative),
@@ -1757,7 +1784,7 @@ mod tests {
                 .with_fitness_summary(json!({"fitness": 70.0, "fatigue": 60.0, "form": 10.0}))
                 .with_wellness(json!([
                     {
-                        "id": "2026-05-19",
+                        "id": MockIntervalsClient::relative_date(-1),
                         "sleepSecs": 27000,
                         "restingHR": 51,
                         "hrv": 64.0,
@@ -1772,7 +1799,7 @@ mod tests {
                         "comments": "Legs a bit heavy"
                     },
                     {
-                        "id": "2026-05-20",
+                        "id": MockIntervalsClient::relative_date(0),
                         "sleepSecs": 28800,
                         "restingHR": 49,
                         "hrv": 70.0,
@@ -1790,7 +1817,7 @@ mod tests {
                 .with_activities(vec![ActivitySummary {
                     id: "act-1".into(),
                     name: Some("Easy Run".into()),
-                    start_date_local: "2026-05-20".into(),
+                    start_date_local: MockIntervalsClient::relative_date(0),
                     ..Default::default()
                 }]),
         );
@@ -1805,10 +1832,13 @@ mod tests {
         assert!(content_str.contains("69.2 kg"));
         assert!(content_str.contains("Sleep Score"));
         assert!(content_str.contains("Daily Wellness (Last 7 Days)"));
-        assert!(content_str.contains("2026-05-19"));
-        assert!(content_str.contains("2026-05-20"));
+        assert!(content_str.contains(&MockIntervalsClient::relative_date(-1)));
+        assert!(content_str.contains(&MockIntervalsClient::relative_date(0)));
         assert!(content_str.contains("Wellness Notes"));
-        assert!(content_str.contains("2026-05-19: Legs a bit heavy"));
+        assert!(content_str.contains(&format!(
+            "{}: Legs a bit heavy",
+            MockIntervalsClient::relative_date(-1)
+        )));
     }
 
     #[tokio::test]
@@ -1819,7 +1849,7 @@ mod tests {
                 .with_fitness_summary(json!({"form": 10.0}))
                 .with_wellness(json!([
                     {
-                        "id": "2026-05-20",
+                        "id": MockIntervalsClient::relative_date(0),
                         "sleepSecs": 28800,
                         "restingHR": 50,
                         "hrv": 66.0,
@@ -1829,7 +1859,7 @@ mod tests {
                 .with_activities(vec![ActivitySummary {
                     id: "act-1".into(),
                     name: Some("Easy Run".into()),
-                    start_date_local: "2026-05-20".into(),
+                    start_date_local: MockIntervalsClient::relative_date(0),
                     ..Default::default()
                 }]),
         );
@@ -1838,7 +1868,7 @@ mod tests {
         let content_str = content_text(&output.content);
 
         assert!(content_str.contains("Daily Wellness (Last 7 Days)"));
-        assert!(content_str.contains("2026-05-20"));
+        assert!(content_str.contains(&MockIntervalsClient::relative_date(0)));
         assert!(!content_str.contains("Soreness"));
         assert!(!content_str.contains("Injury"));
         assert!(!content_str.contains("Motivation"));

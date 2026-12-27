@@ -28,7 +28,7 @@ fn tid_drift_compares_only_the_two_latest_four_week_windows() {
     let result = compute_tid_drift(&weeks);
     let without_old_data = compute_tid_drift(&weeks[4..]);
     assert!(result.supported);
-    assert_eq!(result.drift_state, TidDriftState::Converging);
+    assert_eq!(result.drift_state, TidDriftState::MoreConcentrated);
     assert_eq!(result.entropy_prior_4w, without_old_data.entropy_prior_4w);
     assert_eq!(result.entropy_recent_4w, without_old_data.entropy_recent_4w);
     assert!(result.entropy_prior_4w.unwrap() > 0.9);
@@ -202,7 +202,7 @@ fn tid_drift_excludes_activities_after_analysis_window_end() {
 }
 
 #[test]
-fn full_report_detects_flat_tail_and_volume_hypothesis() {
+fn full_report_does_not_promote_volume_from_unavailable_tid() {
     let mut wellness_entries = Vec::new();
     for day in 0..28 {
         wellness_entries.push(json!({
@@ -265,7 +265,8 @@ fn full_report_detects_flat_tail_and_volume_hypothesis() {
     assert!(report.plateau.plateau_detected);
     assert_eq!(report.plateau.trend, TrendState::Flat);
     assert!(!report.hypotheses.is_empty());
-    assert_eq!(report.hypotheses[0].domain, HypothesisDomain::Volume);
+    assert!(!report.tid_drift.supported);
+    assert_eq!(report.hypotheses[0].domain, HypothesisDomain::Recovery);
 }
 
 #[test]

@@ -142,6 +142,23 @@ fn render_personal_baselines(
 }
 
 fn render_ade_assessment(context: &crate::domains::coach::CoachContext) -> ContentBlock {
+    let supported = context
+        .metrics
+        .fitness
+        .as_ref()
+        .and_then(|f| f.tsb)
+        .is_some()
+        && context
+            .metrics
+            .wellness
+            .as_ref()
+            .and_then(|w| w.baseline_relative_recovery_index())
+            .is_some();
+    if !supported {
+        return ContentBlock::markdown(
+            "System State Assessment unavailable: insufficient recovery evidence.",
+        );
+    }
     let ade_result = compute_ade(
         &crate::engines::ade::AdeInputs {
             tsb: context
@@ -207,7 +224,7 @@ fn render_red_flags(include_red_flags: bool, red_flags: &[String]) -> Vec<Conten
     }
 
     let flags_markdown = if red_flags.is_empty() {
-        "Red Flags: None detected\nRecommendation: Ready for key workout".to_string()
+        "Red Flags: None detected in available evidence. Missing measurements do not establish readiness.".to_string()
     } else {
         let mut markdown = String::from("Red Flags Detected:\n");
         for flag in red_flags {

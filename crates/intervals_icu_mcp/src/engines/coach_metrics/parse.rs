@@ -41,6 +41,20 @@ pub fn parse_fitness_metrics(payload: Option<&Value>) -> Option<FitnessMetrics> 
 }
 
 pub fn parse_wellness_metrics(payload: Option<&Value>) -> Option<WellnessMetrics> {
+    let as_of = payload
+        .and_then(Value::as_array)
+        .and_then(|entries| latest_entry_by_date(entries))
+        .and_then(Value::as_object)
+        .and_then(parse_entry_date)
+        .unwrap_or_else(|| chrono::Local::now().date_naive());
+    parse_wellness_metrics_for_date(payload, as_of)
+}
+
+/// Parse current evidence by calendar date, retaining an explicit observation date.
+pub fn parse_wellness_metrics_for_date(
+    payload: Option<&Value>,
+    as_of: NaiveDate,
+) -> Option<WellnessMetrics> {
     let entries = payload?.as_array()?;
     if entries.is_empty() {
         return None;
@@ -51,7 +65,46 @@ pub fn parse_wellness_metrics(payload: Option<&Value>) -> Option<WellnessMetrics
     let ordered = order_entries_oldest_first(entries);
     let entries: &[Value] = &ordered;
 
-    let (recent_entries, baseline_entries) = split_recent_and_baseline(entries);
+    let dated = entries
+        .iter()
+        .filter_map(Value::as_object)
+        .any(|entry| parse_entry_date(entry).is_some());
+    let latest_observed_date = entries
+        .iter()
+        .filter_map(Value::as_object)
+        .filter(|entry| entry_has_wellness_data(entry))
+        .filter_map(parse_entry_date)
+        .filter(|date| *date <= as_of)
+        .max()
+        .map(|date| date.to_string());
+    let recent_start = as_of - chrono::Duration::days(6);
+    let baseline_start = recent_start - chrono::Duration::days(60);
+    let (recent_storage, baseline_storage);
+    let (recent_entries, baseline_entries) = if dated {
+        recent_storage = entries
+            .iter()
+            .filter(|entry| {
+                entry
+                    .as_object()
+                    .and_then(parse_entry_date)
+                    .is_some_and(|date| date >= recent_start && date <= as_of)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        baseline_storage = entries
+            .iter()
+            .filter(|entry| {
+                entry
+                    .as_object()
+                    .and_then(parse_entry_date)
+                    .is_some_and(|date| date >= baseline_start && date < recent_start)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        (recent_storage.as_slice(), baseline_storage.as_slice())
+    } else {
+        split_recent_and_baseline(entries)
+    };
 
     let sleep_values = recent_entries
         .iter()
@@ -134,6 +187,8 @@ pub fn parse_wellness_metrics(payload: Option<&Value>) -> Option<WellnessMetrics
         .collect::<Vec<_>>();
 
     Some(WellnessMetrics {
+        latest_observed_date,
+        recent_as_of: dated.then(|| as_of.to_string()),
         avg_sleep_hours,
         avg_resting_hr,
         avg_hrv,

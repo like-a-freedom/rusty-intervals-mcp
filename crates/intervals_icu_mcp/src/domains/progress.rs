@@ -15,9 +15,10 @@ pub enum TrendState {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum TidDriftState {
     #[default]
+    Unavailable,
     Stable,
-    Converging,
-    Polarizing,
+    MoreConcentrated,
+    MoreEven,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]

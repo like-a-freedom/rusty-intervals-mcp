@@ -167,7 +167,7 @@ async fn analyze_training_period_surfaces_future_planned_workouts() {
     assert!(markdown.contains("Planned Workouts"));
     assert!(markdown.contains("Recovery Run Z1"));
     assert!(markdown.contains("Endurance Run Z2 — Pre-Trip"));
-    assert_eq!(output.metadata.total_count, Some(2));
+    assert_eq!(output.metadata.total_count, Some(0));
 }
 
 #[tokio::test]

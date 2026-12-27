@@ -41,22 +41,32 @@ pub(super) fn append_core_metric_sections(
         content.push(block);
     }
 
-    if let Some(polarisation) = &period_context.metrics.polarisation
-        && let (Some(zone1), Some(zone2), Some(zone3)) = (
-            polarisation.z1_pct,
-            polarisation.z2_pct,
-            polarisation.z3_pct,
-        )
-    {
-        let (tid_model, pi) = classify_tid_model(zone1, zone2, zone3);
-        content.push(tid_distribution_block(
-            polarisation,
-            zone1,
-            zone2,
-            zone3,
-            tid_model,
-            pi,
-        ));
+    let activities = sections.period.iter().collect::<Vec<_>>();
+    for distribution in crate::engines::coach_metrics::tid::aggregate_intensity(
+        &activities,
+        &sections.fetched.activity_details,
+    ) {
+        content.push(ContentBlock::markdown(format!("Intensity evidence for {}: {}/{} sessions, {:.0} observed zone seconds of {:.0} recorded seconds. Method: time in zones. Zone-number mapping is approximate; individual thresholds are not verified.",
+            distribution.sport, distribution.activities_with_zones, distribution.activities_total,
+            distribution.observed_seconds, distribution.recorded_seconds)));
+        if let Some([easy, threshold, high]) = distribution.shares {
+            let (model, pi) = classify_tid_model(easy, threshold, high);
+            let polarisation =
+                crate::engines::coach_metrics::compute_polarisation(easy, threshold, high)
+                    .unwrap_or_default();
+            content.push(tid_distribution_block(
+                &polarisation,
+                easy,
+                threshold,
+                high,
+                model,
+                pi,
+            ));
+        } else {
+            content.push(ContentBlock::markdown(
+                "Training intensity distribution unavailable: no observed zone time.",
+            ));
+        }
     }
 
     if let Some(last_id) = sections.period_ids.last()
