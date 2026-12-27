@@ -3390,6 +3390,12 @@ async fn stdio_serves_skills_and_legacy_resource_fallback_without_athlete_fetche
                 panic!("markdown resource")
             };
             assert!(text.starts_with("---\n"));
+            let descriptor = serde_json::to_value(entry).unwrap();
+            let title = descriptor["title"].as_str().expect("display title");
+            assert!(title.contains(' ') && !title.contains("intervals-"));
+            assert_eq!(descriptor["size"], text.len());
+            assert_eq!(descriptor["annotations"]["audience"], json!(["assistant"]));
+            assert_eq!(descriptor["mimeType"], "text/markdown");
             let got = service
                 .get_skill(GetSkillRequestParams::new(&entry.uri))
                 .await

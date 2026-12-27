@@ -70,6 +70,7 @@ struct File {
 
 struct Catalog {
     skills: Vec<Skill>,
+    resources: Vec<Resource>,
     files: Vec<File>,
 }
 
@@ -77,6 +78,7 @@ impl Catalog {
     fn build(raw: bool) -> Result<Self, String> {
         let mut catalog = Self {
             skills: Vec::new(),
+            resources: Vec::new(),
             files: Vec::new(),
         };
         for bundle in BUNDLES {
@@ -107,6 +109,20 @@ impl Catalog {
                     text,
                 });
             }
+            let topic = bundle
+                .name
+                .trim_start_matches("intervals-")
+                .replace('-', " ");
+            let mut resource = Resource::new(&uri, &frontmatter.name)
+                .with_title(format!("Intervals.icu / {topic}"))
+                .with_description(&frontmatter.description)
+                .with_mime_type("text/markdown")
+                .with_annotations(
+                    rmcp::model::Annotations::default()
+                        .with_audience(vec![rmcp::model::Role::Assistant]),
+                );
+            resource.size = entrypoint.len().try_into().ok();
+            catalog.resources.push(resource);
             catalog.skills.push(Skill::new(
                 uri,
                 frontmatter,
@@ -150,15 +166,7 @@ pub(crate) fn get(uri: &str) -> Result<GetSkillResult, ErrorData> {
 }
 
 pub(crate) fn resources() -> Result<Vec<Resource>, ErrorData> {
-    Ok(catalog()?
-        .skills
-        .iter()
-        .map(|skill| {
-            Resource::new(&skill.uri, &skill.frontmatter.name)
-                .with_description(&skill.frontmatter.description)
-                .with_mime_type("text/markdown")
-        })
-        .collect())
+    Ok(catalog()?.resources.clone())
 }
 
 pub(crate) fn read(uri: &str) -> Result<ReadResourceResult, ErrorData> {
