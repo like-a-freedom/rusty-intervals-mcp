@@ -277,27 +277,22 @@ pub fn standard_output_schema() -> Value {
         "properties": {
             "content": {
                 "type": "array",
-                "description": "Main content blocks (Markdown, tables, text)",
                 "items": {
                     "type": "object",
                     "properties": {
                         "type": {
                             "type": "string",
                             "enum": ["text", "markdown", "table"],
-                            "description": "Content block type"
                         },
                         "text": {
                             "type": "string",
-                            "description": "Plain text content"
                         },
                         "markdown": {
                             "type": "string",
-                            "description": "Markdown formatted content"
                         },
                         "headers": {
                             "type": "array",
                             "items": {"type": "string"},
-                            "description": "Table headers"
                         },
                         "rows": {
                             "type": "array",
@@ -305,7 +300,6 @@ pub fn standard_output_schema() -> Value {
                                 "type": "array",
                                 "items": {"type": "string"}
                             },
-                            "description": "Table rows"
                         }
                     },
                     "required": ["type"]
@@ -313,47 +307,37 @@ pub fn standard_output_schema() -> Value {
             },
             "suggestions": {
                 "type": "array",
-                "description": "Analytical insights and recommendations",
                 "items": {"type": "string"}
             },
             "next_actions": {
                 "type": "array",
-                "description": "Suggested next actions (with intent names)",
                 "items": {"type": "string"}
             },
             "metadata": {
                 "type": "object",
-                "description": "Pagination and aggregation metadata",
                 "properties": {
                     "has_more": {
                         "type": "boolean",
-                        "description": "Whether more results are available"
                     },
                     "next_offset": {
                         "type": "string",
-                        "description": "Offset for next page"
                     },
                     "total_count": {
                         "type": "integer",
-                        "description": "Total count of items"
                     },
                     "events_created": {
                         "type": "integer",
-                        "description": "Number of events created"
                     },
                     "events_modified": {
                         "type": "integer",
-                        "description": "Number of events modified"
                     },
                     "events_deleted": {
                         "type": "integer",
-                        "description": "Number of events deleted"
                     }
                 }
             },
             "note": {
                 "type": "string",
-                "description": "Optional note (e.g., 'Cached result')"
             }
         },
         "required": ["content"]
