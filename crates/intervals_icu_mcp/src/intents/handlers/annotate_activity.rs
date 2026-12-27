@@ -569,7 +569,7 @@ impl IntentHandler for AnnotateActivityHandler {
                 .map_err(|e| {
                     if !written_targets.is_empty() {
                         tracing::warn!(activity_id = %activity.id,"Activity accepted, comment outcome unknown");
-                        IntentError::PartialAnnotation {activity_id:activity.id.clone(),written:written_targets.join(" and ")}
+                        IntentError::PartialAnnotation {operation_id: None, activity_id:activity.id.clone(),written:written_targets.join(" and ")}
                     } else {
                         IntentError::api(format!("Failed to post activity comment: {e}"))
                     }

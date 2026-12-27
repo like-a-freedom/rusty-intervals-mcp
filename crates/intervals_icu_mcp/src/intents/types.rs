@@ -424,9 +424,14 @@ fn render_text_fallback(output: &IntentOutput) -> String {
 pub fn intent_error_to_call_tool_result(
     error: &IntentError,
 ) -> Option<rmcp::model::CallToolResult> {
-    if let IntentError::PartialAnnotation { activity_id, .. } = error {
+    if let IntentError::PartialAnnotation {
+        activity_id,
+        operation_id,
+        ..
+    } = error
+    {
         return Some(rmcp::model::CallToolResult::structured_error(json!({
-            "error":"partial_annotation","activity_id":activity_id,
+            "error":"partial_annotation","operation_id":operation_id,"activity_id":activity_id,
             "steps":{"activity":"accepted","comment":"unknown"},"retryable":false,
             "message":"Inspect the activity and its messages separately. Do not repeat the activity update or retry the comment automatically."
         })));

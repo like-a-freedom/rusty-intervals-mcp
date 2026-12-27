@@ -3490,3 +3490,81 @@ async fn stdio_coaching_workflows_explain_confirmation_and_uncertain_results() {
     }
     service.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn stdio_partial_annotation_can_be_inspected_after_restart_without_second_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let upstream = MockServer::start().await;
+    let activity = json!({"id":"i7001","name":"Threshold","start_date_local":"2026-03-03T08:00:00","type":"Run","source":"SUUNTO"});
+    for (endpoint, result) in [
+        ("/api/v1/athlete/i111/activities/i7001", json!([activity])),
+        ("/api/v1/activity/i7001", activity),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(endpoint))
+            .respond_with(ResponseTemplate::new(200).set_body_json(result))
+            .mount(&upstream)
+            .await;
+    }
+    Mock::given(method("PUT"))
+        .and(path("/api/v1/activity/i7001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/activity/i7001/messages"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("private upstream body"))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    let launch = || {
+        TokioChildProcess::new(stdio_command(
+            &dir.path().join("journal.db"),
+            &upstream.uri(),
+            "i111",
+        ))
+        .unwrap()
+    };
+    let key = "synthetic-comment-key";
+    let args =
+        json!({"activity_id":"i7001","target":"both","note":"felt tired","idempotency_token":key});
+    let action = || {
+        CallToolRequestParams::new("annotate_activity")
+            .with_arguments(args.as_object().unwrap().clone())
+    };
+    let service = ().serve(launch()).await.unwrap();
+    let failed = service.call_tool(action()).await.unwrap();
+    assert_eq!(failed.is_error, Some(true));
+    let failure = failed.structured_content.unwrap();
+    assert_eq!(failure["error"], "partial_annotation", "{failure}");
+    assert_eq!(
+        failure["steps"],
+        json!({"activity":"accepted","comment":"unknown"})
+    );
+    assert_eq!(failure["retryable"], false);
+    assert!(!failure.to_string().contains(key));
+    assert!(!failure.to_string().contains("private upstream body"));
+    service.cancel().await.unwrap();
+
+    let service = ().serve(launch()).await.unwrap();
+    let status = service
+        .call_tool(
+            CallToolRequestParams::new("manage_profile").with_arguments(
+                json!({"action":"operation_status","idempotency_token":key})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(status["metadata"]["state"], "unknown");
+    assert_eq!(failure["operation_id"], status["metadata"]["operation_id"]);
+    assert!(failure["operation_id"].is_string());
+    let err = service.call_tool(action()).await.unwrap_err();
+    assert!(err.to_string().contains("unknown outcome"));
+    service.cancel().await.unwrap();
+}

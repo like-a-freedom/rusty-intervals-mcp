@@ -52,6 +52,7 @@ pub enum IntentError {
         "Partial update: {written} succeeded, but the activity comment outcome is unknown. Inspect the activity before retrying."
     )]
     PartialAnnotation {
+        operation_id: Option<String>,
         activity_id: String,
         written: String,
     },

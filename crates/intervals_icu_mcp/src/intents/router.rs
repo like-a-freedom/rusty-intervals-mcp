@@ -220,7 +220,7 @@ impl IntentRouter {
                         let tenant_scope = serde_json::json!([base_url, athlete_id]).to_string();
                         let scoped_token = scoped_operation_token(base_url, athlete_id, &token);
                         let mut replayed = true;
-                        let result = self
+                        let mut result = self
                             .idempotency
                             .execute_for_owner_with_legacy(
                                 &scoped_token,
@@ -244,6 +244,11 @@ impl IntentRouter {
                                 },
                             )
                             .await;
+                        if let Err(IntentError::PartialAnnotation { operation_id, .. }) =
+                            &mut result
+                        {
+                            *operation_id = Some(scoped_token.clone());
+                        }
                         result.map(|mut output| {
                             output
                                 .metadata
