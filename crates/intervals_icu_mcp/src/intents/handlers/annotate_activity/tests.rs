@@ -414,6 +414,14 @@ async fn partial_write_on_target_both_reports_reconciliation_guidance() {
 
     assert_eq!(updated_log.lock().unwrap().len(), 1);
     let msg = err.to_string();
+    let wire = crate::intents::intent_error_to_call_tool_result(&err)
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(wire["steps"]["activity"], "accepted");
+    assert_eq!(wire["steps"]["comment"], "unknown");
+    assert_eq!(wire["retryable"], false);
+    assert!(!wire.to_string().contains("temporarily unavailable"));
     assert!(msg.contains("Partial update"), "{msg}");
     assert!(msg.contains("activity description succeeded"), "{msg}");
     assert!(

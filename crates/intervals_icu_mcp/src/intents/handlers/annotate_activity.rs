@@ -479,16 +479,8 @@ impl IntentHandler for AnnotateActivityHandler {
                 .await
                 .map_err(|e| {
                     if !written_targets.is_empty() {
-                        tracing::warn!(
-                            activity_id = %activity.id,
-                            written = %written_targets.join(", "),
-                            error = %e,
-                            "Partial annotate_activity write: activity updated but comment failed"
-                        );
-                        IntentError::api(format!(
-                            "Partial update: {} succeeded, but posting the activity comment failed: {e}. Inspect the activity before retrying.",
-                            written_targets.join(" and ")
-                        ))
+                        tracing::warn!(activity_id = %activity.id,"Activity accepted, comment outcome unknown");
+                        IntentError::PartialAnnotation {activity_id:activity.id.clone(),written:written_targets.join(" and ")}
                     } else {
                         IntentError::api(format!("Failed to post activity comment: {e}"))
                     }

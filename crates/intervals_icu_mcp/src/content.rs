@@ -48,6 +48,13 @@ pub enum IntentError {
     IdempotencyConflict(String),
     #[error("API client error: {0}")]
     ApiClientError(String),
+    #[error(
+        "Partial update: {written} succeeded, but the activity comment outcome is unknown. Inspect the activity before retrying."
+    )]
+    PartialAnnotation {
+        activity_id: String,
+        written: String,
+    },
     #[error("Request cancelled: {0}")]
     Cancelled(String),
 
@@ -85,6 +92,7 @@ impl IntentError {
             Self::UnknownIntent(_) => "unknown_intent",
             Self::ValidationError(_) => "validation",
             Self::IdempotencyConflict(_) => "idempotency_conflict",
+            Self::PartialAnnotation { .. } => "partial_annotation",
             Self::ApiClientError(_) => "upstream",
             Self::Cancelled(_) => "cancelled",
 
