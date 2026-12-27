@@ -772,6 +772,11 @@ impl ServerHandler for IntervalsMcpHandler {
             "Intervals.icu MCP server: provides 9 high-level intents plus \
              `intervals-icu://athlete/profile` and `activity://{activity_id}/streams/{power|hr|pace}` resources."
         };
+        let mode = if self.intent_router.read_only() {
+            " Consultation mode permits only reads and supported dry_run previews."
+        } else {
+            ""
+        };
         ServerConfig::new(
             ServerCapabilities::builder()
                 .enable_tools()
@@ -783,7 +788,7 @@ impl ServerHandler for IntervalsMcpHandler {
         )
         .with_server_info(server_implementation_info())
         .with_instructions(format!(
-            "{instructions} Coaching workflows: discover via skills/list, then read the selected \
+            "{instructions}{mode} Coaching workflows: discover via skills/list, then read the selected \
              SKILL.md and only the references needed via resources/read. Skill entrypoints also \
              appear in resources/list."
         ))

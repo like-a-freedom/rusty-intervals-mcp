@@ -18,6 +18,7 @@ fn router(server: &MockServer) -> IntentRouter {
     IntentRouter::new(
         vec![
             Box::new(ManageProfileHandler::new()),
+            Box::new(intervals_icu_mcp::intents::handlers::ManageGearHandler::new()),
             Box::new(intervals_icu_mcp::intents::handlers::AnnotateActivityHandler::new()),
         ],
         Arc::new(client),
@@ -134,4 +135,45 @@ async fn manual_completion_requires_a_matching_preview_and_blocks_a_late_recordi
             assert_eq!(done.metadata.extra["writes"], 0);
         }
     }
+}
+
+#[tokio::test]
+async fn consultation_rejects_mixed_tool_writes_but_allows_verified_previews() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/wellness/2026-02-01"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"2026-02-01"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let router = router(&server).with_read_only(true);
+    let mut args = json!({"action":"update_wellness","date":"2026-02-01","wellness":{"fatigue":3},"idempotency_token":"w","dry_run":true});
+    let preview = router
+        .route("manage_profile", args.clone(), Some("i111"))
+        .await
+        .unwrap();
+    args["dry_run"] = json!(false);
+    args["preview_id"] = preview.metadata.extra["preview_id"].clone();
+    for (name, input) in [
+        ("manage_profile", args),
+        (
+            "annotate_activity",
+            json!({"mark_done_event_id":41,"idempotency_token":"m"}),
+        ),
+        (
+            "manage_gear",
+            json!({"action":"add","new_gear_name":"shoes","idempotency_token":"g"}),
+        ),
+    ] {
+        let error = router.route(name, input, Some("i111")).await.unwrap_err();
+        assert!(error.to_string().contains("read-only"), "{error}");
+    }
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.method.as_str() == "GET")
+    );
 }

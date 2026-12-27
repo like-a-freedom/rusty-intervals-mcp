@@ -22,6 +22,7 @@ pub(crate) struct RouteScope<'a> {
 
 #[derive(Clone)]
 pub struct IntentRouter {
+    read_only: bool,
     handlers: Arc<HashMap<String, Box<dyn IntentHandler>>>,
     idempotency: Arc<IdempotencyMiddleware>,
     client: Arc<dyn IntervalsClient>,
@@ -39,10 +40,25 @@ impl IntentRouter {
             .collect();
         info!(handler_count = map.len(), "IntentRouter initialized");
         Self {
+            read_only: std::env::var("MCP_READ_ONLY").is_ok_and(|value| {
+                !matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "false" | "0" | "off" | "no"
+                )
+            }),
             handlers: Arc::new(map),
             idempotency,
             client,
         }
+    }
+    /// Restrict this router to reads and handler-guaranteed previews.
+    #[must_use]
+    pub fn with_read_only(mut self, enabled: bool) -> Self {
+        self.read_only = enabled;
+        self
+    }
+    pub(crate) fn read_only(&self) -> bool {
+        self.read_only
     }
     pub async fn route(
         &self,
@@ -167,6 +183,11 @@ impl IntentRouter {
             owner
         ]);
         let is_mutating_journaled = handler.requires_idempotency_for(&input);
+        if self.read_only && is_mutating_journaled && !handler.is_preview(&input) {
+            return Err(IntentError::validation(
+                "This server is read-only. Use an analysis or a supported dry_run preview.",
+            ));
+        }
         let mut result = if is_mutating_journaled {
             if let Some(token) = handler.extract_idempotency_token(&input) {
                 let dry_run = handler.is_preview(&input);
