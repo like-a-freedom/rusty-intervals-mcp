@@ -166,7 +166,7 @@ struct PlanTrainingInput {
     preview_id: Option<String>,
     /// Period start (YYYY-MM-DD or 'next_monday')
     period_start: String,
-    /// Period end (YYYY-MM-DD or '12weeks')
+    /// Inclusive period end.
     period_end: String,
     /// Period focus
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -174,10 +174,10 @@ struct PlanTrainingInput {
     /// Target race (description)
     #[serde(skip_serializing_if = "Option::is_none")]
     target_race: Option<String>,
-    /// Maximum hours per week
+    /// Maximum draft hours per ISO week
     #[serde(skip_serializing_if = "Option::is_none")]
     max_hours_per_week: Option<f64>,
-    /// Adaptive planning based on current state
+    /// Include observed fitness, wellness and recent volume for review.
     #[serde(default = "default_plan_adaptive")]
     adaptive: bool,
     /// Idempotency token (required)

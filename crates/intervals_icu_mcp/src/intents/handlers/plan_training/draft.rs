@@ -1,7 +1,7 @@
 use super::{PlanInputs, events};
 use crate::content::date::parse_date;
 use crate::domains::events::{validate_and_prepare_event, validation_error_to_string};
-use crate::domains::workout_validator::validate_workout_description;
+use crate::domains::workout_validator::validate_workout_syntax;
 use crate::intents::handlers::ModifyTrainingHandler;
 use crate::intents::{ContentBlock, IntentError};
 use chrono::Datelike;
@@ -38,6 +38,26 @@ pub(super) struct PlannedSession {
     threshold_source: Option<String>,
 }
 
+fn validate_targets(steps: &str) -> Result<(), IntentError> {
+    for line in steps
+        .lines()
+        .filter(|line| line.trim_start().starts_with('-'))
+    {
+        let bare_number = line
+            .split_whitespace()
+            .next_back()
+            .is_some_and(|last| last.parse::<f64>().is_ok());
+        if validate_workout_syntax(line).iter().any(|w| {
+            w.category == "target_format" || (bare_number && w.category == "missing_target")
+        }) {
+            return Err(IntentError::validation(
+                "A numeric workout target needs units, for example 250w or 90-95%.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn build_draft(
     input: &Value,
     inputs: &PlanInputs,
@@ -67,39 +87,60 @@ pub(super) async fn build_draft(
                 "sessions must contain at least one agreed session.",
             ));
         }
-        sessions.into_iter().map(|session| {
-            if session.estimated_load.is_some_and(|load| !load.is_finite() || load<0.0) {
-                return Err(IntentError::validation("estimated_load must be non-negative."));
+        let mut events = Vec::with_capacity(sessions.len());
+        for session in sessions {
+            if session
+                .estimated_load
+                .is_some_and(|load| !load.is_finite() || load < 0.0)
+            {
+                return Err(IntentError::validation(
+                    "estimated_load must be non-negative.",
+                ));
             }
-            if session.local_start.parse::<chrono::NaiveDateTime>().is_err() {
-                return Err(IntentError::validation("Use local_start YYYY-MM-DDTHH:MM:SS."));
+            if session
+                .local_start
+                .parse::<chrono::NaiveDateTime>()
+                .is_err()
+            {
+                return Err(IntentError::validation(
+                    "Use local_start YYYY-MM-DDTHH:MM:SS.",
+                ));
             }
             let mut request = json!({"new_date":session.local_start});
-            if let Some(name) = session.name { request["new_name"] = json!(name); }
-            if let Some(sport) = session.sport { request["new_type"] = json!(sport); }
-            if let Some(duration) = session.duration_s { request["new_duration_s"] = json!(duration); }
-            if let Some(steps) = session.steps_text { request["new_description"] = json!(steps); }
-            if let Some(id) = session.library_workout_id { request["library_workout_id"] = json!(id); }
-            let resolved = ModifyTrainingHandler::resolve_library_template(&request, &library)?;
-            if let Some(source) = resolved.get("_library_source") { sources.push(source.clone()); }
-            let event = ModifyTrainingHandler::prepare_create_event(&resolved)?;
-            let seconds = event.moving_time.filter(|seconds|*seconds > 0).ok_or_else(|| IntentError::validation("Each session needs a positive duration_s or a library workout with a known duration."))?;
-            if let Some(steps) = &event.description {
-                let expected = u32::try_from(seconds).map_err(|_| IntentError::validation("Session duration is too large."))?;
-                let validation = validate_workout_description(steps, Some(expected));
-                if validation.warnings.iter().any(|w| w.category=="target_format")
-                    || steps.lines().filter(|line|line.trim_start().starts_with('-')).any(|line| {
-                        line.split_whitespace().next_back().is_some_and(|last|last.parse::<f64>().is_ok())
-                        && crate::domains::workout_validator::validate_workout_syntax(line).iter().any(|w|w.category=="missing_target")
-                    }) {
-                    return Err(IntentError::validation("A numeric workout target needs units, for example 250w or 90-95%."));
-                }
-                if validation.total_step_seconds > 0 && validation.total_step_seconds != expected {
-                    return Err(IntentError::validation("Session duration_s differs from the total duration of its Workout Builder steps."));
-                }
+            if let Some(name) = session.name {
+                request["new_name"] = json!(name);
             }
-            Ok(event)
-        }).collect::<Result<Vec<_>, IntentError>>()?
+            if let Some(sport) = session.sport {
+                request["new_type"] = json!(sport);
+            }
+            if let Some(duration) = session.duration_s {
+                request["new_duration_s"] = json!(duration);
+            }
+            if let Some(steps) = session.steps_text {
+                request["new_description"] = json!(steps);
+            }
+            if let Some(id) = session.library_workout_id {
+                request["library_workout_id"] = json!(id);
+            }
+            let resolved = ModifyTrainingHandler::resolve_library_template(&request, &library)?;
+            if let Some(source) = resolved.get("_library_source") {
+                sources.push(source.clone());
+            }
+            let event = ModifyTrainingHandler::prepare_create_event(&resolved)?;
+            if event
+                .moving_time
+                .is_none_or(|seconds| seconds <= 0 || seconds > 604800)
+            {
+                return Err(IntentError::validation(
+                    "Each session needs a positive duration within the weekly budget.",
+                ));
+            }
+            if let Some(steps) = &event.description {
+                validate_targets(steps)?;
+            }
+            events.push(event);
+        }
+        events
     } else {
         events::generate_events(inputs.start_date, inputs.focus, inputs.weeks)
             .into_iter()
@@ -200,11 +241,20 @@ pub(super) fn review(
     let mut key_starts = Vec::new();
     let mut sources = Vec::new();
     let mut weeks = BTreeMap::new();
+    let mut previous_end = None;
     for event in events {
         let start = event
             .start_date_local
             .parse::<chrono::NaiveDateTime>()
             .map_err(|_| IntentError::validation("Invalid local session start."))?;
+        if previous_end.is_some_and(|end| start < end) {
+            return Err(IntentError::validation(
+                "Session times overlap. Adjust the dates or durations before confirming.",
+            ));
+        }
+        previous_end = start.checked_add_signed(chrono::Duration::seconds(
+            event.moving_time.unwrap_or_default(),
+        ));
         occupied.insert(start.date());
         let week = start.iso_week();
         let entry = weeks

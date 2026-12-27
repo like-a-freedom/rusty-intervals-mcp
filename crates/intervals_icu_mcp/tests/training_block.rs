@@ -187,3 +187,24 @@ async fn approved_schedule_is_the_only_payload_and_is_verified_even_if_the_reply
     assert!(body[0].get("estimated_load").is_none());
     assert_eq!(calendar.lock().unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn incomplete_calendar_or_overlapping_sessions_never_authorize_a_block() {
+    let (_api, router) = fixture(
+        json!([{"id":11,"category":"WORKOUT","name":"Date lost","start_date_local":"unknown"}]),
+    )
+    .await;
+    let err = router
+        .route("plan_training", plan(), Some("i111"))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("calendar"), "{err}");
+    let (_api, router) = fixture(json!([])).await;
+    let mut args = plan();
+    args["sessions"][1]["local_start"] = json!("2027-02-02T18:44:00");
+    let err = router
+        .route("plan_training", args, Some("i111"))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("overlap"), "{err}");
+}

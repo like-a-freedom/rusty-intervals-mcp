@@ -70,6 +70,14 @@ pub(super) async fn load_planning_context(
             ))
         })?;
 
+    if past_events
+        .iter()
+        .any(|e| parse_activity_date(&e.start_date_local).is_none())
+    {
+        return Err(IntentError::validation(
+            "The calendar contains an event without a usable local date. Check it before scheduling.",
+        ));
+    }
     let historical_volume = if inputs.adaptive {
         load_historical_volume(client).await
     } else {

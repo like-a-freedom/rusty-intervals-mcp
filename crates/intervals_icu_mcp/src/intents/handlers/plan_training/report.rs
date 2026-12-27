@@ -60,7 +60,7 @@ pub(super) fn render_conflict_output(
         })
 }
 
-/// Render the plan header, periodization, forecast, and sample week.
+/// Explain the generic template and its limitations before rendering the dated draft.
 pub(super) fn render_plan_report(report: &PlanReport<'_>) -> Vec<ContentBlock> {
     let mut content = vec![render_plan_header(report)];
     content.extend(render_race_anchor_section(report.race_anchors));
