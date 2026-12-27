@@ -23,6 +23,42 @@ mod modify;
 
 impl super::ModifyTrainingHandler {
     pub(super) fn resolve_target_scope(input: &Value) -> Result<TargetScope, IntentError> {
+        if let Some(ids) = input.get("target_event_ids") {
+            if [
+                "target_date",
+                "target_date_from",
+                "target_date_to",
+                "target_description_contains",
+            ]
+            .iter()
+            .any(|key| input.get(key).is_some_and(|value| !value.is_null()))
+            {
+                return Err(IntentError::validation(
+                    "Use target_event_ids alone, without date or text selectors.",
+                ));
+            }
+            let ids: Vec<String> = serde_json::from_value(ids.clone()).map_err(|_| {
+                IntentError::validation("target_event_ids must be an array of event IDs.")
+            })?;
+            let mut unique = HashSet::new();
+            if ids.is_empty()
+                || ids.len() > 500
+                || ids.iter().any(|id| {
+                    id.is_empty()
+                        || id.trim() != id
+                        || id.contains('/')
+                        || matches!(id.as_str(), "." | "..")
+                        || !unique.insert(id)
+                })
+            {
+                return Err(IntentError::validation(
+                    "Provide 1 to 500 distinct, valid target_event_ids.",
+                ));
+            }
+            let mut ids = ids;
+            ids.sort();
+            return Ok(TargetScope::Ids(ids));
+        }
         let target_date = input.get("target_date").and_then(Value::as_str);
         let target_date_from = input.get("target_date_from").and_then(Value::as_str);
         let target_date_to = input.get("target_date_to").and_then(Value::as_str);
@@ -57,7 +93,7 @@ impl super::ModifyTrainingHandler {
         modify::modify_training_with_context(self, input, client, dry_run, ctx).await
     }
 
-    pub(super) fn prepare_create_event(
+    pub(crate) fn prepare_create_event(
         input: &Value,
     ) -> Result<intervals_icu_client::Event, IntentError> {
         let new_date = input
@@ -108,13 +144,33 @@ impl super::ModifyTrainingHandler {
                 ));
             }
         };
+        if event_category == intervals_icu_client::EventCategory::Workout
+            && new_type
+                .as_deref()
+                .is_none_or(|sport| sport.trim().is_empty())
+        {
+            return Err(IntentError::validation(
+                "Specify new_type (Run, Ride, Swim, etc.) for a Workout; the sport cannot be inferred safely.",
+            ));
+        }
 
+        let duration = input
+            .get("new_duration")
+            .and_then(Value::as_str)
+            .map(super::ModifyTrainingHandler::parse_duration_to_seconds)
+            .transpose()?;
+        let exact_duration = input.get("new_duration_s").and_then(Value::as_i64);
+        if exact_duration.is_some_and(|seconds| seconds <= 0)
+            || duration
+                .zip(exact_duration)
+                .is_some_and(|(left, right)| left != right)
+        {
+            return Err(IntentError::validation(
+                "Duration must be positive; new_duration and new_duration_s must agree when both are supplied.",
+            ));
+        }
         validate_and_prepare_event(intervals_icu_client::Event {
-            moving_time: input
-                .get("new_duration")
-                .and_then(Value::as_str)
-                .map(super::ModifyTrainingHandler::parse_duration_to_seconds)
-                .transpose()?,
+            moving_time: exact_duration.or(duration),
             id: None,
             start_date_local: new_date.to_string(),
             name: new_name.to_string(),
@@ -131,6 +187,17 @@ impl super::ModifyTrainingHandler {
         client: &dyn IntervalsClient,
         dry_run: bool,
     ) -> Result<IntentOutput, IntentError> {
+        let library = if input.get("library_workout_id").is_some() {
+            client.get_workout_library().await.map_err(|_| {
+                IntentError::api(
+                    "Could not read the workout library; no calendar event was created.",
+                )
+            })?
+        } else {
+            Vec::new()
+        };
+        let resolved = Self::resolve_library_template(input, &library)?;
+        let input = &resolved;
         let new_event = Self::prepare_create_event(input)?;
         let new_date = input
             .get("new_date")
@@ -151,13 +218,6 @@ impl super::ModifyTrainingHandler {
                     .map(|seconds| format_duration_short(seconds as u32))
             })
             .unwrap_or_else(|| "unspecified".into());
-
-        if !dry_run {
-            let _created = client
-                .create_event(new_event.clone())
-                .await
-                .map_err(|_| IntentError::mutation_outcome_unknown(0, 1, 0))?;
-        }
 
         let mut content = Vec::new();
         let mode = if dry_run {
@@ -197,7 +257,7 @@ impl super::ModifyTrainingHandler {
 
         let suggestions = if dry_run {
             vec![
-                "Ready to create. Call again without dry_run to apply.".into(),
+                "Review this exact change, then apply with dry_run=false and the returned preview_id, preserving other arguments and idempotency_token.".into(),
                 "Reuse the same idempotency_token only for the exact apply retry of this preview."
                     .into(),
             ]
@@ -207,7 +267,7 @@ impl super::ModifyTrainingHandler {
 
         let next_actions = if dry_run {
             vec![
-                "To apply this exact create: call again without dry_run using the same payload and idempotency_token".into(),
+                "To apply this exact create: set dry_run=false and pass preview_id with the same payload and idempotency_token".into(),
                 "To change the workout type or date: adjust new_type/new_date and use a new idempotency_token".into(),
                 "To inspect the day first: analyze_training with target_type: period".into(),
             ]
@@ -218,7 +278,7 @@ impl super::ModifyTrainingHandler {
             ]
         };
 
-        Ok(IntentOutput::new(content)
+        let mut output = IntentOutput::new(content)
             .with_suggestions(suggestions)
             .with_next_actions(next_actions)
             .with_metadata(OutputMetadata {
@@ -228,7 +288,96 @@ impl super::ModifyTrainingHandler {
                     ("would_create".into(), serde_json::json!(1)),
                 ]),
                 ..Default::default()
-            }))
+            });
+        if let Some(source) = input.get("_library_source") {
+            output
+                .metadata
+                .extra
+                .insert("library_source".into(), source.clone());
+        }
+        if dry_run || input.get("preview_id").is_some() || input.get("library_workout_id").is_some()
+        {
+            let mut preview = output.clone();
+            preview.metadata.events_created = Some(0);
+            if let Some(preview) = crate::intents::preview::guard(
+                input,
+                &serde_json::json!({"event":new_event}),
+                preview,
+            )? {
+                return Ok(preview);
+            }
+        }
+        if !dry_run {
+            let created = client
+                .create_event(new_event.clone())
+                .await
+                .map_err(|_| IntentError::mutation_outcome_unknown(0, 1, 0))?;
+            let mut expected = serde_json::to_value(&new_event)
+                .map_err(|_| IntentError::internal("Could not encode calendar event."))?;
+            expected["id"] = serde_json::json!(created.id);
+            super::verification::attach_verification(client, &[expected], &mut output).await;
+        }
+        Ok(output)
+    }
+
+    pub(crate) fn resolve_library_template(
+        input: &Value,
+        library: &[intervals_icu_client::domains::workout::WorkoutItem],
+    ) -> Result<Value, IntentError> {
+        use sha2::{Digest, Sha256};
+        let Some(id) = input.get("library_workout_id") else {
+            return Ok(input.clone());
+        };
+        let id = id.as_i64().filter(|id| *id > 0).ok_or_else(|| {
+            IntentError::validation("library_workout_id must be a positive item ID.")
+        })?;
+        let template = library.iter().find(|item| item.id == id).ok_or_else(|| {
+            IntentError::validation("Library workout was not found. Select an existing workout ID.")
+        })?;
+        if template
+            .r#type
+            .as_deref()
+            .is_some_and(|kind| !kind.eq_ignore_ascii_case("workout"))
+        {
+            return Err(IntentError::validation(
+                "Select one library workout, not a folder or assigned plan.",
+            ));
+        }
+        let mut resolved = input.clone();
+        let fields = resolved
+            .as_object_mut()
+            .ok_or_else(|| IntentError::validation("Expected object input."))?;
+        fields
+            .entry("new_name")
+            .or_insert_with(|| serde_json::json!(template.name));
+        if let Some(description) = &template.description {
+            fields
+                .entry("new_description")
+                .or_insert_with(|| serde_json::json!(description));
+        }
+        if let Some(sport) = &template.sport_type {
+            fields
+                .entry("new_type")
+                .or_insert_with(|| serde_json::json!(sport));
+        }
+        if fields.get("new_duration").is_none()
+            && fields.get("new_duration_s").is_none()
+            && let Some(seconds) = template.duration_seconds.filter(|seconds| {
+                seconds.is_finite() && *seconds > 0.0 && *seconds <= i64::MAX as f64
+            })
+        {
+            fields.insert(
+                "new_duration_s".into(),
+                serde_json::json!(seconds.round() as i64),
+            );
+        }
+        let bytes = serde_json::to_vec(template)
+            .map_err(|_| IntentError::internal("Could not encode the selected library workout."))?;
+        fields.insert(
+            "_library_source".into(),
+            serde_json::json!({"id":id,"fingerprint":hex::encode(Sha256::digest(bytes))}),
+        );
+        Ok(resolved)
     }
 
     pub(super) async fn delete_training_with_context(
@@ -249,6 +398,23 @@ impl super::ModifyTrainingHandler {
         }
 
         let count = matching.len();
+        matching.sort_by(|left, right| left.id.cmp(&right.id));
+        let preview = IntentOutput::markdown(format!(
+            "Delete Training - Preview (dry_run)\nTarget: {target_label}\nEvents to delete: {count}"
+        ))
+        .with_metadata(OutputMetadata {
+            events_deleted: Some(0),
+            extra: std::collections::HashMap::from([
+                ("would_delete".into(), serde_json::json!(count)),
+                ("changes".into(), serde_json::json!(matching)),
+            ]),
+            ..Default::default()
+        });
+        if let Some(output) =
+            crate::intents::preview::guard(input, &serde_json::json!(matching), preview)?
+        {
+            return Ok(output);
+        }
 
         if !dry_run {
             if count > 1 {
@@ -305,7 +471,7 @@ impl super::ModifyTrainingHandler {
 
         let suggestions = if dry_run {
             vec![format!(
-                "{} event(s) will be deleted. Call again without dry_run to confirm.",
+                "{} event(s) would be deleted. Review the IDs, then pass preview_id with dry_run=false and unchanged arguments.",
                 count
             )]
         } else {
@@ -317,12 +483,21 @@ impl super::ModifyTrainingHandler {
             "To view calendar: analyze_training with target_type: period".into(),
         ];
 
-        Ok(IntentOutput::new(content)
+        let mut output = IntentOutput::new(content)
             .with_suggestions(suggestions)
             .with_next_actions(next_actions)
             .with_metadata(OutputMetadata {
-                events_deleted: Some(count as u32),
+                events_deleted: Some(if dry_run { 0 } else { count as u32 }),
                 ..Default::default()
-            }))
+            });
+        let ids = modify::matched_event_ids(&matching)?;
+        output
+            .metadata
+            .extra
+            .extend(super::verification::verify_deletions(client, &ids).await);
+        if output.metadata.extra.get("status").and_then(Value::as_str) == Some("unverified") {
+            output.content.insert(0,ContentBlock::markdown("Deletion was accepted, but absence could not be fully verified. Inspect mismatches before further changes."));
+        }
+        Ok(output)
     }
 }

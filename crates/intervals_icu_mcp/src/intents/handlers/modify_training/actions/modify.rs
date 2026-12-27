@@ -41,14 +41,92 @@ pub(super) async fn modify_training_with_context(
         ));
     }
 
+    matching.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut per_event_fields = Vec::new();
+    for event in &matching {
+        let mut fields = update_fields.clone();
+        if let Some(days) = input.get("shift_days").and_then(Value::as_i64) {
+            let start = crate::domains::events::normalize_event_start(&event.start_date_local)
+                .ok_or_else(|| {
+                    IntentError::validation("Selected event has an invalid local start time.")
+                })?;
+            let date =
+                chrono::NaiveDate::parse_from_str(&start[..10], "%Y-%m-%d").map_err(|_| {
+                    IntentError::validation("Selected event has an invalid local date.")
+                })?;
+            let delta = chrono::Duration::try_days(days)
+                .ok_or_else(|| IntentError::validation("shift_days is too large."))?;
+            let shifted = date.checked_add_signed(delta).ok_or_else(|| {
+                IntentError::validation("The shifted local date is out of range.")
+            })?;
+            fields["start_date_local"] = serde_json::json!(format!("{}{}", shifted, &start[10..]));
+        }
+        per_event_fields.push(fields);
+    }
+    let mut destination_calendar = Vec::new();
+    let mut destination_dates = Vec::new();
+    for fields in &per_event_fields {
+        if let Some(start) = fields.get("start_date_local").and_then(Value::as_str) {
+            destination_dates.push(crate::content::date::parse_date(&start[..10], "new_date")?);
+        }
+    }
+    if let (Some(first), Some(last)) = (
+        destination_dates.iter().min(),
+        destination_dates.iter().max(),
+    ) {
+        destination_calendar = client.get_events_range(*first, *last).await.map_err(|_| {
+            IntentError::api(
+                "The destination calendar could not be verified; no changes were sent.",
+            )
+        })?;
+        destination_calendar.sort_by(|left, right| left.id.cmp(&right.id));
+    }
+    let conflicts = matching.iter().zip(&per_event_fields).flat_map(|(event,fields)| {
+        destination_calendar.iter().filter(|other| !matching.iter().any(|selected| selected.id == other.id))
+            .filter(|other| calendar_collision(event,fields,other))
+            .map(|other|serde_json::json!({"event_id":event.id,"conflicting_event_id":other.id,"local_start":other.start_date_local}))
+    }).collect::<Vec<_>>();
+    let changes = matching
+        .iter()
+        .zip(&per_event_fields)
+        .map(|(event, fields)| serde_json::json!({"before":event,"fields":fields}))
+        .collect::<Vec<_>>();
+    let preview = IntentOutput::new(render_preview(input, &matching, &target_label, true))
+        .with_metadata(OutputMetadata {
+            events_modified: Some(0),
+            extra: std::collections::HashMap::from([
+                ("would_modify".into(), serde_json::json!(matching.len())),
+                ("conflicts".into(), serde_json::json!(conflicts)),
+                ("changes".into(), serde_json::json!(changes)),
+            ]),
+            ..Default::default()
+        });
+    let snapshot = serde_json::json!({"events": matching, "fields": per_event_fields,"destination_calendar":destination_calendar});
+    if let Some(output) = crate::intents::preview::guard(input, &snapshot, preview)? {
+        return Ok(output);
+    }
+    if !conflicts.is_empty() {
+        return Ok(IntentOutput::markdown(
+            "Calendar conflicts block this move. No changes were sent.",
+        )
+        .with_metadata(OutputMetadata {
+            events_modified: Some(0),
+            extra: std::collections::HashMap::from([
+                ("status".into(), serde_json::json!("blocked")),
+                ("writes".into(), serde_json::json!(0)),
+                ("conflicts".into(), serde_json::json!(conflicts)),
+            ]),
+            ..Default::default()
+        }));
+    }
     let content = render_preview(input, &matching, &target_label, dry_run);
     if !dry_run {
-        apply_updates(client, &matching, &update_fields, ctx).await?;
+        apply_updates(client, &matching, &per_event_fields, ctx).await?;
     }
 
     let mut suggestions = vec!["Changes ready to apply.".into()];
     let mut next_actions = vec![
-        "To apply changes: call again without dry_run".into(),
+        "To apply changes: set dry_run=false and pass preview_id with unchanged arguments and idempotency_token".into(),
         "To view calendar: analyze_training with target_type: period".into(),
     ];
     if !dry_run {
@@ -57,13 +135,32 @@ pub(super) async fn modify_training_with_context(
             vec!["To view updated calendar: analyze_training with target_type: period".into()];
     }
 
-    Ok(IntentOutput::new(content)
+    let mut output = IntentOutput::new(content)
         .with_suggestions(suggestions)
         .with_next_actions(next_actions)
         .with_metadata(OutputMetadata {
-            events_modified: Some(matching.len() as u32),
+            events_modified: Some(if dry_run { 0 } else { matching.len() as u32 }),
+            extra: std::collections::HashMap::from([
+                ("would_modify".into(), serde_json::json!(matching.len())),
+                ("changes".into(), serde_json::json!(changes)),
+            ]),
             ..Default::default()
-        }))
+        });
+    let expected = matching
+        .iter()
+        .zip(&per_event_fields)
+        .map(|(event, update_fields)| {
+            let mut value = serde_json::to_value(event)
+                .map_err(|_| IntentError::internal("Could not encode the changed event."))?;
+            if let (Some(target), Some(fields)) = (value.as_object_mut(), update_fields.as_object())
+            {
+                target.extend(fields.clone());
+            }
+            Ok(value)
+        })
+        .collect::<Result<Vec<Value>, IntentError>>()?;
+    super::super::verification::attach_verification(client, &expected, &mut output).await;
+    Ok(output)
 }
 
 fn render_no_matches(
@@ -210,14 +307,14 @@ fn render_workout_validation(input: &Value) -> Option<ContentBlock> {
 async fn apply_updates(
     client: &dyn IntervalsClient,
     matching: &[Event],
-    update_fields: &Value,
+    update_fields: &[Value],
     ctx: &ExecutionContext,
 ) -> Result<(), IntentError> {
     let event_ids = matched_event_ids(matching)?;
     let total = event_ids.len();
     for (index, event_id) in event_ids.into_iter().enumerate() {
         client
-            .update_event(event_id, update_fields)
+            .update_event(event_id, &update_fields[index])
             .await
             .map_err(|_| {
                 IntentError::mutation_outcome_unknown(
@@ -253,4 +350,62 @@ pub(super) fn matched_event_ids(events: &[Event]) -> Result<Vec<&str>, IntentErr
                 })
         })
         .collect()
+}
+
+fn calendar_collision(event: &Event, fields: &Value, other: &Event) -> bool {
+    use intervals_icu_client::EventCategory;
+    let Some(start) = fields.get("start_date_local").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(other_start) = crate::domains::events::normalize_event_start(&other.start_date_local)
+    else {
+        return true;
+    };
+    let (Some(day), Some(other_day)) = (start.get(..10), other_start.get(..10)) else {
+        return true;
+    };
+    if day == other_day
+        && matches!(
+            other.category,
+            EventCategory::RaceA
+                | EventCategory::RaceB
+                | EventCategory::RaceC
+                | EventCategory::Sick
+                | EventCategory::Injured
+                | EventCategory::Holiday
+        )
+    {
+        return true;
+    }
+    let (Some(left), Some(right)) = (
+        start.get(..19).and_then(|value| {
+            chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S").ok()
+        }),
+        other_start.get(..19).and_then(|value| {
+            chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S").ok()
+        }),
+    ) else {
+        return true;
+    };
+    if left == right {
+        return true;
+    }
+    let (Some(left_seconds), Some(right_seconds)) = (
+        fields
+            .get("moving_time")
+            .and_then(Value::as_i64)
+            .or(event.moving_time),
+        other.moving_time,
+    ) else {
+        return false;
+    };
+    let (Some(left_end), Some(right_end)) = (
+        chrono::Duration::try_seconds(left_seconds)
+            .and_then(|duration| left.checked_add_signed(duration)),
+        chrono::Duration::try_seconds(right_seconds)
+            .and_then(|duration| right.checked_add_signed(duration)),
+    ) else {
+        return true;
+    };
+    left < right_end && right < left_end
 }

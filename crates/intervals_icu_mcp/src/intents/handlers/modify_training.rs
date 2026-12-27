@@ -14,12 +14,12 @@ use serde_json::json;
 use std::sync::Arc;
 
 use crate::content::date::{filter_events_by_date, filter_events_by_range, validate_date_range};
-use crate::engines::analysis_fetch::fetch_calendar_events_between;
 use crate::engines::dedupe::dedupe_and_sort_events;
 
 pub struct ModifyTrainingHandler;
 
 mod actions;
+pub(super) mod verification;
 
 const SINGLE_SCOPE_LIMIT: u32 = 200;
 const RANGE_SCOPE_LIMIT: u32 = 500;
@@ -36,6 +36,16 @@ impl ModifyTrainingHandler {
             .get("action")
             .and_then(Value::as_str)
             .ok_or_else(|| IntentError::validation("Missing required field: action"))?;
+        if (matches!(action, "modify" | "delete") || input.get("library_workout_id").is_some())
+            && input
+                .get("preview_id")
+                .and_then(Value::as_str)
+                .is_none_or(|id| id.trim().is_empty())
+        {
+            return Err(IntentError::validation(
+                "Preview required before writing. Run dry_run=true, then pass preview_id with the same arguments and idempotency_token.",
+            ));
+        }
         match action {
             "modify" => {
                 Self::resolve_target_scope(input)?;
@@ -45,7 +55,20 @@ impl ModifyTrainingHandler {
                 Self::resolve_target_scope(input)?;
             }
             "create" => {
-                Self::prepare_create_event(input)?;
+                if let Some(id) = input.get("library_workout_id") {
+                    if !id.as_i64().is_some_and(|id| id > 0) {
+                        return Err(IntentError::validation(
+                            "library_workout_id must be a positive library item ID.",
+                        ));
+                    }
+                    let mut local = input.clone();
+                    if local.get("new_type").is_none() {
+                        local["new_type"] = serde_json::json!("LibraryTemplate");
+                    }
+                    Self::prepare_create_event(&local)?;
+                } else {
+                    Self::prepare_create_event(input)?;
+                }
             }
             _ => {
                 return Err(IntentError::validation(format!(
@@ -62,9 +85,10 @@ impl ModifyTrainingHandler {
         client: &dyn IntervalsClient,
         start_date: &NaiveDate,
         end_date: &NaiveDate,
-        limit: u32,
+        _limit: u32,
     ) -> Result<Vec<Event>, IntentError> {
-        fetch_calendar_events_between(client, start_date, end_date, limit)
+        client
+            .get_events_range(*start_date, *end_date)
             .await
             .map_err(|e| IntentError::api(e.to_string()))
             .map(dedupe_and_sort_events)
@@ -97,6 +121,24 @@ impl ModifyTrainingHandler {
         target_scope: &TargetScope,
     ) -> Result<(Vec<Event>, String), IntentError> {
         match target_scope {
+            TargetScope::Ids(ids) => {
+                let mut events = Vec::new();
+                for id in ids {
+                    let event = client.get_event(id).await.map_err(|error| {
+                        IntentError::api(format!("Cannot resolve selected event: {error}"))
+                    })?;
+                    if event.id.as_deref() != Some(id.as_str()) {
+                        return Err(IntentError::api(
+                            "Selected event ID does not match the upstream response.",
+                        ));
+                    }
+                    events.push(event);
+                }
+                Ok((
+                    events,
+                    format!("{} explicitly selected event(s)", ids.len()),
+                ))
+            }
             TargetScope::Single(target_date) => {
                 let events = self.fetch_events_for_date(client, target_date).await?;
                 let matching = filter_events_by_date(&events, target_date)
@@ -198,7 +240,27 @@ impl ModifyTrainingHandler {
             );
         }
 
-        if fields.is_empty() {
+        if input.get("shift_days").is_some() && input.get("new_date").is_some() {
+            return Err(IntentError::validation(
+                "Use shift_days or new_date, not both.",
+            ));
+        }
+        if let Some(seconds) = input.get("new_duration_s").and_then(Value::as_i64) {
+            if seconds <= 0 {
+                return Err(IntentError::validation("new_duration_s must be positive."));
+            }
+            if fields
+                .get("moving_time")
+                .and_then(Value::as_i64)
+                .is_some_and(|duration| duration != seconds)
+            {
+                return Err(IntentError::validation(
+                    "new_duration and new_duration_s must agree.",
+                ));
+            }
+            fields.insert("moving_time".into(), serde_json::json!(seconds));
+        }
+        if fields.is_empty() && input.get("shift_days").is_none() {
             return Err(IntentError::validation(
                 "Modify action requires at least one new_* field to change.".to_string(),
             ));
@@ -220,6 +282,18 @@ enum ModifyTrainingAction {
 struct ModifyTrainingInput {
     /// Action to perform
     action: ModifyTrainingAction,
+    /// Copy this library workout into the calendar. The original template is never edited.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    library_workout_id: Option<i64>,
+    /// Exact calendar event IDs. Cannot be combined with date or text selectors.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_event_ids: Option<Vec<String>>,
+    /// Shift selected events by this many calendar days, preserving their local times and spacing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shift_days: Option<i64>,
+    /// The preview returned for the identical requested change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview_id: Option<String>,
     /// Target workout date (YYYY-MM-DD)
     #[serde(skip_serializing_if = "Option::is_none")]
     target_date: Option<String>,
@@ -244,10 +318,13 @@ struct ModifyTrainingInput {
     /// New duration (e.g., '1:30')
     #[serde(skip_serializing_if = "Option::is_none")]
     new_duration: Option<String>,
+    /// Exact planned seconds. Use instead of new_duration when seconds matter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_duration_s: Option<i64>,
     /// Calendar event category (usually 'Workout'; other values include RaceA, RaceB, RaceC, Sick, Injured, Note, Holiday, Plan, Target)
     #[serde(skip_serializing_if = "Option::is_none")]
     new_category: Option<String>,
-    /// Workout or sport type for Workout events (e.g., 'Run', 'Ride', 'Swim', 'WeightTraining'). If omitted for category 'Workout', defaults to 'Run'.
+    /// Explicit sport for Workout creation (Run, Ride, Swim, WeightTraining). Required unless supplied by a library template.
     #[serde(skip_serializing_if = "Option::is_none")]
     new_type: Option<String>,
     /// Preview changes only
@@ -351,6 +428,7 @@ impl Default for ModifyTrainingHandler {
 
 #[derive(Debug)]
 pub(super) enum TargetScope {
+    Ids(Vec<String>),
     Single(NaiveDate),
     Range(NaiveDate, NaiveDate),
 }

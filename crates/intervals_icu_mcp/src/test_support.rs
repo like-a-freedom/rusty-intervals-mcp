@@ -170,6 +170,9 @@ pub mod mock {
         pub wellness_calls: AtomicUsize,
         pub bulk_events: Mutex<Vec<Vec<Event>>>,
         pub update_event_ids: Mutex<Vec<String>>,
+        pub persisted_events: Mutex<HashMap<String, Event>>,
+        pub deleted_event_ids: Mutex<std::collections::HashSet<String>>,
+        pub calendar_ranges: Mutex<Vec<(chrono::NaiveDate, chrono::NaiveDate)>>,
     }
 
     impl MockObservations {
@@ -200,6 +203,8 @@ pub mod mock {
     pub struct MockIntervalsClient {
         pub activities: Vec<ActivitySummary>,
         pub events: Vec<Event>,
+        pub workout_library: Vec<WorkoutItem>,
+        pub event_readback_override: Option<Value>,
         pub fitness_summary: Option<Value>,
         pub workout_detail: Option<Value>,
         pub default_activity_detail: Option<Value>,
@@ -1795,24 +1800,118 @@ pub mod mock {
 
         // -- Stubs (all return empty defaults) --
 
-        async fn create_event(&self, _event: Event) -> Result<Event, IntervalsError> {
-            Ok(Event {
-                moving_time: None,
-                id: Some("test".to_string()),
-                start_date_local: "2026-01-01".to_string(),
-                name: "Test".to_string(),
-                category: EventCategory::Workout,
-                description: None,
-                r#type: None,
-            })
+        async fn create_event(&self, mut event: Event) -> Result<Event, IntervalsError> {
+            let mut stored = self.observations.persisted_events.lock().unwrap();
+            let id = (50_000 + stored.len()).to_string();
+            event.id = Some(id.clone());
+            stored.insert(id, event.clone());
+            Ok(event)
         }
 
-        async fn get_event(&self, _event_id: &str) -> Result<Event, IntervalsError> {
-            Err(IntervalsError::NotFound("event not found".to_string()))
+        async fn get_event(&self, event_id: &str) -> Result<Event, IntervalsError> {
+            if self
+                .observations
+                .deleted_event_ids
+                .lock()
+                .unwrap()
+                .contains(event_id)
+            {
+                return Err(IntervalsError::NotFound("event not found".into()));
+            }
+            self.observations
+                .persisted_events
+                .lock()
+                .unwrap()
+                .get(event_id)
+                .cloned()
+                .or_else(|| {
+                    self.events
+                        .iter()
+                        .find(|event| event.id.as_deref() == Some(event_id))
+                        .cloned()
+                })
+                .or_else(|| {
+                    self.upcoming_workouts
+                        .as_ref()
+                        .and_then(Value::as_array)
+                        .and_then(|items| {
+                            items
+                                .iter()
+                                .filter_map(|item| {
+                                    serde_json::from_value::<Event>(item.clone()).ok()
+                                })
+                                .find(|event| event.id.as_deref() == Some(event_id))
+                        })
+                })
+                .ok_or_else(|| IntervalsError::NotFound("event not found".to_string()))
         }
 
-        async fn delete_event(&self, _event_id: &str) -> Result<(), IntervalsError> {
+        async fn get_event_details(&self, event_id: &str) -> Result<Value, IntervalsError> {
+            if let Some(value) = &self.event_readback_override {
+                return Ok(value.clone());
+            }
+            Ok(serde_json::to_value(self.get_event(event_id).await?)?)
+        }
+
+        async fn delete_event(&self, event_id: &str) -> Result<(), IntervalsError> {
+            self.observations
+                .deleted_event_ids
+                .lock()
+                .unwrap()
+                .insert(event_id.to_owned());
             Ok(())
+        }
+
+        async fn get_events_range(
+            &self,
+            oldest: chrono::NaiveDate,
+            newest: chrono::NaiveDate,
+        ) -> Result<Vec<Event>, IntervalsError> {
+            self.observations
+                .calendar_ranges
+                .lock()
+                .unwrap()
+                .push((oldest, newest));
+            if let Some(error) = &self.events_on_error {
+                return Err(super::clone_intervals_error(error));
+            }
+            if let Some(error) = &self.upcoming_workouts_error {
+                return Err(super::clone_intervals_error(error));
+            }
+            let mut events: HashMap<String, Event> = self
+                .events
+                .iter()
+                .cloned()
+                .map(|event| {
+                    (
+                        event.id.clone().unwrap_or_else(|| event.name.clone()),
+                        event,
+                    )
+                })
+                .collect();
+            if let Some(items) = self.upcoming_workouts.as_ref().and_then(Value::as_array) {
+                for item in items {
+                    let event: Event =
+                        serde_json::from_value(item.clone()).map_err(IntervalsError::from)?;
+                    events.insert(
+                        event.id.clone().unwrap_or_else(|| event.name.clone()),
+                        event,
+                    );
+                }
+            }
+            events.extend(self.observations.persisted_events.lock().unwrap().clone());
+            let deleted = self.observations.deleted_event_ids.lock().unwrap();
+            Ok(events
+                .into_values()
+                .filter(|event| !event.id.as_ref().is_some_and(|id| deleted.contains(id)))
+                .filter(|event| {
+                    event
+                        .start_date_local
+                        .get(..10)
+                        .and_then(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
+                        .is_some_and(|date| date >= oldest && date <= newest)
+                })
+                .collect())
         }
 
         async fn bulk_create_events(
@@ -1848,6 +1947,15 @@ pub mod mock {
                 };
             }
             response.extend(self.bulk_create_extra_events.iter().cloned());
+            for event in &response {
+                if let Some(id) = &event.id {
+                    self.observations
+                        .persisted_events
+                        .lock()
+                        .unwrap()
+                        .insert(id.clone(), event.clone());
+                }
+            }
             if let Some(count) = self.bulk_create_return_count {
                 return Ok(response.into_iter().take(count).collect());
             }
@@ -2031,7 +2139,7 @@ pub mod mock {
         async fn update_event(
             &self,
             event_id: &str,
-            _fields: &Value,
+            fields: &Value,
         ) -> Result<Value, IntervalsError> {
             let call_number = {
                 let mut calls = self.observations.update_event_ids.lock().unwrap();
@@ -2046,10 +2154,28 @@ pub mod mock {
             {
                 return Err(IntervalsError::from_status(500, error.clone()));
             }
+            if let Ok(event) = self.get_event(event_id).await {
+                let mut value = serde_json::to_value(event)?;
+                if let (Some(target), Some(fields)) = (value.as_object_mut(), fields.as_object()) {
+                    target.extend(fields.clone());
+                }
+                let event: Event = serde_json::from_value(value.clone())?;
+                self.observations
+                    .persisted_events
+                    .lock()
+                    .unwrap()
+                    .insert(event_id.to_owned(), event);
+                return Ok(value);
+            }
             Ok(json!({"updated": true}))
         }
 
-        async fn bulk_delete_events(&self, _event_ids: Vec<String>) -> Result<(), IntervalsError> {
+        async fn bulk_delete_events(&self, event_ids: Vec<String>) -> Result<(), IntervalsError> {
+            self.observations
+                .deleted_event_ids
+                .lock()
+                .unwrap()
+                .extend(event_ids);
             Ok(())
         }
 
@@ -2079,7 +2205,7 @@ pub mod mock {
         }
 
         async fn get_workout_library(&self) -> Result<Vec<WorkoutItem>, IntervalsError> {
-            Ok(vec![])
+            Ok(self.workout_library.clone())
         }
 
         async fn get_workouts_in_folder(
@@ -3454,7 +3580,8 @@ mod tests {
             r#type: None,
         };
         let result = client.create_event(e).await.unwrap();
-        assert_eq!(result.id, Some("test".into()));
+        assert_eq!(result.id, Some("50000".into()));
+        assert_eq!(client.get_event("50000").await.unwrap().name, "New");
     }
 
     #[tokio::test]

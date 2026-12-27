@@ -1,9 +1,29 @@
 # Preview and apply
 
-Inspect the affected dates with `analyze_training` and `include_sessions: true`. Narrow broad description matches and date ranges before applying an edit.
+Inspect affected dates with `analyze_training` and `include_sessions: true`. Identify each calendar event ID. A recorded activity ID identifies a different object.
 
-Call `modify_training` with `dry_run: true` to inspect the proposed action. Include the required `idempotency_token`. Review the matched scope; resolve ambiguity before writing. Preview is not a reservation: the calendar may change before apply.
+For modification or deletion, prefer `target_event_ids`. Do not combine IDs with date or text selectors. Review `changes`, `would_modify`, `would_delete` and any conflicts. Preview counters for actual writes are zero.
 
-Apply the authorized change with `dry_run: false`. Reuse the token for retries of the identical write; changed parameters describe a new operation. Do not switch tokens to bypass a conflict or unknown outcome.
+Call with `dry_run: true` and an `idempotency_token`. After the user authorizes the displayed changes, repeat the same arguments with `dry_run: false` and the returned `preview_id`. The preview expires after 15 minutes. A server restart invalidates open previews. Changed selection, fields or destination calendar require a new preview. A preview token does not establish human consent.
 
-After a timeout, cancellation or partial result, inspect the calendar before retrying. Already-dispatched writes may have completed. Verify the affected dates and report confirmed changes separately from unresolved outcomes.
+Use `shift_days` to move selected IDs together while preserving local times and spacing. Exclude protected races, rest days and manually edited sessions from the selected IDs. Inspect destination conflicts. Use `new_date` for an exact new local start. Set `new_type` explicitly when creating a Workout. Non-workout categories include Sick, Injured, Holiday, Note and RaceA/B/C. Unknown categories are rejected.
+
+Use `new_duration_s` for exact seconds, or `new_duration` in H:MM. If both are supplied, they must agree. Keep Workout Builder targets and units in `new_description`.
+
+To place a library workout, use `action: create`, `library_workout_id` and `new_date`. The server copies its current sport, duration, name and description. Optional new fields override copied values. The template remains unchanged. Review the source fingerprint and use preview/apply. If the template changes, preview again.
+
+```json
+{"action":"modify","target_event_ids":["4101","4102"],"shift_days":1,"dry_run":true,"idempotency_token":"move-block-7"}
+```
+
+```json
+{"action":"modify","target_event_ids":["4101","4102"],"shift_days":1,"dry_run":false,"preview_id":"<returned preview_id>","idempotency_token":"move-block-7"}
+```
+
+```json
+{"action":"create","library_workout_id":27,"new_date":"2027-02-02T18:00:00","dry_run":true,"idempotency_token":"copy-library-27"}
+```
+
+After apply, inspect `events`, `mismatches`, `status` and `verification_scope`. Calendar-field verification covers the saved fields shown in the response. Parsed workout steps can be unavailable. Report that limit instead of claiming device delivery or full target verification.
+
+After a timeout, cancellation, partial result or `unverified` status, reconcile the returned IDs before further writes. Already-dispatched changes may have completed. Retry an identical confirmed write only with its original token. Never use a new token to bypass an unknown outcome.

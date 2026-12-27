@@ -5,6 +5,6 @@
 }
 ---
 
-Use `modify_training` for planned calendar events. Resolve the affected events and stay within the user's authorization. For completed workouts (blood lactate, notes, custom fields), use `annotate_activity`.
+Use `modify_training` for calendar events and copies of library workouts. Prefer exact `target_event_ids` when changing existing events. For completed workout feedback, use `annotate_activity`.
 
-Read [preview and apply](references/calendar.md) before changing events, especially for ranges or deletion.
+Read [preview and apply](references/calendar.md) before writing. Changes and deletion require a matching `preview_id`. Keep the user's authorization separate from the preview token.

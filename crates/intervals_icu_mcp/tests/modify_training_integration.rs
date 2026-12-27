@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use intervals_icu_client::ValidationError;
 use intervals_icu_client::{
-    ActivitySummary, AthleteProfile, BestEffortsOptions, DownloadProgress, Event, EventCategory,
-    IntervalsClient, IntervalsError,
+    ActivitySummary, AthleteProfile, BestEffortsOptions, DownloadProgress, Event, IntervalsClient,
+    IntervalsError,
 };
 use intervals_icu_mcp::domains::events::validate_and_prepare_event;
 use intervals_icu_mcp::intents::handlers::ModifyTrainingHandler;
@@ -164,26 +164,77 @@ impl IntervalsClient for TrackingMockClient {
     }
 
     async fn create_event(&self, event: Event) -> Result<Event, IntervalsError> {
-        let prepared = validate_and_prepare_event(event).map_err(|err| {
+        let mut prepared = validate_and_prepare_event(event).map_err(|err| {
             IntervalsError::Validation(ValidationError::InvalidFormat {
                 field: "event".to_string(),
                 value: err.to_string(),
             })
         })?;
+        prepared.id = Some((99_000_000 + self.created_events.lock().unwrap().len()).to_string());
         self.created_events.lock().unwrap().push(prepared.clone());
         Ok(prepared)
     }
 
     async fn get_event(&self, event_id: &str) -> Result<Event, IntervalsError> {
-        Ok(Event {
-            moving_time: None,
-            id: Some(event_id.to_string()),
-            start_date_local: TrackingMockClient::relative_date(0),
-            name: "Mock event".into(),
-            category: EventCategory::Workout,
-            description: None,
-            r#type: None,
-        })
+        if self
+            .deleted_event_ids
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|id| id == event_id)
+        {
+            return Err(IntervalsError::NotFound("event not found".into()));
+        }
+        let mut events = self.events.clone();
+        if let Some(items) = self.upcoming_workouts.as_array() {
+            for item in items {
+                events.push(serde_json::from_value(item.clone())?);
+            }
+        }
+        events.extend(self.created_events.lock().unwrap().clone());
+        let event = events
+            .into_iter()
+            .find(|event| event.id.as_deref() == Some(event_id))
+            .ok_or_else(|| IntervalsError::NotFound("event not found".into()))?;
+        let mut value = serde_json::to_value(event)?;
+        for (id, fields) in self.updated_events.lock().unwrap().iter() {
+            if id == event_id
+                && let (Some(target), Some(fields)) = (value.as_object_mut(), fields.as_object())
+            {
+                target.extend(fields.clone());
+            }
+        }
+        Ok(serde_json::from_value(value)?)
+    }
+
+    async fn get_events_range(
+        &self,
+        oldest: chrono::NaiveDate,
+        newest: chrono::NaiveDate,
+    ) -> Result<Vec<Event>, IntervalsError> {
+        let mut events = self.events.clone();
+        if let Some(items) = self.upcoming_workouts.as_array() {
+            for item in items {
+                events.push(serde_json::from_value(item.clone())?);
+            }
+        }
+        events.extend(self.created_events.lock().unwrap().clone());
+        let mut result = Vec::new();
+        for event in events {
+            let current = match event.id.as_deref() {
+                Some(id) => self.get_event(id).await?,
+                None => event,
+            };
+            if current
+                .start_date_local
+                .get(..10)
+                .and_then(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
+                .is_some_and(|date| date >= oldest && date <= newest)
+            {
+                result.push(current);
+            }
+        }
+        Ok(result)
     }
 
     async fn delete_event(&self, event_id: &str) -> Result<(), IntervalsError> {
@@ -514,7 +565,7 @@ async fn modify_training_dry_run_finds_future_workout_by_description() {
     let target_date = TrackingMockClient::relative_date(1);
 
     let output = handler
-        .execute(
+        .execute_confirmed(
             json!({
                 "action": "modify",
                 "target_date": target_date,
@@ -533,7 +584,7 @@ async fn modify_training_dry_run_finds_future_workout_by_description() {
     assert!(markdown.contains("Modify Training - Preview (dry_run)"));
     assert!(markdown.contains("Gym — Legs (Recovery Week -30%)"));
     assert!(!markdown.contains("No events found"));
-    assert_eq!(output.metadata.events_modified, Some(1));
+    assert_eq!(output.metadata.events_modified, Some(0));
 }
 
 #[tokio::test]
@@ -544,7 +595,7 @@ async fn modify_training_applies_duration_and_description_updates() {
     let target_date = TrackingMockClient::relative_date(1);
 
     let output = handler
-        .execute(
+        .execute_confirmed(
             json!({
                 "action": "modify",
                 "target_date": target_date,
@@ -581,9 +632,10 @@ async fn create_training_accepts_target_date_as_alias_for_new_date() {
     let target_date = TrackingMockClient::relative_date(16);
 
     let output = handler
-        .execute(
+        .execute_confirmed(
             json!({
                 "action": "create",
+                "new_type": "Run",
                 "target_date": target_date,
                 "new_name": "Technical Downhill Session",
                 "new_duration": "0:25",
@@ -620,7 +672,7 @@ async fn create_training_preserves_explicit_new_type() {
     let target_date = TrackingMockClient::relative_date(17);
 
     handler
-        .execute(
+        .execute_confirmed(
             json!({
                 "action": "create",
                 "target_date": target_date,
@@ -655,7 +707,7 @@ async fn modify_training_normalizes_new_date_before_update() {
     let new_date = TrackingMockClient::relative_date(2);
 
     handler
-        .execute(
+        .execute_confirmed(
             json!({
                 "action": "modify",
                 "target_date": target_date,
@@ -685,7 +737,7 @@ async fn modify_training_reports_filter_miss_when_date_has_events() {
     let target_date = TrackingMockClient::relative_date(1);
 
     let output = handler
-        .execute(
+        .execute_confirmed(
             json!({
                 "action": "modify",
                 "target_date": target_date,
@@ -713,7 +765,7 @@ async fn modify_training_finds_future_race_events() {
     let target_date = TrackingMockClient::relative_date(1);
 
     handler
-        .execute(
+        .execute_confirmed(
             json!({
                 "action": "modify",
                 "target_date": target_date,
@@ -743,7 +795,7 @@ async fn modify_training_finds_future_sick_events() {
     let target_date = TrackingMockClient::relative_date(2);
 
     handler
-        .execute(
+        .execute_confirmed(
             json!({
                 "action": "delete",
                 "target_date": target_date,
@@ -796,7 +848,7 @@ async fn router_allows_apply_after_dry_run_with_same_token() {
                 "target_date": target_date,
                 "target_description_contains": "neural stimulus",
                 "new_duration": "1:00",
-                "idempotency_token": "shared-preview-apply-token"
+                "idempotency_token": "shared-preview-apply-token", "preview_id": preview.metadata.extra["preview_id"]
             }),
             None,
         )
@@ -818,6 +870,7 @@ async fn router_rejects_same_token_for_different_mutation_payload() {
     let target_date = TrackingMockClient::relative_date(1);
     let new_date = TrackingMockClient::relative_date(16);
 
+    let preview=router.route("modify_training",json!({"action":"modify","target_date":target_date,"target_description_contains":"neural stimulus","new_duration":"1:00","idempotency_token":"reused-mutation-token","dry_run":true}),None).await.unwrap();
     router
         .route(
             "modify_training",
@@ -826,7 +879,7 @@ async fn router_rejects_same_token_for_different_mutation_payload() {
                 "target_date": target_date,
                 "target_description_contains": "neural stimulus",
                 "new_duration": "1:00",
-                "idempotency_token": "reused-mutation-token"
+                "idempotency_token": "reused-mutation-token", "preview_id": preview.metadata.extra["preview_id"]
             }),
             None,
         )
@@ -838,6 +891,7 @@ async fn router_rejects_same_token_for_different_mutation_payload() {
             "modify_training",
             json!({
                 "action": "create",
+                "new_type": "Run",
                 "new_date": new_date,
                 "new_name": "Technical Downhill Session",
                 "new_duration": "0:25",
@@ -860,7 +914,7 @@ async fn modify_training_range_updates_all_matching_events() {
     let end_date = TrackingMockClient::relative_date(2);
 
     let output = handler
-        .execute(
+        .execute_confirmed(
             json!({
                 "action": "modify",
                 "target_date_from": start_date,
@@ -891,7 +945,7 @@ async fn delete_training_range_bulk_deletes_all_matching_events() {
     let end_date = TrackingMockClient::relative_date(2);
 
     let output = handler
-        .execute(
+        .execute_confirmed(
             json!({
                 "action": "delete",
                 "target_date_from": start_date,
@@ -910,4 +964,39 @@ async fn delete_training_range_bulk_deletes_all_matching_events() {
     assert!(deleted.iter().any(|id| id == "94131991"));
     assert!(deleted.iter().any(|id| id == "94131992"));
     assert_eq!(output.metadata.events_deleted, Some(2));
+}
+
+#[async_trait]
+trait ConfirmedCall {
+    async fn execute_confirmed(
+        &self,
+        input: Value,
+        client: Arc<dyn IntervalsClient>,
+        cache: Option<&intervals_icu_mcp::intents::IdempotencyCache>,
+    ) -> Result<intervals_icu_mcp::intents::IntentOutput, IntentError>;
+}
+#[async_trait]
+impl ConfirmedCall for ModifyTrainingHandler {
+    async fn execute_confirmed(
+        &self,
+        mut input: Value,
+        client: Arc<dyn IntervalsClient>,
+        cache: Option<&intervals_icu_mcp::intents::IdempotencyCache>,
+    ) -> Result<intervals_icu_mcp::intents::IntentOutput, IntentError> {
+        if input.get("dry_run").and_then(Value::as_bool) != Some(true)
+            && matches!(
+                input.get("action").and_then(Value::as_str),
+                Some("modify" | "delete")
+            )
+        {
+            let mut request = input.clone();
+            request["dry_run"] = json!(true);
+            let preview = self.execute(request, client.clone(), cache).await?;
+            let Some(id) = preview.metadata.extra.get("preview_id") else {
+                return Ok(preview);
+            };
+            input["preview_id"] = id.clone();
+        }
+        self.execute(input, client, cache).await
+    }
 }
