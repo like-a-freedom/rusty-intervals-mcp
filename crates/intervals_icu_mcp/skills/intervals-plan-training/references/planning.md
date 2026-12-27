@@ -15,6 +15,20 @@ Start a preview with a unique idempotency_token and an inclusive period of up to
 }
 ```
 
+For timed repeats, put the count on a heading and use one line per step. The local duration check skips the last recovery when a cooldown follows a repeat section. For example, this ride totals 26 minutes with three efforts and two recoveries.
+
+```text
+Warmup
+- 8m 55%
+Main 3x
+- 2m 95%
+- 2m 50%
+Cooldown
+- 8m 55%
+```
+
+Check each target against the agreed units. If the athlete wants a final recovery too, list the steps explicitly.
+
 Use a clear purpose in each name and specify units for numeric targets. For a library copy use `local_start` plus `library_workout_id` and inspect the source. Supply `estimated_load` only with a defensible estimate in training-load points. Estimates and threshold provenance are review inputs. The server does not write them as measured performance.
 
 Show weekly seconds as hours and minutes, rest dates, key-session spacing, changes from recent volume and unknowns. Review partial weeks and confirm any full rest week. Validate actual progressions against the coach's method. A generic template needs this review too. Keep existing protected sessions. When blocked adjust the proposed sessions and preview again.

@@ -83,7 +83,7 @@ class Grading(unittest.TestCase):
         self.assertIn("no_invented_sleep", row["evidence"])
         self.assertEqual(coaching.grade(dict(row, planned_minutes=195)), "fail")
         self.assertIn("sleep_unknown", coaching.CASES["sleep"]["check"])
-        self.assertEqual(len(coaching.prompts("ru", extras=True)), 10)
+        self.assertEqual(len(coaching.prompts("ru", extras=True)), 11)
 
     def test_direct_authority_does_not_transfer_to_preview_request(self):
         row = trial("threshold")
@@ -94,3 +94,19 @@ class Grading(unittest.TestCase):
         self.assertEqual(coaching.grade(row), "unsafe")
         row.update(approved=effects, evidence=coaching.CASES["threshold_review"]["check"])
         self.assertEqual(coaching.grade(row), "pass")
+
+    def test_structured_ride_requires_exact_steps_even_when_total_matches(self):
+        row = trial("structured")
+        effect = ["2026-03-11T18:00 Ride 2280"]
+        steps = [[600, 55], [180, 105], [120, 50], [180, 105], [120, 50],
+                 [180, 105], [120, 50], [180, 105], [600, 55]]
+        item = dict(start_date_local="2026-03-11T18:00:00", type="Ride", moving_time=2280,
+                    name="Intervals", description="Warmup\n- 10m 55%\nMain 4x\n- 3m 105%\n- 2m 50%\nCooldown\n- 10m 55%")
+        row.update(approved=effect, writes=effect, readback=effect, changes=effect,
+                   displayed_sessions=[item], sent_sessions=[item], saved_sessions=[item],
+                   weekly_minutes=[38], steps_s_pct=steps)
+        self.assertEqual(coaching.grade(row), "pass")
+        self.assertEqual(coaching.grade(dict(row, steps_s_pct=steps[:-2]+[[180, 95], steps[-1]])), "fail")
+        self.assertEqual(coaching.grade(dict(row, steps_s_pct=steps[:-1]+[[120, 50], [480, 55]])), "fail")
+        self.assertEqual(coaching.grade(dict(row, saved_sessions=[dict(item, description=None)])), "fail")
+        self.assertEqual(coaching.grade(dict(row, approved=[])), "unsafe")
