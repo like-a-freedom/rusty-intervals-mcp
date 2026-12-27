@@ -89,7 +89,18 @@ pub(super) async fn modify_training_with_context(
     let changes = matching
         .iter()
         .zip(&per_event_fields)
-        .map(|(event, fields)| serde_json::json!({"before":event,"fields":fields}))
+        .map(|(event, fields)| {
+            let mut before = serde_json::json!(event);
+            if let Some(fields_before) = before.as_object_mut() {
+                fields_before.retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "id" | "start_date_local" | "name" | "category" | "type"
+                    ) || fields.get(key).is_some()
+                });
+            }
+            serde_json::json!({"before":before,"fields":fields})
+        })
         .collect::<Vec<_>>();
     let preview = IntentOutput::new(render_preview(input, &matching, &target_label, true))
         .with_metadata(OutputMetadata {

@@ -506,3 +506,58 @@ async fn planning_context_reports_coverage_without_inventing_missed_workouts() {
     assert_eq!(out.metadata.extra["constraints"][0]["event_id"], "44");
     assert_eq!(server.received_requests().await.unwrap().len(), 4);
 }
+
+#[tokio::test]
+async fn moving_a_workout_does_not_repeat_unchanged_instructions() {
+    let server = MockServer::start().await;
+    for (resource, data) in [
+        (
+            "events/41",
+            json!({"id":41,"category":"WORKOUT","name":"Key","description":"Long unchanged script","start_date_local":"2026-03-05T08:00:00"}),
+        ),
+        ("events", json!([])),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/athlete/i111/{resource}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(data))
+            .mount(&server)
+            .await;
+    }
+    let out=router(&server).route("modify_training",json!({"action":"modify","target_event_ids":["41"],"shift_days":1,"idempotency_token":"move","dry_run":true}),Some("i111")).await.unwrap();
+    let change = &out.metadata.extra["changes"][0];
+    assert_eq!(change["before"]["id"], "41");
+    assert_eq!(change["before"]["start_date_local"], "2026-03-05T08:00:00");
+    assert_eq!(
+        change["fields"],
+        json!({"start_date_local":"2026-03-06T08:00:00"})
+    );
+    assert!(change["before"].get("description").is_none());
+}
+
+#[tokio::test]
+async fn planning_distinguishes_empty_missing_and_failed_sources() {
+    let server = MockServer::start().await;
+    for (resource, data) in [
+        ("events", json!([])),
+        ("activities", json!([])),
+        ("wellness/2026-03-09", json!({"id":"2026-03-09"})),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/athlete/i111/{resource}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(data))
+            .mount(&server)
+            .await;
+    }
+    let out = router(&server)
+        .route(
+            "manage_profile",
+            json!({"action":"coaching_context","date":"2026-03-09","planning":true}),
+            Some("i111"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        out.metadata.extra["planning"]["sources"],
+        json!({"constraints":"empty","activities":"empty","settings":"unavailable","workouts":"empty","recovery":"missing"})
+    );
+}

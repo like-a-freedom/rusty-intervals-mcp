@@ -70,10 +70,12 @@ pub(super) async fn read(
     ) else {
         return Err(IntentError::validation("Date outside supported range"));
     };
-    let events = client
-        .get_events_range(start, end)
-        .await
-        .map_err(|_| IntentError::api("Calendar context unavailable"))?;
+    let calendar = client.get_events_range(start, end).await;
+    let calendar_missing = calendar.is_err();
+    if calendar_missing && !planning {
+        return Err(IntentError::api("Calendar context unavailable"));
+    }
+    let events = calendar.unwrap_or_default();
     let summary = if planning {
         Some(planning_summary(client, date, &events).await)
     } else {
@@ -98,7 +100,14 @@ pub(super) async fn read(
     out.metadata
         .extra
         .insert("constraints".into(), json!(rules));
-    if let Some(summary) = summary {
+    if let Some(mut summary) = summary {
+        summary["sources"]["constraints"] = json!(source(!calendar_missing, total > 0));
+        if calendar_missing {
+            summary["sources"]["workouts"] = json!("unavailable");
+            out.content = vec![ContentBlock::markdown(
+                "Calendar unavailable. Constraints and bookings are unknown. Refresh before planning.",
+            )];
+        }
         out.metadata.extra.insert("planning".into(), summary);
     }
     Ok(out)
@@ -260,7 +269,7 @@ async fn planning_summary(
         })
         .collect::<Vec<_>>();
     json!({"from":first,"until_exclusive":date,"weeks":weeks,"sessions":sessions,"recovery":recovery,"thresholds":thresholds,"threshold_source":"current sport settings; test date unknown","skipped":skipped,"truncated":total>64 || count>48 || sports.len()>16,
-    "sources":{"activities":source(rows.is_ok(),count>0),"recovery":source(wellness.is_ok(),recovery.as_object().is_some_and(|o|!o.is_empty())),"settings":source(settings.is_ok(),!sports.is_empty()),"workouts":source(true,total>0)}})
+    "sources":{"activities":if count==0 && skipped>0 {"missing"} else {source(rows.is_ok(),count>0)},"recovery":if wellness.is_ok() && !recovery.as_object().is_some_and(|o|!o.is_empty()) {"missing"} else {source(wellness.is_ok(),true)},"settings":source(settings.is_ok(),!sports.is_empty()),"workouts":source(true,total>0)}})
 }
 
 fn source(ok: bool, observed: bool) -> &'static str {
