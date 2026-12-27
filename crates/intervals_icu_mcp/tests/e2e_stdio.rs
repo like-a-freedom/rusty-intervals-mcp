@@ -3294,3 +3294,70 @@ async fn stdio_annotates_suunto_activity_with_lactate_and_reads_back_in_analyze_
 
     service.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn stdio_discovery_matches_the_active_catalog_and_redacts_conditional_fields() {
+    for raw in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let server = MockServer::start().await;
+        let mut cmd = stdio_command(&dir.path().join("catalog.db"), &server.uri(), "i111");
+        cmd.env("MCP_READ_ONLY_QUERY_ENABLED", raw.to_string());
+        configure_dynamic_spec(&mut cmd,dir.path(),&json!({"openapi":"3.0.0","paths":{"/api/v1/activity/{id}":{"get":{
+            "operationId":"getActivity","responses":{"200":{"content":{"application/json":{"schema":{"oneOf":[
+                {"type":"object","properties":{"id":{"type":"string"},"icu_rpe":{"type":"integer"},"icu_api_key":{"type":"string"}}},
+                {"type":"object","properties":{"id":{"type":"string"}}}
+            ]}}}}}}}}}).to_string());
+        let client = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
+        let tools = client.list_all_tools().await.unwrap();
+        let info = client.peer_info().unwrap().instructions.clone().unwrap();
+        assert!(info.contains("10 high-level intents"));
+        assert_eq!(info.contains("discover_raw_data"), raw);
+        assert_eq!(tools.len(), if raw { 12 } else { 10 });
+        let resources = client.list_resources(None).await.unwrap();
+        let uri = "skill://intervals-raw-data/SKILL.md";
+        assert_eq!(resources.resources.iter().any(|r| r.uri == uri), raw);
+        assert_eq!(
+            client
+                .list_skills(None)
+                .await
+                .unwrap()
+                .skills
+                .iter()
+                .any(|s| s.uri == uri),
+            raw
+        );
+        assert_eq!(
+            client
+                .read_resource(ReadResourceRequestParams::new(uri))
+                .await
+                .is_ok(),
+            raw
+        );
+        if raw {
+            let result = client
+                .call_tool(
+                    CallToolRequestParams::new("discover_raw_data").with_arguments(
+                        json!({"operation_id":"getActivity"})
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    ),
+                )
+                .await
+                .unwrap()
+                .structured_content
+                .unwrap();
+            assert_eq!(
+                result["operation"]["conditional_fields"],
+                json!(["icu_rpe"])
+            );
+        } else {
+            assert!(
+                !serde_json::to_string(&tools)
+                    .unwrap()
+                    .contains("discover_raw_data")
+            );
+        }
+        client.cancel().await.unwrap();
+    }
+}

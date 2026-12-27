@@ -44,7 +44,7 @@ impl IntentHandler for AnalyzeTrainingHandler {
          and Fitness Snapshot (CTL/ATL/TSB/ramp). Period adds TID, NDLI, heat, power-curve deltas, \
          ACWR/monotony/strain, and `include_sessions`.\n\n\
          Not for planning (`plan_training`), readiness (`assess_recovery`), race debrief (`analyze_race`), \
-         or activity annotations (`annotate_activity`). Raw endpoints: `discover_raw_data`.\n\n\
+         or activity annotations (`annotate_activity`).\n\n\
          Single: `target_type=\"single\"` + `date` or `activity_id` (`compare_with_plan`, `stream_start_s`/\
          `stream_end_s`). Period: `target_type=\"period\"` + `period_start=\"2025-04-01\"`, \
          `period_end=\"2025-06-30\"` (Do not use start_date/end_date; `include_plan_context`, \

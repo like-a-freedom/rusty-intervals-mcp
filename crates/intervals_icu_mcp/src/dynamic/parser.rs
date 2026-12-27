@@ -97,7 +97,8 @@ pub fn parse_openapi_spec(
 
             // Build output schema from OpenAPI responses
             let output_schema = build_output_schema(op);
-            let (response_shape, response_fields) = extract_response_metadata(op, spec);
+            let (response_shape, response_fields, conditional) =
+                extract_response_metadata(op, spec);
 
             let tool = build_tool(
                 &name,
@@ -112,7 +113,7 @@ pub fn parse_openapi_spec(
             registry.insert(
                 name.clone(),
                 DynamicOperation {
-                    name,
+                    name: name.clone(),
                     method,
                     path_template: path.to_string(),
                     description,
@@ -125,6 +126,9 @@ pub fn parse_openapi_spec(
                     response_fields,
                 },
             );
+            if !conditional.is_empty() {
+                registry.variants.insert(name, conditional);
+            }
         }
     }
 
@@ -509,7 +513,7 @@ fn collect_schema_fields(
 fn extract_response_metadata(
     op: &Map<String, Value>,
     spec: &Value,
-) -> (Option<String>, Vec<String>) {
+) -> (Option<String>, Vec<String>, Vec<String>) {
     let Some(schema_obj) = op
         .get("responses")
         .and_then(Value::as_object)
@@ -522,7 +526,7 @@ fn extract_response_metadata(
         .and_then(|media_type| media_type.get("schema"))
         .and_then(Value::as_object)
     else {
-        return (None, Vec::new());
+        return (None, Vec::new(), Vec::new());
     };
 
     let schemas = spec
@@ -566,7 +570,39 @@ fn extract_response_metadata(
         collect_schema_fields(schema_obj, schemas, 0, "", &mut visited, &mut fields);
     }
 
-    (Some(shape.to_string()), fields.into_iter().collect())
+    if let Some(alternatives) = current
+        .get("oneOf")
+        .or_else(|| current.get("anyOf"))
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+    {
+        let mut common: Option<BTreeSet<String>> = None;
+        let mut union = BTreeSet::new();
+        for variant in alternatives {
+            let mut keys = BTreeSet::new();
+            if let Some(schema) = variant.as_object() {
+                collect_schema_fields(schema, schemas, 0, "", &mut visited, &mut keys);
+            }
+            union.extend(keys.iter().cloned());
+            if let Some(shared) = common.as_mut() {
+                shared.retain(|k| keys.contains(k));
+            } else {
+                common = Some(keys);
+            }
+        }
+        fields.extend(common.unwrap_or_default());
+        let conditional = union.difference(&fields).cloned().collect();
+        return (
+            Some("variant".into()),
+            fields.into_iter().collect(),
+            conditional,
+        );
+    }
+    (
+        Some(shape.to_string()),
+        fields.into_iter().collect(),
+        Vec::new(),
+    )
 }
 
 fn normalize_output_schema(schema: &Map<String, Value>) -> Map<String, Value> {

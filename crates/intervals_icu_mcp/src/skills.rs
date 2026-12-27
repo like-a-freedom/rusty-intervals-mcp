@@ -74,12 +74,15 @@ struct Catalog {
 }
 
 impl Catalog {
-    fn build() -> Result<Self, String> {
+    fn build(raw: bool) -> Result<Self, String> {
         let mut catalog = Self {
             skills: Vec::new(),
             files: Vec::new(),
         };
         for bundle in BUNDLES {
+            if !raw && bundle.name == "intervals-raw-data" {
+                continue;
+            }
             let uri = format!("skill://{}/SKILL.md", bundle.name);
             let entrypoint = bundle
                 .files
@@ -116,8 +119,14 @@ impl Catalog {
 }
 
 fn catalog() -> Result<&'static Catalog, ErrorData> {
-    static CATALOG: LazyLock<Result<Catalog, String>> = LazyLock::new(Catalog::build);
-    CATALOG.as_ref().map_err(|error| {
+    static ALL: LazyLock<Result<Catalog, String>> = LazyLock::new(|| Catalog::build(true));
+    static CURATED: LazyLock<Result<Catalog, String>> = LazyLock::new(|| Catalog::build(false));
+    let selected = if crate::read_only_query_enabled() {
+        &ALL
+    } else {
+        &CURATED
+    };
+    selected.as_ref().map_err(|error| {
         ErrorData::internal_error(format!("Embedded skill catalog: {error}"), None)
     })
 }

@@ -106,6 +106,7 @@ pub struct DynamicOperation {
 #[derive(Debug, Clone)]
 pub struct DynamicRegistry {
     operations: HashMap<String, DynamicOperation>,
+    pub(super) variants: HashMap<String, Vec<String>>,
 }
 
 impl DynamicRegistry {
@@ -113,12 +114,18 @@ impl DynamicRegistry {
     pub fn new() -> Self {
         Self {
             operations: HashMap::new(),
+            variants: HashMap::new(),
         }
     }
 
     /// Get an operation by name.
     pub fn operation(&self, name: &str) -> Option<&DynamicOperation> {
         self.operations.get(name)
+    }
+
+    /// Response fields available only on some variants of a polymorphic response.
+    pub fn conditional_fields(&self, name: &str) -> &[String] {
+        self.variants.get(name).map_or(&[], Vec::as_slice)
     }
 
     /// Iterate over all registered operations.
@@ -145,6 +152,7 @@ impl DynamicRegistry {
 
     /// Insert an operation into the registry.
     pub fn insert(&mut self, name: String, operation: DynamicOperation) {
+        self.variants.remove(&name);
         self.operations.insert(name, operation);
     }
 }

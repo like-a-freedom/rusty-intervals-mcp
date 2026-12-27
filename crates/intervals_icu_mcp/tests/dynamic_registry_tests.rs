@@ -578,3 +578,19 @@ async fn test_dynamic_registry_from_real_api() {
         );
     }
 }
+
+#[test]
+fn discovery_distinguishes_common_and_conditional_activity_fields() {
+    let spec = json!({"openapi":"3.0.0","paths":{"/api/v1/activity/{id}":{"get":{
+    "operationId":"getActivity","responses":{"200":{"content":{"application/json":{"schema":{"oneOf":[
+        {"type":"object","properties":{"id":{"type":"string"},"icu_rpe":{"type":"integer"},"icu_api_key":{"type":"string"}}},
+        {"type":"object","properties":{"id":{"type":"string"},"hidden":{"type":"boolean"}}}
+    ]}}}}}}}}});
+    let registry = parse_openapi_spec(&spec, &empty_tags(), &empty_tags()).unwrap();
+    let op = registry.operation("getActivity").unwrap();
+    assert_eq!(op.response_fields, ["id"]);
+    assert_eq!(
+        registry.conditional_fields("getActivity"),
+        ["hidden", "icu_rpe"]
+    );
+}

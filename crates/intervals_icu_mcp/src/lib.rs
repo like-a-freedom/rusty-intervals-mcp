@@ -763,15 +763,15 @@ impl ServerHandler for IntervalsMcpHandler {
     }
 
     fn get_info(&self) -> ServerConfig {
-        let instructions = if read_only_query_enabled() {
-            "Intervals.icu MCP server: use the 9 high-level intents for all standard analysis, \
-             recovery, planning, and mutations, plus `intervals-icu://athlete/profile` and \
-             `activity://{activity_id}/streams/{power|hr|pace}` resources. Use `discover_raw_data` \
-             and `query_raw_data` only for unmapped read-only (GET) JSON endpoints or fields."
+        let count = self.intent_router.intent_names().len();
+        let raw = if read_only_query_enabled() {
+            " Use `discover_raw_data` and `query_raw_data` only for unmapped GET JSON evidence."
         } else {
-            "Intervals.icu MCP server: provides 9 high-level intents plus \
-             `intervals-icu://athlete/profile` and `activity://{activity_id}/streams/{power|hr|pace}` resources."
+            ""
         };
+        let instructions = format!(
+            "Intervals.icu MCP server provides {count} high-level intents for coaching. Read `intervals-icu://athlete/profile` and `activity://{{activity_id}}/streams/{{power|hr|pace}}` as needed.{raw}"
+        );
         let mode = if self.intent_router.read_only() {
             " Consultation mode permits only reads and supported dry_run previews."
         } else {
@@ -2018,7 +2018,7 @@ mod tests {
         }
         let info_disabled = handler.get_info().instructions.unwrap_or_default();
         assert!(
-            info_disabled.contains("9 high-level intents"),
+            info_disabled.contains("10 high-level intents"),
             "{info_disabled}"
         );
         assert!(

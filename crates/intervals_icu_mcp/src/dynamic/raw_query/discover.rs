@@ -24,7 +24,7 @@ const MAX_INSPECT_RESPONSE_FIELDS: usize = 200;
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DiscoverRawDataInput {
-    /// Keyword search across operation_id, path, tag, and summary.
+    /// Search operation_id, path, tags, summary and allowed response fields. Try RPE, availability or план.
     #[serde(default)]
     pub query: Option<String>,
     /// Filter by OpenAPI tag (e.g. 'Activities', 'Wellness', 'Routes', 'Weather').
@@ -61,6 +61,9 @@ pub struct DiscoverOperationDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_shape: Option<String>,
     pub response_fields: Vec<String>,
+    /// Present in only some response variants, for example when an activity is visible.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conditional_fields: Vec<String>,
 }
 
 /// Metadata accompanying a `discover_raw_data` response.
@@ -74,6 +77,8 @@ pub struct DiscoverMeta {
     pub total_eligible_get_ops: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub available_tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_queries: Option<Vec<String>>,
     pub spec_source: SpecSource,
 }
 
@@ -158,14 +163,21 @@ pub fn execute_discover_raw_data(
         .map(str::to_ascii_lowercase);
     let query_tokens: Vec<String> = input.query.as_deref().map_or_default(|q| {
         q.split_whitespace()
-            .map(str::to_ascii_lowercase)
+            .map(str::to_lowercase)
             .filter(|t| !t.is_empty())
             .collect()
     });
 
     let matched: Vec<&DynamicOperation> = eligible_ops
         .into_iter()
-        .filter(|op| matches_filters(op, tag_filter.as_deref(), &query_tokens))
+        .filter(|op| {
+            matches_filters(
+                op,
+                tag_filter.as_deref(),
+                &query_tokens,
+                registry.conditional_fields(&op.name),
+            )
+        })
         .collect();
 
     let matched_count = matched.len();
@@ -179,6 +191,14 @@ pub fn execute_discover_raw_data(
     let output = DiscoverRawDataOutput {
         mode: "search".to_string(),
         meta: DiscoverMeta {
+            suggested_queries: (matched_count == 0).then(|| {
+                available_tags
+                    .iter()
+                    .take(6)
+                    .cloned()
+                    .chain(["activity".to_string(), "events".to_string()])
+                    .collect()
+            }),
             returned_count: Some(operations.len()),
             matched_count: Some(matched_count),
             total_eligible_get_ops: Some(total_eligible_get_ops),
@@ -225,6 +245,12 @@ fn inspect_operation(
         summary: op.description.clone(),
         parameters: sanitize_inspect_parameters(op),
         response_shape: op.response_shape.clone(),
+        conditional_fields: registry
+            .conditional_fields(op_id)
+            .iter()
+            .take(MAX_INSPECT_RESPONSE_FIELDS.saturating_sub(response_fields.len()))
+            .cloned()
+            .collect(),
         response_fields,
     };
 
@@ -233,6 +259,7 @@ fn inspect_operation(
         operations: None,
         operation: Some(detail),
         meta: DiscoverMeta {
+            suggested_queries: None,
             returned_count: None,
             matched_count: None,
             total_eligible_get_ops: None,
@@ -248,6 +275,7 @@ fn matches_filters(
     op: &DynamicOperation,
     tag_filter: Option<&str>,
     query_tokens: &[String],
+    conditional: &[String],
 ) -> bool {
     if let Some(tag) = tag_filter
         && !op.tags.iter().any(|t| t.to_ascii_lowercase() == tag)
@@ -267,9 +295,25 @@ fn matches_filters(
         op.tags.join(" ").to_ascii_lowercase()
     );
     let normalized_searchable = searchable.replace(['-', '_', '/'], " ");
-    query_tokens
-        .iter()
-        .all(|token| searchable.contains(token) || normalized_searchable.contains(token))
+    query_tokens.iter().all(|token| {
+        let alias = match token.as_str() {
+            "availability" | "доступность" | "план" => {
+                matches!(op.name.as_str(), "listEvents" | "getAthleteTrainingPlan")
+            }
+            "нагрузка" => op.name == "getAthleteTotals",
+            "самочувствие" => searchable.contains("wellness"),
+            "ощущения" | "усилие" => op.name == "getActivity",
+            _ => false,
+        };
+        alias
+            || searchable.contains(token)
+            || normalized_searchable.contains(token)
+            || op
+                .response_fields
+                .iter()
+                .chain(conditional)
+                .any(|field| field.to_ascii_lowercase().contains(token))
+    })
 }
 
 fn summarize_operation(op: &DynamicOperation) -> DiscoverOperationSummary {

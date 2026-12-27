@@ -922,3 +922,48 @@ async fn test_dispatch_ext_path_param_default() {
     let response = result.unwrap();
     assert!(!response.content.is_empty());
 }
+
+#[test]
+fn discovery_searches_safe_fields_and_localized_calendar_terms() {
+    use intervals_icu_mcp::dynamic::{
+        SpecSource, parse_openapi_spec, raw_query::execute_discover_raw_data,
+    };
+    use rmcp::model::CallToolResponse;
+    let spec = json!({"openapi":"3.0.0","paths":{
+        "/api/v1/activity/{id}":{"get":{"operationId":"getActivity","responses":{"200":{"content":{"application/json":{"schema":{"oneOf":[
+            {"type":"object","properties":{"id":{"type":"string"},"icu_rpe":{"type":"integer"},"icu_api_key":{"type":"string"}}},
+            {"type":"object","properties":{"id":{"type":"string"}}}
+        ]}}}}}}},
+        "/api/v1/athlete/{id}/events":{"get":{"operationId":"listEvents"},"post":{"operationId":"createEvent"}}
+    }});
+    let registry = parse_openapi_spec(&spec, &Default::default(), &Default::default()).unwrap();
+    let discover = |args: serde_json::Value| {
+        let CallToolResponse::Complete(result) = execute_discover_raw_data(
+            &registry,
+            SpecSource::Live,
+            Some(args.as_object().unwrap().clone()),
+        )
+        .unwrap() else {
+            panic!()
+        };
+        result.structured_content.unwrap()
+    };
+    for (query, expected) in [
+        ("RPE", "getActivity"),
+        ("ПЛАН", "listEvents"),
+        ("availability", "listEvents"),
+    ] {
+        let result = discover(json!({"query":query}));
+        assert_eq!(result["meta"]["matched_count"], 1, "{query}");
+        assert_eq!(result["operations"][0]["operation_id"], expected);
+    }
+    let inspected = discover(json!({"operation_id":"getActivity"}));
+    assert_eq!(inspected["operation"]["response_fields"], json!(["id"]));
+    assert_eq!(
+        inspected["operation"]["conditional_fields"],
+        json!(["icu_rpe"])
+    );
+    let miss = discover(json!({"query":"icu_api_key"}));
+    assert_eq!(miss["meta"]["matched_count"], 0);
+    assert!(miss["meta"]["suggested_queries"].is_array());
+}
