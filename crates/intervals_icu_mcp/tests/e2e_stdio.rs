@@ -2160,7 +2160,9 @@ async fn interval_answer_exposes_a_gap_after_the_last_detected_rep_without_anoth
         .expect(1)
         .mount_as_scoped(&mcp.upstream)
         .await;
-    let report = mcp.analyze().await;
+    let report = mcp.call(json!({
+        "target_type":"single","date":"2026-12-10","analysis_type":"intervals","compare_with_plan":true
+    })).await.unwrap().structured_content.unwrap();
     let facts = &report["metadata"]["facts"];
     let stream = &facts["recording"];
     assert_eq!(stream["gap_examples_s"], json!([[499.0, 620.0]]));
@@ -2178,7 +2180,10 @@ async fn interval_answer_exposes_a_gap_after_the_last_detected_rep_without_anoth
     );
     let next = report["next_actions"].to_string();
     assert!(
-        next.contains("gap") && !next.contains("target_type: period"),
+        next.contains("gap")
+            && !next.contains("target_type: period")
+            && !next.contains("deeper follow-up")
+            && !next.contains("first observed effort"),
         "{next}"
     );
     mcp.service.cancel().await.unwrap();

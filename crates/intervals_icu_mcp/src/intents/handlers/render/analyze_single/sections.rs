@@ -323,6 +323,9 @@ pub(super) fn build_output_with_guidance(
         ]
     };
     for action in &guidance.next_actions {
+        if recorded_intervals && action == crate::engines::coach_guidance::DEFAULT_FOLLOW_UP {
+            continue;
+        }
         if !next_actions.contains(action) {
             next_actions.push(action.clone());
         }

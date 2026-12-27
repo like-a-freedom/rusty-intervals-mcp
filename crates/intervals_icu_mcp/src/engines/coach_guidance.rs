@@ -10,6 +10,9 @@ use crate::engines::adaptation::AdaptationState;
 // Module structure
 // =============================================================================
 
+pub(crate) const DEFAULT_FOLLOW_UP: &str =
+    "Use assess_recovery or analyze_training for deeper follow-up.";
+
 mod adaptation;
 mod constants;
 mod distribution;
@@ -193,9 +196,7 @@ fn push_next_actions(alerts: &[CoachAlert], guidance: &mut CoachGuidance) {
 
     // Default next action if none specified
     if guidance.next_actions.is_empty() {
-        guidance
-            .next_actions
-            .push("Use assess_recovery or analyze_training for deeper follow-up.".to_string());
+        guidance.next_actions.push(DEFAULT_FOLLOW_UP.to_string());
     }
 }
 

@@ -111,12 +111,20 @@ pub(in crate::intents::handlers) fn append(
             .to_vec(),
             rows,
         ));
-        let first = &comparison.observed_efforts[0];
-        let id = json!(activity_id);
-        output.next_actions.push(format!(
+        // An arbitrary first effort is not evidence for a gap elsewhere in the recording.
+        if !output
+            .metadata
+            .extra
+            .get("facts")
+            .is_some_and(|f| f["recording"]["gap_count"].as_u64().unwrap_or_default() > 0)
+        {
+            let first = &comparison.observed_efforts[0];
+            let id = json!(activity_id);
+            output.next_actions.push(format!(
             "Use analyze_training with target_type 'single', activity_id {id}, analysis_type 'streams', stream_start_s {}, and stream_end_s {} to inspect the first observed effort.",
             first.start_s, first.start_s + first.duration_s,
         ));
+        }
     }
     if matches!(
         comparison.matching,

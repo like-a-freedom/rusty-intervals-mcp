@@ -39,7 +39,7 @@ impl IntentHandler for AnalyzeTrainingHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Analyzes training for a single workout or a period: power anchors (eFTP, W', pMax), ESPE, WDRM, \
+        "Analyzes training for a single workout or a period. For reps start with single + date or activity_id + intervals. Includes stream gaps. Metrics: power anchors (eFTP, W', pMax), ESPE, WDRM, \
          decoupling (ISDM), Z2 HR stability, terrain, nutrition, blood lactate readback, calendar events, \
          and Fitness Snapshot (CTL/ATL/TSB/ramp). Period adds TID, NDLI, heat, power-curve deltas, \
          ACWR/monotony/strain, and `include_sessions`.\n\n\
