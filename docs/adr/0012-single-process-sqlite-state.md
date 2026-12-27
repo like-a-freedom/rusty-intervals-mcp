@@ -6,7 +6,7 @@ HTTP operation ownership is tied to the JWT `jti` (tokens without a `jti` use a 
 
 ## Amendment on 2026-12-27
 
-The original caller can inspect one operation through `manage_profile` with `action: "operation_status"` and the original `idempotency_token`. Lookup uses the same athlete, upstream and owner scope as replay. Unknown owners and missing records yield the same unavailable result. The action returns state and a scoped identifier only for accessible entries. It never returns stored content, dispatches another write or changes journal state.
+The original caller can inspect one operation through `manage_profile` with `action: "operation_status"` and the original `idempotency_token`. Lookup uses the same athlete, upstream and owner scope as replay. Unknown owners and missing records yield the same unavailable result. Only accessible entries return state and a scoped identifier. Schema v3 also preserves the encrypted activity ID when an activity update was accepted but comment delivery is uncertain. This distinguishes the two steps across restarts without storing the comment or upstream error. Earlier unknown rows have no step evidence. The status action exposes read-only checks when raw queries are enabled. It never returns the cached write response, dispatches another write or changes journal state. Back up the database before upgrading. An older binary will reject schema v3.
 
 Unknown mutation outcomes remain blocked and retained in SQLite. There is no resolution endpoint. Check the upstream effect independently. Do not clear the journal or retry a potentially accepted mutation. A completed entry records the returned result, including reports of blocked, stale or unverified operations.
 

@@ -131,9 +131,9 @@ The separate recovery index uses recent HRV and RHR relative to their historical
 For consultations, set `MCP_READ_ONLY=true`. The server allows reads and supported previews. It refuses writes before journal reservation, including writes through mixed-purpose intents. The separate `MCP_READ_ONLY_QUERY_ENABLED` flag controls only the optional GET tools and their skill.
 
 1. Choose one `idempotency_token` for the intended change. Preview with `dry_run: true`. Show the dates, selected IDs, sport, changes and conflicts to the athlete. A preview makes zero writes.
-2. Wait for explicit approval. Keep the arguments and token identical, add `metadata.preview_id` as `preview_id` and set `dry_run: false`. Preview IDs expire after 15 minutes or a server restart. Approval is the host's responsibility.
+2. Wait for explicit approval. Keep the arguments and token identical, add `metadata.preview_id` as `preview_id` and set `dry_run: false`. Preview IDs expire after 15 minutes or a server restart. Approval is the host's responsibility. The [reference host](evals/README.md#trusted-review) shows the athlete and normalized calendar descriptions, then permits a single matching call after independent confirmation.
 3. On `stale_preview` no writes were sent. Start a new preview with a new token and review the current targets. An upstream change between the last check and the write remains possible. Several HTTP writes cannot be rolled back as one transaction.
-4. Check readback and discrepancies. A replay has `metadata.replayed: true` and the original `operation_id`. Inspect a lost response using `manage_profile` with `action: "operation_status"` and the original token. The journal state covers dispatch and response handling. Verify the actual effect separately. Never invent a new token to bypass an unknown outcome.
+4. Check readback and discrepancies. A replay has `metadata.replayed: true` and the original `operation_id`. Inspect a lost response using `manage_profile` with `action: "operation_status"` and the original token. The journal state covers dispatch and response handling. For a partially accepted annotation inspect `metadata.steps` and use the suggested `read_checks` when available. Verify the actual effect separately. Never invent a new token to bypass an unknown outcome.
 
 Use this sequence for plan blocks, edits, deletes, library copies, reported ratings, date-selected annotations, manual completion, wellness and sport-specific thresholds. Gear changes have no preview and require confirmation before calling. The standard server journals all five writing intents. Previews never reserve a journal key.
 
@@ -297,7 +297,7 @@ Start with `analyze_training` period summary for totals. Use `analysis_type: "co
 
 Use `manage_profile` with `action: "coaching_context"` and an athlete-local date for calendar rules and absences. A [dated note](crates/intervals_icu_mcp/skills/intervals-manage-profile/references/thresholds.md) carries a confirmed rule between clients. Text cannot grant authority. Use `update_wellness` with an exact `date` and a sparse `wellness` object for the athlete's daily report.
 
-For `update_thresholds` choose a unique `sport_type` or `sport_settings_id`. Send positive AeT and LT values in bpm and set `apply_to_activities` explicitly. Its default is true. Unavailable history application stops the entire update. Check `metadata.threshold_update` for acceptance, readback of each value and the separate history result.
+For `update_thresholds` choose a unique `sport_type` or `sport_settings_id`. Send positive AeT and LT values in bpm and set `apply_to_activities` explicitly. Omission or unknown threshold fields cause a validation error before any HTTP request. Unavailable history application stops the entire update. Check `metadata.threshold_update` for acceptance, readback of each value and the separate history result.
 
 ### Public contract rules
 
