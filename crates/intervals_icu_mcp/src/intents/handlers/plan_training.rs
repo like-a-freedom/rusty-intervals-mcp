@@ -339,7 +339,17 @@ impl IntentHandler for PlanTrainingHandler {
         } else {
             report::build_plan_suggestions(&inputs, &context, &phases)
         };
-        let next_actions = report::build_plan_next_actions(created.count);
+        let verified = created
+            .verification
+            .get("status")
+            .is_some_and(|s| s == "verified");
+        let next_actions = if !verified {
+            vec!["Inspect mismatches before further changes. Do not retry creation.".into()]
+        } else if input.get("sessions").is_some() {
+            vec![]
+        } else {
+            report::build_plan_next_actions(created.count)
+        };
         ctx.report_progress(2.0, Some(2.0), Some("Completed training plan block"))
             .await;
 
@@ -355,6 +365,9 @@ impl IntentHandler for PlanTrainingHandler {
                 ]),
                 ..Default::default()
             });
+        if verified && input.get("sessions").is_some() && input["include_table"] != true {
+            output.metadata.extra.remove("changes");
+        }
         output.metadata.extra.extend(created.verification);
         Ok(output)
     }

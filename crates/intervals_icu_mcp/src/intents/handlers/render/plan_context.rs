@@ -20,7 +20,13 @@ pub(in crate::intents::handlers) fn append_assignment(
         PlanAssignment::NotAssigned => "No current training plan is assigned. Calendar workouts may still exist.".into(),
         PlanAssignment::Unavailable => "The current plan assignment could not be verified. Do not assume the athlete has no plan.".into(),
     };
-    if matches!(assignment, PlanAssignment::Unavailable) {
+    if matches!(assignment, PlanAssignment::Unavailable)
+        && !output
+            .metadata
+            .extra
+            .get("status")
+            .is_some_and(|s| s == "verified")
+    {
         output.next_actions.push(
             "To check the assignment again when Intervals.icu is reachable, use read-only analyze_training for a period with include_plan_context true.".into(),
         );

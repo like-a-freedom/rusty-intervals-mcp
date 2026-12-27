@@ -1880,11 +1880,22 @@ async fn stdio_compares_recorded_efforts_with_the_paired_historical_event() {
         assert_eq!(plan["matching"]["status"], "paired");
         assert_eq!(plan["matching"]["event"]["id"], "42");
         assert_eq!(plan["planned_set"]["repetitions"], 4);
+        assert_eq!(plan["execution"]["planned"], 4);
+        assert_eq!(plan["execution"]["recorded"], 4);
+        assert!(
+            !result["next_actions"]
+                .to_string()
+                .contains("first observed effort")
+        );
         if effort_duration == 120 {
+            assert_eq!(plan["execution"]["checked"], 4);
+            assert_eq!(plan["execution"]["within_target"], 3);
             assert_eq!(plan["observed_efforts"][0]["in_target_range"], true);
             assert_eq!(plan["observed_efforts"][3]["in_target_range"], false);
             assert!(analysis_narrative(&result).contains("4 × 120 s"));
         } else {
+            assert_eq!(plan["execution"]["checked"], 0);
+            assert_eq!(plan["execution"]["unconfirmed"], 4);
             assert_eq!(plan["coverage"], "efforts_unmatched");
             assert_eq!(
                 plan["observed_efforts"][0]["planned_effort"],

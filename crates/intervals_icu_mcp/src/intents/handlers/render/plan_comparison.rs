@@ -111,20 +111,6 @@ pub(in crate::intents::handlers) fn append(
             .to_vec(),
             rows,
         ));
-        // An arbitrary first effort is not evidence for a gap elsewhere in the recording.
-        if !output
-            .metadata
-            .extra
-            .get("facts")
-            .is_some_and(|f| f["recording"]["gap_count"].as_u64().unwrap_or_default() > 0)
-        {
-            let first = &comparison.observed_efforts[0];
-            let id = json!(activity_id);
-            output.next_actions.push(format!(
-            "Use analyze_training with target_type 'single', activity_id {id}, analysis_type 'streams', stream_start_s {}, and stream_end_s {} to inspect the first observed effort.",
-            first.start_s, first.start_s + first.duration_s,
-        ));
-        }
     }
     if matches!(
         comparison.matching,
@@ -149,6 +135,18 @@ pub(in crate::intents::handlers) fn append(
         ));
     }
     let mut data = json!(comparison);
+    let efforts = &comparison.observed_efforts;
+    let checked = efforts
+        .iter()
+        .filter(|e| e.in_target_range.is_some())
+        .count();
+    let planned = comparison
+        .planned_set
+        .as_ref()
+        .map(|plan| plan.repetitions as usize);
+    data["execution"] = json!({"planned":planned,"recorded":efforts.len(),"checked":checked,
+        "within_target":efforts.iter().filter(|e|e.in_target_range==Some(true)).count(),
+        "unconfirmed":planned.map(|n|n.saturating_sub(checked))});
     data["activity_id"] = json!(activity_id);
     output.metadata.extra.insert("plan_comparison".into(), data);
 }

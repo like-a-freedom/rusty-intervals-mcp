@@ -221,6 +221,12 @@ async fn approved_schedule_is_the_only_payload_and_is_verified_even_if_the_reply
             "{accepted:?}"
         );
         assert_eq!(accepted.metadata.extra["events"][0]["id"], "100");
+        assert!(
+            accepted.next_actions.is_empty(),
+            "{:?}",
+            accepted.next_actions
+        );
+        assert!(accepted.metadata.extra.get("changes").is_none());
     }
     let requests = api.received_requests().await.unwrap();
     let dispatches: Vec<_> = requests
