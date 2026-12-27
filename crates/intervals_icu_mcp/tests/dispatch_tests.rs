@@ -967,3 +967,36 @@ fn discovery_searches_safe_fields_and_localized_calendar_terms() {
     assert_eq!(miss["meta"]["matched_count"], 0);
     assert!(miss["meta"]["suggested_queries"].is_array());
 }
+
+#[test]
+fn discovery_can_locate_feedback_beyond_the_inspection_limit() {
+    use intervals_icu_mcp::dynamic::{
+        SpecSource, parse_openapi_spec, raw_query::execute_discover_raw_data,
+    };
+    use rmcp::model::CallToolResponse;
+    let mut fields = json!({"icu_rpe":{"type":"number"},"icu_api_key":{"type":"string"}});
+    for i in 0..250 {
+        fields[format!("a{i}")] = json!({"type":"number"});
+    }
+    let spec = json!({"paths":{"/api/v1/activity/{id}":{"get":{"operationId":"getActivity","responses":{"200":{"content":{"application/json":{"schema":{"oneOf":[{"type":"object","properties":fields},{"type":"object","properties":{"id":{"type":"string"}}}]}}}}}}}}});
+    let registry = parse_openapi_spec(&spec, &Default::default(), &Default::default()).unwrap();
+    let inspect = |query: &str| {
+        let args = json!({"query":query,"operation_id":"getActivity"});
+        let CallToolResponse::Complete(result) = execute_discover_raw_data(
+            &registry,
+            SpecSource::Live,
+            Some(args.as_object().unwrap().clone()),
+        )
+        .unwrap() else {
+            panic!()
+        };
+        result.structured_content.unwrap()["operation"].clone()
+    };
+    let default = inspect("");
+    assert_eq!(default["fields_truncated"], true);
+    assert_eq!(default["conditional_fields"].as_array().unwrap().len(), 200);
+    let rpe = inspect("RPE");
+    assert_eq!(rpe["conditional_fields"], json!(["icu_rpe"]));
+    assert_eq!(rpe["fields_truncated"], false);
+    assert!(!inspect("api_key").to_string().contains("icu_api_key"));
+}

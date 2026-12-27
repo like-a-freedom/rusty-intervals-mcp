@@ -30,7 +30,7 @@ pub struct DiscoverRawDataInput {
     /// Filter by OpenAPI tag (e.g. 'Activities', 'Wellness', 'Routes', 'Weather').
     #[serde(default)]
     pub tag: Option<String>,
-    /// Inspect one exact operation_id for its parameter schema and response fields.
+    /// Inspect parameters and fields. Add query to filter the fields by name.
     #[serde(default)]
     pub operation_id: Option<String>,
     /// Max operations returned in search mode (1..=100, default 20).
@@ -64,6 +64,8 @@ pub struct DiscoverOperationDetail {
     /// Present in only some response variants, for example when an activity is visible.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub conditional_fields: Vec<String>,
+    /// More matching fields exist. Retry with a narrower query.
+    pub fields_truncated: bool,
 }
 
 /// Metadata accompanying a `discover_raw_data` response.
@@ -138,7 +140,7 @@ pub fn execute_discover_raw_data(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        return inspect_operation(registry, spec_source, op_id);
+        return inspect_operation(registry, spec_source, op_id, input.query.as_deref());
     }
 
     let mut eligible_ops: Vec<&DynamicOperation> = registry
@@ -216,6 +218,7 @@ fn inspect_operation(
     registry: &DynamicRegistry,
     spec_source: SpecSource,
     op_id: &str,
+    query: Option<&str>,
 ) -> Result<CallToolResponse, ErrorData> {
     let Some(op) = registry.operation(op_id) else {
         let payload = build_policy_error_payload(
@@ -231,12 +234,21 @@ fn inspect_operation(
         return Ok(CallToolResult::structured_error(denial.to_error_payload()).into());
     }
 
-    let response_fields: Vec<String> = op
-        .response_fields
-        .iter()
+    let needle = query.unwrap_or_default().trim().to_lowercase();
+    let matches = |field: &&String| needle.is_empty() || field.to_lowercase().contains(&needle);
+    let mut common = op.response_fields.iter().filter(matches);
+    let response_fields: Vec<_> = common
+        .by_ref()
         .take(MAX_INSPECT_RESPONSE_FIELDS)
         .cloned()
         .collect();
+    let mut conditional = registry.conditional_fields(op_id).iter().filter(matches);
+    let conditional_fields = conditional
+        .by_ref()
+        .take(MAX_INSPECT_RESPONSE_FIELDS - response_fields.len())
+        .cloned()
+        .collect();
+    let fields_truncated = common.next().is_some() || conditional.next().is_some();
 
     let detail = DiscoverOperationDetail {
         operation_id: op.name.clone(),
@@ -245,12 +257,8 @@ fn inspect_operation(
         summary: op.description.clone(),
         parameters: sanitize_inspect_parameters(op),
         response_shape: op.response_shape.clone(),
-        conditional_fields: registry
-            .conditional_fields(op_id)
-            .iter()
-            .take(MAX_INSPECT_RESPONSE_FIELDS.saturating_sub(response_fields.len()))
-            .cloned()
-            .collect(),
+        conditional_fields,
+        fields_truncated,
         response_fields,
     };
 
