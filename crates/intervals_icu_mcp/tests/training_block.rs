@@ -120,3 +120,70 @@ async fn a_numeric_target_requires_units_before_confirmation() {
         assert!(err.to_string().contains("target"), "{err}");
     }
 }
+
+#[tokio::test]
+async fn approved_schedule_is_the_only_payload_and_is_verified_even_if_the_reply_is_reordered() {
+    let (api, router) = fixture(json!([])).await;
+    let calendar = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let accepted = calendar.clone();
+    Mock::given(method("POST"))
+        .and(path("/api/v1/athlete/i111/events/bulk"))
+        .respond_with(move |request: &wiremock::Request| {
+            let mut rows: Vec<Value> = serde_json::from_slice(&request.body).unwrap();
+            for (i, row) in rows.iter_mut().enumerate() {
+                row["id"] = json!(100 + i);
+            }
+            *accepted.lock().unwrap() = rows.clone();
+            rows.reverse();
+            ResponseTemplate::new(200).set_body_json(rows)
+        })
+        .expect(1)
+        .mount(&api)
+        .await;
+    for i in 0..3 {
+        let saved = calendar.clone();
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/athlete/i111/events/{}", 100 + i)))
+            .respond_with(move |_: &wiremock::Request| {
+                ResponseTemplate::new(200).set_body_json(saved.lock().unwrap()[i].clone())
+            })
+            .expect(1)
+            .mount(&api)
+            .await;
+    }
+    let mut args = plan();
+    args["sessions"][0]["estimated_load"] = json!(44.5);
+    let preview = router
+        .route("plan_training", args.clone(), Some("i111"))
+        .await
+        .unwrap();
+    let expected = &preview.metadata.extra["changes"];
+    assert_eq!(expected[0]["type"], "Ride");
+    assert_eq!(expected[1]["type"], "Run");
+    assert_eq!(expected[0]["moving_time"], 2700);
+    assert_eq!(expected[0]["start_date_local"], "2027-02-02T18:00:00");
+    args["preview_id"] = preview.metadata.extra["preview_id"].clone();
+    args["dry_run"] = false.into();
+    for replay in [false, true] {
+        let accepted = router
+            .route("plan_training", args.clone(), Some("i111"))
+            .await
+            .unwrap();
+        assert_eq!(accepted.metadata.extra["replayed"], replay);
+        assert_eq!(
+            accepted.metadata.extra["status"], "verified",
+            "{accepted:?}"
+        );
+        assert_eq!(accepted.metadata.extra["events"][0]["id"], "100");
+    }
+    let requests = api.received_requests().await.unwrap();
+    let dispatches: Vec<_> = requests
+        .iter()
+        .filter(|r| r.method.as_str() != "GET")
+        .collect();
+    assert_eq!(dispatches.len(), 1);
+    let body: Value = serde_json::from_slice(&dispatches[0].body).unwrap();
+    assert_eq!(body, *expected);
+    assert!(body[0].get("estimated_load").is_none());
+    assert_eq!(calendar.lock().unwrap().len(), 3);
+}
