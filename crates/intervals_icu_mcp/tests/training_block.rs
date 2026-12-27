@@ -89,6 +89,12 @@ async fn block_review_distinguishes_reported_load_from_missing_data_and_shows_sp
         .unwrap();
     let facts = &report.metadata.extra["facts"];
     assert_eq!(facts["weeks"][0]["seconds"], 8100);
+    assert_eq!(
+        facts["missing_instructions"],
+        json!(["2027-02-06T09:00:00"])
+    );
+    assert!(report.next_actions.join(" ").contains("steps_text"));
+    assert!(format!("{:?}", report.content).contains("No instructions"));
     assert_eq!(facts["weeks"][0]["estimated_load"], 107.0);
     assert_eq!(facts["weeks"][1]["estimated_load"], Value::Null);
     assert_eq!(facts["weeks"][1]["change_seconds"], -5400);

@@ -208,12 +208,7 @@ impl IntentHandler for PlanTrainingHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Plans training by previewing and scheduling the exact supplied sessions, with calendar checks and readback. \
-         Without sessions, proposes a generic running template with illustrative periodized phases; it is not an adaptive coaching prescription.\n\n\
-         Start with dry_run=true, review changes, then apply identical arguments with preview_id and dry_run=false. \
-         Do NOT use to analyze past training (`analyze_training`), \
-         assess recovery (`assess_recovery`), or read the current assignment (`analyze_training` with `include_plan_context`). \
-         Requires `idempotency_token`."
+        "Plans training from explicit sessions or a generic running template. Put every instruction including recoveries in steps_text before preview. Use plain text or timed Workout Builder steps. Mark key_session. Start dry_run=true with an idempotency_token. Show the exact dated draft and stop for athlete approval. Apply identical arguments with preview_id and dry_run=false only after consent. Read the current assignment via analyze_training with include_plan_context."
     }
 
     fn input_schema(&self) -> Value {
@@ -300,7 +295,7 @@ impl IntentHandler for PlanTrainingHandler {
             })
         };
         content.extend(draft::render_draft(&draft));
-        let preview = IntentOutput::new(content.clone()).with_metadata(OutputMetadata {
+        let mut preview = IntentOutput::new(content.clone()).with_metadata(OutputMetadata {
             events_created: Some(0),
             extra: std::collections::HashMap::from([
                 ("changes".into(), serde_json::json!(draft)),
@@ -310,6 +305,13 @@ impl IntentHandler for PlanTrainingHandler {
             ]),
             ..Default::default()
         });
+        if facts["missing_instructions"]
+            .as_array()
+            .is_some_and(|missing| !missing.is_empty())
+        {
+            preview.next_actions.push("Key sessions lack instructions. Put the full prescription in steps_text before requesting approval.".into());
+        }
+        preview.next_actions.push("Show only what changes contains. Include every agreed interval, warm-up, recovery and cool-down in steps_text. Plain coaching text is allowed. If any instructions change or disappear, show the revised draft and obtain fresh approval.".into());
         if let Some(output) = crate::intents::preview::guard(&input, &snapshot, preview)? {
             return Ok(output);
         }

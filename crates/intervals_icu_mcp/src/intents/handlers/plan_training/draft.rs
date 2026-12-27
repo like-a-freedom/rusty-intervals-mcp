@@ -246,6 +246,7 @@ pub(super) fn review(
         .filter_map(|event| crate::engines::shared::parse_activity_date(&event.start_date_local))
         .collect();
     let mut key_starts = Vec::new();
+    let mut missing_instructions = Vec::new();
     let mut sources = Vec::new();
     let mut weeks = BTreeMap::new();
     let mut previous_end = None;
@@ -275,6 +276,13 @@ pub(super) fn review(
             .map(|(sum, load)| sum + load);
         if session["key_session"] == true {
             key_starts.push(start);
+            if event
+                .description
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+            {
+                missing_instructions.push(&event.start_date_local);
+            }
         }
         if let Some(source) = session["threshold_source"]
             .as_str()
@@ -329,7 +337,7 @@ pub(super) fn review(
     }
     Ok(
         json!({"total_seconds":events.iter().filter_map(|e|e.moving_time).sum::<i64>(),
-        "weeks":rows,"rest_dates":rest,"key_start_gaps_s":gaps,"threshold_sources":sources,
+        "weeks":rows,"missing_instructions":missing_instructions,"rest_dates":rest,"key_start_gaps_s":gaps,"threshold_sources":sources,
         "estimated_load_source":"coach_input","recent_weekly_moving_seconds":baseline,"unknowns":unknowns}),
     )
 }
@@ -354,7 +362,11 @@ pub(super) fn render_draft(events: &[Event]) -> Vec<ContentBlock> {
                         .moving_time
                         .map(|value| value.to_string())
                         .unwrap_or_else(|| "unknown".into()),
-                    event.description.clone().unwrap_or_default(),
+                    event
+                        .description
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "No instructions".into()),
                 ]
             })
             .collect(),

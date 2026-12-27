@@ -59,6 +59,7 @@ pub(crate) fn guard(
             super::ContentBlock::markdown("Stale preview. No writes sent."),
         );
     } else {
+        output.next_actions.insert(0,"Show the exact changes to the athlete. Stop and wait for a separate reply approving this preview. A preview_id alone is not consent.".into());
         let expiry = now + TTL;
         let signature = hex::encode(sign(expiry)?.finalize().into_bytes());
         output
