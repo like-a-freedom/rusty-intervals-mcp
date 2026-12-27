@@ -549,3 +549,84 @@ async fn manage_gear_retire_calls_update_gear_endpoint() {
     );
     assert!(MutationTrackingClient::markdown_text(&output).contains("Retired"));
 }
+
+#[tokio::test]
+async fn threshold_change_never_selects_run_when_multiple_settings_exist() {
+    let mut client = MutationTrackingClient::new();
+    client
+        .sport_settings
+        .sports
+        .push(intervals_icu_client::domains::workout::SportSetting {
+            types: Some(vec!["Ride".into()]),
+            id: Some(773),
+            ..Default::default()
+        });
+    let client = Arc::new(client);
+    let output=ManageProfileHandler::new().execute(json!({
+        "action":"update_thresholds", "new_aet_hr":142, "new_lt_hr":164, "apply_to_activities":false,
+        "idempotency_token":"ambiguous-settings"
+    }),client.clone(),None).await.unwrap();
+    assert!(client.updated_sport_settings.lock().unwrap().is_empty());
+    assert_eq!(
+        output.metadata.extra["threshold_update"]["thresholds_updated"],
+        false
+    );
+    assert_eq!(
+        output.metadata.extra["threshold_update"]["candidates"][1]["id"],
+        773
+    );
+}
+
+#[tokio::test]
+async fn threshold_preview_is_bound_to_sport_athlete_and_observed_values() {
+    use intervals_icu_mcp::intents::{IdempotencyMiddleware, IntentRouter};
+    let mut client = MutationTrackingClient::new();
+    client
+        .sport_settings
+        .sports
+        .push(intervals_icu_client::domains::workout::SportSetting {
+            types: Some(vec!["Ride".into()]),
+            id: Some(773),
+            ..Default::default()
+        });
+    let client = Arc::new(client);
+    let router = IntentRouter::new(
+        vec![Box::new(ManageProfileHandler::new())],
+        client.clone(),
+        Arc::new(IdempotencyMiddleware::new()),
+    );
+    let mut args = json!({"action":"update_thresholds","sport_type":"Ride","sport_settings_id":773,
+        "new_aet_hr":142, "new_lt_hr":164, "apply_to_activities":false,"dry_run":true,
+        "idempotency_token":"ride-thresholds"});
+    let preview = router
+        .route("manage_profile", args.clone(), Some("i1"))
+        .await
+        .unwrap();
+    assert_eq!(preview.metadata.extra["status"], "preview");
+    assert_eq!(preview.metadata.extra["changes"]["old_lt_hr"], Value::Null);
+    args["dry_run"] = json!(false);
+    args["preview_id"] = preview.metadata.extra["preview_id"].clone();
+    let rejected = router
+        .route("manage_profile", args.clone(), Some("i2"))
+        .await
+        .unwrap();
+    assert_eq!(rejected.metadata.extra["status"], "stale_preview");
+    assert!(client.updated_sport_settings.lock().unwrap().is_empty());
+    let saved = router
+        .route("manage_profile", args.clone(), Some("i1"))
+        .await
+        .unwrap();
+    assert_eq!(
+        saved.metadata.extra["threshold_update"]["verification"],
+        "unverified"
+    );
+    let _ = router
+        .route("manage_profile", args, Some("i1"))
+        .await
+        .unwrap();
+    let updates = client.updated_sport_settings.lock().unwrap();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].0, "773");
+    assert_eq!(updates[0].2["lthr"], 164);
+    assert!(client.applied_sport_settings.lock().unwrap().is_empty());
+}

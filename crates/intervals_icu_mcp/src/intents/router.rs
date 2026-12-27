@@ -129,6 +129,12 @@ impl IntentRouter {
             )));
         }
 
+        let binding = serde_json::json!([
+            name,
+            base_url.map(|url| url.trim_end_matches('/')),
+            athlete_id,
+            owner
+        ]);
         let is_mutating_journaled = handler.requires_idempotency_for(&input);
         let mut result = if is_mutating_journaled {
             if let Some(token) = handler.extract_idempotency_token(&input) {
@@ -140,7 +146,7 @@ impl IntentRouter {
                         () = ctx.cancel.cancelled() => Err(IntentError::cancelled(format!(
                             "dry-run intent '{name}' cancelled"
                         ))),
-                        res = handler.execute_with_context(input, client.clone(), None, ctx) => res,
+                        res = super::preview::SCOPE.scope(binding,handler.execute_with_context(input, client.clone(), None, ctx)) => res,
                     }
                 } else {
                     let validation = handler.validate_before_write(&input);
@@ -166,12 +172,15 @@ impl IntentRouter {
                                 Some(&token),
                                 Some(&tenant_scope),
                                 || async {
-                                    handler
-                                        .execute_with_context(
-                                            input.clone(),
-                                            client.clone(),
-                                            None,
-                                            ctx,
+                                    super::preview::SCOPE
+                                        .scope(
+                                            binding,
+                                            handler.execute_with_context(
+                                                input.clone(),
+                                                client.clone(),
+                                                None,
+                                                ctx,
+                                            ),
                                         )
                                         .await
                                 },

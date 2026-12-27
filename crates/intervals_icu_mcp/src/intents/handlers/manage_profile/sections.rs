@@ -209,11 +209,11 @@ pub(super) struct ThresholdUpdateView<'a> {
     pub(super) source: &'a str,
     pub(super) apply: bool,
     pub(super) sport_type: &'a str,
-    pub(super) old_aet: i64,
-    pub(super) old_lt: i64,
+    pub(super) old_aet: Option<i64>,
+    pub(super) old_lt: Option<i64>,
     pub(super) new_aet_hr: i64,
     pub(super) new_lt_hr: i64,
-    pub(super) gap_change: f64,
+    pub(super) verified: bool,
 }
 
 /// Render the threshold-update result table.
@@ -226,43 +226,43 @@ pub(super) fn render_threshold_update(view: &ThresholdUpdateView<'_>) -> Vec<Con
         old_lt,
         new_aet_hr,
         new_lt_hr,
-        gap_change,
+        verified,
     } = *view;
     let mut content = vec![ContentBlock::markdown(format!(
         "# Threshold Update\nSource: {source}\nApply to history: {}",
         if apply { "Yes" } else { "No" }
     ))];
 
-    let mut rows = vec![vec![
-        "Parameter".into(),
-        "Old".into(),
-        "New".into(),
-        "Δ".into(),
-    ]];
-    rows.push(vec![
-        "AeT HR".into(),
-        format!("{old_aet} bpm"),
-        format!("{new_aet_hr} bpm"),
-        format!("+{} bpm", new_aet_hr - old_aet),
-    ]);
-    rows.push(vec![
-        "LT HR".into(),
-        format!("{old_lt} bpm"),
-        format!("{new_lt_hr} bpm"),
-        format!("+{} bpm", new_lt_hr - old_lt),
-    ]);
-    rows.push(vec![
-        "AeT-LT Gap".into(),
-        format!("{:.1}%", (old_lt - old_aet) as f64 * 100.0 / old_aet as f64),
-        format!(
-            "{:.1}%",
-            (new_lt_hr - new_aet_hr) as f64 * 100.0 / new_aet_hr as f64
-        ),
-        format!("{:+.1}%", gap_change),
-    ]);
-    content.push(ContentBlock::table(rows[0].clone(), rows[1..].to_vec()));
+    let rows = [
+        ("AeT HR", old_aet, new_aet_hr),
+        ("LT HR", old_lt, new_lt_hr),
+    ]
+    .into_iter()
+    .map(|(name, old, new)| {
+        vec![
+            name.into(),
+            old.map_or_else(|| "Unknown".into(), |v| format!("{v} bpm")),
+            format!("{new} bpm"),
+            old.map_or_else(|| "Unknown".into(), |v| format!("{:+} bpm", new - v)),
+        ]
+    })
+    .collect();
+    content.push(ContentBlock::table(
+        vec![
+            "Parameter".into(),
+            "Old".into(),
+            "Requested".into(),
+            "Δ".into(),
+        ],
+        rows,
+    ));
     content.push(ContentBlock::markdown(format!(
-        "Updated sport settings for {sport_type} via Intervals.icu API.{}",
+        "{} sport settings for {sport_type}.{}",
+        if verified {
+            "Verified"
+        } else {
+            "API accepted the request. Could not verify all requested"
+        },
         if apply {
             " Historical activities were queued for recalculation."
         } else {

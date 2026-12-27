@@ -12,11 +12,13 @@ use std::sync::Arc;
 mod sections;
 
 use sections::{
-    ThresholdUpdateView, get_number, primary_sport_setting, render_metrics, render_overview,
-    render_threshold_update, render_thresholds, render_zones, sport_settings_entries,
+    ThresholdUpdateView, get_number, render_metrics, render_overview, render_threshold_update,
+    render_thresholds, render_zones, sport_settings_entries,
 };
 #[cfg(test)]
-use sections::{format_hr_zone_ranges, format_threshold_pace, sport_display_name};
+use sections::{
+    format_hr_zone_ranges, format_threshold_pace, primary_sport_setting, sport_display_name,
+};
 
 pub struct ManageProfileHandler;
 
@@ -29,11 +31,6 @@ struct ThresholdUpdate<'a> {
 
 impl<'a> ThresholdUpdate<'a> {
     fn parse(input: &'a Value) -> Result<Self, IntentError> {
-        if input.get("dry_run").is_some_and(|value| value != false) {
-            return Err(IntentError::validation(
-                "dry_run is not supported by manage_profile",
-            ));
-        }
         input
             .get("idempotency_token")
             .and_then(Value::as_str)
@@ -104,6 +101,18 @@ struct ManageProfileInput {
     /// Sections: overview, zones, thresholds, metrics (fitness/load snapshot)
     #[serde(skip_serializing_if = "Option::is_none")]
     sections: Option<Vec<String>>,
+    /// Sport code, e.g. Ride. Required when more than one setting matches unless an ID is supplied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sport_type: Option<String>,
+    /// Exact sport settings ID from this athlete's settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sport_settings_id: Option<i64>,
+    /// Inspect proposed changes without sending a write.
+    #[serde(default)]
+    dry_run: bool,
+    /// Receipt from dry_run for the same arguments and athlete.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview_id: Option<String>,
     /// New AeT HR (bpm) for update_thresholds
     #[schemars(range(min = 1))]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -175,10 +184,7 @@ impl IntentHandler for ManageProfileHandler {
 
         match action {
             "get" => self.get_profile(&input, client.as_ref()).await,
-            "update_thresholds" => {
-                self.update_thresholds(ThresholdUpdate::parse(&input)?, client.as_ref())
-                    .await
-            }
+            "update_thresholds" => self.update_thresholds(&input, client.as_ref()).await,
             _ => Err(IntentError::validation(format!(
                 "Invalid action: {}. Must be 'get' or 'update_thresholds'",
                 action
@@ -186,6 +192,9 @@ impl IntentHandler for ManageProfileHandler {
         }
     }
 
+    fn is_preview(&self, input: &Value) -> bool {
+        input["dry_run"] == true
+    }
     fn requires_idempotency_token(&self) -> bool {
         false
     }
@@ -283,7 +292,7 @@ impl ManageProfileHandler {
 
     async fn update_thresholds(
         &self,
-        update: ThresholdUpdate<'_>,
+        input: &Value,
         client: &dyn IntervalsClient,
     ) -> Result<IntentOutput, IntentError> {
         let ThresholdUpdate {
@@ -291,7 +300,7 @@ impl ManageProfileHandler {
             new_lt_hr,
             source,
             apply,
-        } = update;
+        } = ThresholdUpdate::parse(input)?;
         if apply
             && !client
                 .supports_sport_settings_apply()
@@ -315,26 +324,68 @@ impl ManageProfileHandler {
         let sport_settings_value =
             serde_json::to_value(&sport_settings).unwrap_or_else(|_| json!([]));
         let sport_entries = sport_settings_entries(&sport_settings_value);
-        let Some(primary) = primary_sport_setting(&sport_entries) else {
-            return Ok(threshold_update_not_started(
-                "No sport settings are available to update. No thresholds were changed.",
+        let wanted_id = input["sport_settings_id"].as_i64();
+        let wanted_type = input["sport_type"].as_str();
+        let matches: Vec<_> = sport_entries
+            .iter()
+            .copied()
+            .filter(|s| {
+                wanted_id.is_none_or(|id| s.get("id").and_then(Value::as_i64) == Some(id))
+                    && wanted_type.is_none_or(|sport| {
+                        s.get("types")
+                            .and_then(Value::as_array)
+                            .is_some_and(|t| t.iter().any(|v| v == sport))
+                    })
+            })
+            .collect();
+        if matches.len() != 1 {
+            let mut output = threshold_update_not_started(
+                "Select exactly one matching sport setting. No thresholds were changed.",
                 "not_attempted",
-                "Check the athlete's sport settings in Intervals.icu before requesting another update.".into(),
+                "Select sport_type or sport_settings_id, then preview again.".into(),
+            );
+            output
+                .metadata
+                .extra
+                .entry("threshold_update".to_string())
+                .or_default()["candidates"] = Value::Array(
+                sport_entries
+                    .iter()
+                    .map(|s| json!({"id":s.get("id"),"types":s.get("types")}))
+                    .collect(),
+            );
+            return Ok(output);
+        }
+        let primary = matches[0];
+        let sport_type = wanted_type
+            .or_else(|| primary.get("types")?.as_array()?.first()?.as_str())
+            .ok_or_else(|| IntentError::validation("The selected setting has no sport type"))?;
+        let old_aet =
+            get_number(primary, &["threshold_aet_hr", "aet_hr"]).map(|v| v.round() as i64);
+        let old_lt = get_number(primary, &["lthr", "threshold_lt_hr"]).map(|v| v.round() as i64);
+        let selected_id = primary.get("id").and_then(Value::as_i64);
+        let changes = json!({"sport_type":sport_type,"sport_settings_id":selected_id,"old_lt_hr":old_lt,"old_aet_hr":old_aet,"new_lt_hr":new_lt_hr,"new_aet_hr":new_aet_hr,"apply_to_activities":apply});
+        if input["dry_run"] == true || input.get("preview_id").is_some() || sport_entries.len() > 1
+        {
+            let mut preview = IntentOutput::markdown(format!(
+                "Proposed thresholds for {sport_type}: AeT {new_aet_hr}, LT {new_lt_hr} bpm. Apply to history: {apply}."
             ));
+            preview
+                .metadata
+                .extra
+                .insert("changes".into(), changes.clone());
+            if let Some(output) =
+                crate::intents::preview::guard(input, &json!([primary, &changes]), preview)?
+            {
+                return Ok(output);
+            }
+        }
+        let target = if wanted_id.is_some() || wanted_type.is_some() {
+            selected_id.map(|id| id.to_string())
+        } else {
+            None
         };
-        let sport_type = primary
-            .get("types")
-            .and_then(Value::as_array)
-            .and_then(|types| types.iter().find_map(Value::as_str))
-            .or_else(|| primary.get("type").and_then(Value::as_str))
-            .unwrap_or("Run");
-
-        let old_aet = get_number(primary, &["threshold_aet_hr", "aet_hr"])
-            .map(|value| value.round() as i64)
-            .unwrap_or(150);
-        let old_lt = get_number(primary, &["threshold_lt_hr", "lthr"])
-            .map(|value| value.round() as i64)
-            .unwrap_or(170);
+        let destination = target.as_deref().unwrap_or(sport_type);
         let update_fields = json!({
             "threshold_aet_hr": new_aet_hr,
             "threshold_lt_hr": new_lt_hr,
@@ -343,22 +394,33 @@ impl ManageProfileHandler {
         });
 
         client
-            .update_sport_settings(sport_type, true, &update_fields)
+            .update_sport_settings(destination, true, &update_fields)
             .await
             .map_err(|_| {
                 IntentError::internal("Could not confirm the threshold update. Do not retry automatically. Check Intervals.icu before taking another action.")
             })?;
         if apply {
             client
-                .apply_sport_settings(sport_type)
+                .apply_sport_settings(destination)
                 .await
                 .map_err(|_| {
                     IntentError::internal("Thresholds were updated, but applying them to historical activities could not be confirmed. Do not retry automatically. Check Intervals.icu before taking another action.")
                 })?;
         }
 
-        let gap_change = ((new_lt_hr - new_aet_hr) as f64 * 100.0 / new_aet_hr as f64)
-            - ((old_lt - old_aet) as f64 * 100.0 / old_aet as f64);
+        let readback = client.get_sport_settings().await.ok().and_then(|settings| {
+            settings.sports.into_iter().find(|setting| {
+                selected_id.is_some_and(|id| setting.id == Some(id))
+                    && setting
+                        .types
+                        .as_ref()
+                        .is_some_and(|types| types.iter().any(|t| t == sport_type))
+            })
+        });
+        let lt_verified = readback.as_ref().and_then(|s| s.lthr) == Some(new_lt_hr as f64);
+        let aet_verified =
+            readback.as_ref().and_then(|s| s.threshold_aet_hr) == Some(new_aet_hr as f64);
+        let verified = lt_verified && aet_verified;
         let content = render_threshold_update(&ThresholdUpdateView {
             source,
             apply,
@@ -367,16 +429,10 @@ impl ManageProfileHandler {
             old_lt,
             new_aet_hr,
             new_lt_hr,
-            gap_change,
+            verified,
         });
-        let suggestions = vec![
-            format!(
-                "AeT-LT Gap changed to {:.1}% ({:+.1}%)",
-                (new_lt_hr - new_aet_hr) as f64 * 100.0 / new_aet_hr as f64,
-                gap_change
-            ),
-            "Recommended to verify zones after threshold update.".into(),
-        ];
+        let suggestions =
+            vec!["Verify the current sport zones before using the requested thresholds.".into()];
         let next_actions = vec![
             "To verify recalculation: assess_recovery in 5-10 minutes".into(),
             "To plan based on new zones: plan_training".into(),
@@ -388,7 +444,8 @@ impl ManageProfileHandler {
         output.metadata.extra.insert(
             "threshold_update".into(),
             json!({
-                "thresholds_updated": true,
+                "thresholds_updated": verified, "accepted":true, "verification":if verified {"verified"}else{"unverified"},
+                "lthr_verified":lt_verified,"aet_verified":aet_verified,"changes":changes,
                 "history_apply": if apply { "applied" } else { "not_requested" }
             }),
         );
