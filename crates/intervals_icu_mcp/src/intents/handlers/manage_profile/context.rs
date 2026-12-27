@@ -268,7 +268,7 @@ async fn planning_summary(
             )
         })
         .collect::<Vec<_>>();
-    json!({"from":first,"until_exclusive":date,"weeks":weeks,"sessions":sessions,"recovery":recovery,"thresholds":thresholds,"threshold_source":"current sport settings; test date unknown","skipped":skipped,"truncated":total>64 || count>48 || sports.len()>16,
+    json!({"from":first,"until_exclusive":date,"weeks":weeks,"session_count":total,"sessions":sessions,"recovery":recovery,"thresholds":thresholds,"threshold_source":"current sport settings; test date unknown","skipped":skipped,"truncated":total>64 || count>48 || sports.len()>16,
     "sources":{"activities":if count==0 && skipped>0 {"missing"} else {source(rows.is_ok(),count>0)},"recovery":if wellness.is_ok() && !recovery.as_object().is_some_and(|o|!o.is_empty()) {"missing"} else {source(wellness.is_ok(),true)},"settings":source(settings.is_ok(),!sports.is_empty()),"workouts":source(true,total>0)}})
 }
 

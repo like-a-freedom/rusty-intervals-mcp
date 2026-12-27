@@ -561,3 +561,43 @@ async fn planning_distinguishes_empty_missing_and_failed_sources() {
         json!({"constraints":"empty","activities":"empty","settings":"unavailable","workouts":"empty","recovery":"missing"})
     );
 }
+
+#[tokio::test]
+async fn large_history_bounds_output_without_losing_weekly_totals() {
+    let server = MockServer::start().await;
+    let activities:Vec<_>=(0..4000).map(|id|json!({"id":format!("i{id}"),"type":"Ride","moving_time":60,"icu_training_load":1,"start_date_local":"2026-03-08T10:00:00"})).collect();
+    let sessions:Vec<_>=(0..2000).map(|id|json!({"id":id,"category":"WORKOUT","name":"Repeated booking","start_date_local":"2026-03-11T08:00:00"})).collect();
+    for (resource, data) in [
+        ("events", json!(sessions)),
+        ("activities", json!(activities)),
+        (
+            "wellness/2026-03-09",
+            json!({"id":"2026-03-09","readiness":98,"fatigue":4}),
+        ),
+        ("sport-settings", json!([])),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/athlete/i111/{resource}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(data))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let out = router(&server)
+        .route(
+            "manage_profile",
+            json!({"action":"coaching_context","date":"2026-03-09","planning":true}),
+            Some("i111"),
+        )
+        .await
+        .unwrap();
+    let p = &out.metadata.extra["planning"];
+    assert_eq!(p["weeks"][0]["moving_s"], 240000);
+    assert_eq!(p["session_count"], 2000);
+    assert_eq!(p["sessions"].as_array().unwrap().len(), 64);
+    assert_eq!(p["truncated"], true);
+    assert_eq!(p["recovery"]["readiness"], 98);
+    assert_eq!(p["recovery"]["fatigue"], 4);
+    assert!(serde_json::to_vec(&out).unwrap().len() < 12000);
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+}
