@@ -877,7 +877,7 @@ MCP_TRANSPORT=http cargo run -p intervals_icu_mcp
 
 ### Testing notes
 
-See the [local coaching map](docs/agents/coaching-wayfinder.md) for audit decisions and the [bilingual evaluation protocol](evals/README.md) for independent outcome checks.
+See the [bilingual evaluation protocol](evals/README.md) for coaching outcome checks.
 
 The codebase includes:
 
