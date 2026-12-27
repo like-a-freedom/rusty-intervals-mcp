@@ -309,14 +309,19 @@ pub(super) fn append_context_sections(
 pub(super) fn build_output_with_guidance(
     content: Vec<ContentBlock>,
     guidance: &CoachGuidance,
+    recorded_intervals: bool,
 ) -> crate::intents::IntentOutput {
     let suggestions = guidance.suggestions.clone();
 
-    let mut next_actions = vec![
-        "To compare with similar workouts: compare_periods".into(),
-        "To analyze training load: assess_recovery".into(),
-        "To view period summary: analyze_training with target_type: period".into(),
-    ];
+    let mut next_actions = if recorded_intervals {
+        vec!["Use the measured segments and recording.gap_examples_s (timestamps on either side of each gap). Keep athlete-reported reps separate. Do not infer missing power. Inspect a narrow stream window only if a specific question remains.".into()]
+    } else {
+        vec![
+            "To compare with similar workouts: compare_periods".into(),
+            "To analyze training load: assess_recovery".into(),
+            "To view period summary: analyze_training with target_type: period".into(),
+        ]
+    };
     for action in &guidance.next_actions {
         if !next_actions.contains(action) {
             next_actions.push(action.clone());

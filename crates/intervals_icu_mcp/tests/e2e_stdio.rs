@@ -2066,6 +2066,7 @@ async fn stdio_analyzes_and_inspects_the_same_four_repeat_workout() {
 
         let intervals = mcp.analyze().await;
         assert_four_repeats(&intervals);
+        assert_eq!(intervals["metadata"]["facts"]["recording"]["gap_count"], 0);
 
         let response = mcp.window(99, 102).await;
         let window = &response["metadata"]["stream_window"];
@@ -2138,6 +2139,48 @@ async fn stdio_analyzes_and_inspects_the_same_four_repeat_workout() {
         assert!(speeds.contains(&4.0));
     }
 
+    mcp.service.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn interval_answer_exposes_a_gap_after_the_last_detected_rep_without_another_request() {
+    let mcp = WorkoutMcp::start().await;
+    let times: Vec<_> = (0..720).filter(|t| !(500..620).contains(t)).collect();
+    let watts: Vec<_> = times
+        .iter()
+        .map(|t| {
+            if (60..450).contains(t) && (t - 60) % 150 < 90 {
+                260
+            } else {
+                115
+            }
+        })
+        .collect();
+    let _mount = stream_mock(json!({"time":times,"watts":watts}))
+        .expect(1)
+        .mount_as_scoped(&mcp.upstream)
+        .await;
+    let report = mcp.analyze().await;
+    let facts = &report["metadata"]["facts"];
+    let stream = &facts["recording"];
+    assert_eq!(stream["gap_examples_s"], json!([[499.0, 620.0]]));
+    assert_eq!(stream["gap_count"], 1);
+    assert_eq!(stream["timestamps"], 600);
+    assert!(stream.get("rows").is_none());
+    assert_eq!(
+        facts["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["role"] == "work")
+            .count(),
+        3
+    );
+    let next = report["next_actions"].to_string();
+    assert!(
+        next.contains("gap") && !next.contains("target_type: period"),
+        "{next}"
+    );
     mcp.service.cancel().await.unwrap();
 }
 

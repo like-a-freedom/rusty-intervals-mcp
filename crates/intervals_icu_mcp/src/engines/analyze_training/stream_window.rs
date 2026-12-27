@@ -123,21 +123,12 @@ impl StreamWindow {
             })
             .collect();
 
-        let gap_tolerance = NormalizationConfig::default().gap_tolerance_s;
-        // The source axis, not the sampled rows, establishes a recording gap.
-        // Include gaps that cross either window boundary.
-        let mut gap_count = 0;
-        let mut gap_examples = Vec::new();
-        for &[before, after] in
-            time[start.saturating_sub(1)..(end + 1).min(time.len())].array_windows::<2>()
-        {
-            if before < self.end_s && after > self.start_s && after - before > gap_tolerance {
-                gap_count += 1;
-                if gap_examples.len() < MAX_GAP_EXAMPLES {
-                    gap_examples.push([before, after]);
-                }
-            }
-        }
+        // Include gaps crossing either boundary. Sampling must not create new gaps.
+        let (gap_count, gap_examples) = recording_gaps(
+            &time[start.saturating_sub(1)..(end + 1).min(time.len())],
+            self.start_s,
+            self.end_s,
+        );
 
         StreamWindowResult::Observed(WindowObservations {
             signals,
@@ -149,4 +140,26 @@ impl StreamWindow {
             gap_examples,
         })
     }
+}
+
+fn recording_gaps(time: &[f64], start_s: f64, end_s: f64) -> (usize, Vec<[f64; 2]>) {
+    let tolerance = NormalizationConfig::default().gap_tolerance_s;
+    let mut count = 0;
+    let mut examples = Vec::new();
+    for &[before, after] in time.array_windows::<2>() {
+        if before < end_s && after > start_s && after - before > tolerance {
+            count += 1;
+            if examples.len() < MAX_GAP_EXAMPLES {
+                examples.push([before, after]);
+            }
+        }
+    }
+    (count, examples)
+}
+
+/// Reuse the full source axis, including gaps outside the detected repetitions.
+pub(crate) fn recording_summary(streams: &Value) -> Option<Value> {
+    let time = crate::engines::metric_streams::parse_elapsed_time(streams, 2)?;
+    let (count, examples) = recording_gaps(&time, 0.0, f64::INFINITY);
+    Some(serde_json::json!({"timestamps":time.len(),"gap_count":count,"gap_examples_s":examples}))
 }

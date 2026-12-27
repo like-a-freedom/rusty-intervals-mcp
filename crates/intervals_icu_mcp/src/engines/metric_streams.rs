@@ -51,7 +51,7 @@ pub(crate) fn parse_aligned_streams(streams: &Value, min_samples: usize) -> Opti
 }
 
 /// Parse the recorded axis without dropping, shifting, or inventing timestamps.
-fn parse_elapsed_time(streams: &Value, min_samples: usize) -> Option<Vec<f64>> {
+pub(super) fn parse_elapsed_time(streams: &Value, min_samples: usize) -> Option<Vec<f64>> {
     let time = numeric_series(streams, &["time", "time_s"])?;
     (time.len() >= min_samples
         && time.iter().all(|t| t.is_finite() && *t >= 0.0)
