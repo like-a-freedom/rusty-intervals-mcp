@@ -33,6 +33,7 @@ enum GearTypeInput {
 }
 
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ManageGearInput {
     /// Action to perform
     action: ManageGearAction,

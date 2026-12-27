@@ -282,6 +282,7 @@ enum ModifyTrainingAction {
 }
 
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ModifyTrainingInput {
     /// Action to perform
     action: ModifyTrainingAction,

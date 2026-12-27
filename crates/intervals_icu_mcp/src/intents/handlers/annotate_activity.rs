@@ -88,6 +88,7 @@ impl From<&LactateSampleDto> for LactateSampleInput {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct AnnotateActivityInput {
     /// Separate mode. Create a manual activity for a completed workout without a recording. Preview first.
     #[serde(skip_serializing_if = "Option::is_none")]

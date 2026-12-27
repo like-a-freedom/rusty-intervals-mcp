@@ -18,6 +18,7 @@ fn router(server: &MockServer) -> IntentRouter {
     IntentRouter::new(
         vec![
             Box::new(ManageProfileHandler::new()),
+            Box::new(intervals_icu_mcp::intents::handlers::ModifyTrainingHandler::new()),
             Box::new(intervals_icu_mcp::intents::handlers::ManageGearHandler::new()),
             Box::new(intervals_icu_mcp::intents::handlers::AnnotateActivityHandler::new()),
         ],
@@ -368,6 +369,38 @@ async fn threshold_errors_list_unknown_and_missing_fields_before_http() {
             .unwrap_err()
             .to_string();
         assert!(err.contains("apply_to_activities"), "{err}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn misspelled_dry_run_never_reaches_a_mutating_endpoint() {
+    let server = MockServer::start().await;
+    let router = router(&server);
+    for (name, args) in [
+        (
+            "modify_training",
+            json!({"action":"delete","target_event_ids":["42"],"dryrun":true,"idempotency_token":"delete"}),
+        ),
+        (
+            "annotate_activity",
+            json!({"activity_id":"i7001","note":"felt tired","dryrun":true,"idempotency_token":"annotate"}),
+        ),
+        (
+            "manage_gear",
+            json!({"action":"retire","gear_id":"g1","dryrun":true,"idempotency_token":"gear"}),
+        ),
+        (
+            "manage_profile",
+            json!({"action":"update_wellness","date":"2026-03-09","wellness":{"fatigue":2},"dryrun":true,"idempotency_token":"wellness"}),
+        ),
+    ] {
+        let err = router
+            .route(name, args, Some("i111"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("dryrun"), "{name}: {err}");
     }
     assert!(server.received_requests().await.unwrap().is_empty());
 }
