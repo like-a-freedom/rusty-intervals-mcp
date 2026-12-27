@@ -95,7 +95,7 @@ async fn legacy_jwt_replays_only_its_own_result() {
         let bearer = if round == 2 { &other } else { &token };
         let response = http.post(&urls[index]).bearer_auth(bearer).header("Accept", "application/json, text/event-stream")
             .header("mcp-session-id", &sessions[index])
-            .json(&serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"modify_training","arguments":{"action":"create","new_date":"2026-01-01","new_name":"Run","idempotency_token":"same-token"}}})).send().await.unwrap();
+            .json(&serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"modify_training","arguments":{"action":"create","new_type":"Run","new_date":"2026-01-01","new_name":"Run","idempotency_token":"same-token"}}})).send().await.unwrap();
         let body = response.text().await.unwrap();
         if bearer == &other {
             assert!(
@@ -110,7 +110,13 @@ async fn legacy_jwt_replays_only_its_own_result() {
             );
         }
     }
-    assert_eq!(first.received_requests().await.unwrap().len(), 1);
+    let calls = first.received_requests().await.unwrap();
+    let methods: Vec<_> = calls.iter().map(|r| r.method.as_str()).collect();
+    assert_eq!(
+        methods,
+        ["POST", "GET"],
+        "one create and one verification read"
+    );
     assert_eq!(second.received_requests().await.unwrap().len(), 0);
     for server in servers {
         server.abort();

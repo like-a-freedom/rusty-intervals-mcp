@@ -94,7 +94,7 @@ async fn another_jwt_cannot_replay_same_athletes_result() {
         };
         let response = http.post(&urls[index]).bearer_auth(bearer).header("Accept", "application/json, text/event-stream")
             .header("mcp-session-id", &sessions[index])
-            .json(&serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"modify_training","arguments":{"action":"create","new_date":"2026-01-01","new_name":"Run","idempotency_token":"same-token"}}})).send().await.unwrap();
+            .json(&serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"modify_training","arguments":{"action":"create","new_type":"Run","new_date":"2026-01-01","new_name":"Run","idempotency_token":"same-token"}}})).send().await.unwrap();
         let body = response.text().await.unwrap();
         if bearer != &token.token {
             assert!(
@@ -113,8 +113,20 @@ async fn another_jwt_cannot_replay_same_athletes_result() {
             );
         }
     }
-    assert_eq!(first.received_requests().await.unwrap().len(), 1);
-    assert_eq!(second.received_requests().await.unwrap().len(), 1);
+    let calls = first.received_requests().await.unwrap();
+    let methods: Vec<_> = calls.iter().map(|r| r.method.as_str()).collect();
+    assert_eq!(
+        methods,
+        ["POST", "GET"],
+        "one create and one verification read"
+    );
+    let calls = second.received_requests().await.unwrap();
+    let methods: Vec<_> = calls.iter().map(|r| r.method.as_str()).collect();
+    assert_eq!(
+        methods,
+        ["POST", "GET"],
+        "one create and one verification read"
+    );
     for server in servers {
         server.abort();
     }

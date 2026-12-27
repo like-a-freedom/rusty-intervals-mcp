@@ -930,6 +930,11 @@ async fn authenticated_http_replays_are_isolated_by_athlete() {
     let upstream = MockServer::start().await;
     for athlete in ["i111111", "i222222"] {
         Mock::given(method("GET"))
+            .and(path(format!("/api/v1/athlete/{athlete}/events")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .mount(&upstream)
+            .await;
+        Mock::given(method("GET"))
             .and(path(format!("/api/v1/athlete/{athlete}/profile")))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "athlete": {"id": athlete, "name": athlete}
@@ -1012,43 +1017,57 @@ async fn authenticated_http_replays_are_isolated_by_athlete() {
             .unwrap();
         assert!(response.status().is_success());
     }
-    for index in [0, 0, 1, 1] {
-        let response = http
-            .post(&url)
-            .bearer_auth(&tokens[index])
-            .header("Accept", "application/json, text/event-stream")
-            .header("mcp-session-id", &session_ids[index])
-            .json(
-                &serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
-                    "name":"plan_training","arguments":{
-                        "period_start":"2026-01-01","period_end":"2026-01-07",
-                        "adaptive":false,"idempotency_token":"same-token"
-                    }
-                }}),
-            )
-            .send()
-            .await
-            .unwrap();
-        assert!(response.status().is_success());
-        let body = response.text().await.unwrap();
-        if body.contains("\"error\":") || body.contains("\"isError\":true") {
-            let paths: Vec<_> = upstream
-                .received_requests()
+    for index in [0, 1] {
+        let mut args = serde_json::json!({"period_start":"2026-01-01","period_end":"2026-01-07","adaptive":false,"idempotency_token":"same-token","dry_run":true});
+        for round in 0..3 {
+            let response = http
+                .post(&url)
+                .bearer_auth(&tokens[index])
+                .header("Accept", "application/json, text/event-stream")
+                .header("mcp-session-id", &session_ids[index])
+                .json(
+                    &serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                        "name":"plan_training","arguments":args
+                    }}),
+                )
+                .send()
                 .await
-                .unwrap()
-                .iter()
-                .map(|r| r.url.path().to_owned())
-                .collect();
-            panic!("{body} paths: {paths:?}");
+                .unwrap();
+            assert!(response.status().is_success());
+            let body = response.text().await.unwrap();
+            if body.contains("\"error\":") || body.contains("\"isError\":true") {
+                let paths: Vec<_> = upstream
+                    .received_requests()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .map(|r| r.url.path().to_owned())
+                    .collect();
+                panic!("{body} paths: {paths:?}");
+            }
+            let payload = body
+                .lines()
+                .filter_map(|s| s.strip_prefix("data: "))
+                .find(|s| !s.trim().is_empty())
+                .unwrap_or(&body);
+            let parsed: serde_json::Value = serde_json::from_str(payload).unwrap();
+            let meta = &parsed["result"]["structuredContent"]["metadata"];
+            if round == 0 {
+                assert!(meta["preview_id"].is_string(), "{body}");
+                args["preview_id"] = meta["preview_id"].clone();
+                args["dry_run"] = serde_json::json!(false);
+            } else {
+                assert_eq!(meta["replayed"], round == 2, "{body}");
+            }
         }
     }
     let requests = upstream.received_requests().await.unwrap();
     for athlete in ["i111111", "i222222"] {
-        let profile_path = format!("/api/v1/athlete/{athlete}/profile");
+        let bulk_path = format!("/api/v1/athlete/{athlete}/events/bulk");
         assert_eq!(
             requests
                 .iter()
-                .filter(|request| request.url.path() == profile_path)
+                .filter(|request| request.url.path() == bulk_path)
                 .count(),
             1,
             "each athlete's repeated call must be served from its own replay cache"
@@ -1134,6 +1153,22 @@ async fn mutation_tool_call(
     serde_json::from_str(payload).unwrap_or_else(|error| panic!("{error}: {body}"))
 }
 
+async fn confirm_input(
+    url: &str,
+    session: &str,
+    tool: &str,
+    mut input: serde_json::Value,
+) -> serde_json::Value {
+    input["dry_run"] = true.into();
+    let result = mutation_tool_call(url, session, tool, input.clone()).await;
+    let meta = &result["result"]["structuredContent"]["metadata"];
+    assert_eq!(meta["writes"], 0, "{result}");
+    assert!(meta["preview_id"].is_string(), "{result}");
+    input["preview_id"] = meta["preview_id"].clone();
+    input["dry_run"] = false.into();
+    input
+}
+
 #[tokio::test]
 async fn mutation_tools_call_reports_sanitized_progress_and_blocks_replay() {
     use serde_json::json;
@@ -1197,6 +1232,7 @@ async fn mutation_tools_call_reports_sanitized_progress_and_blocks_replay() {
             "adaptive":false,"idempotency_token":"plan-key"}),
         ),
     ] {
+        let input = confirm_input(&url, &session, tool, input).await;
         let response = mutation_tool_call(&url, &session, tool, input.clone()).await;
         assert_eq!(response["jsonrpc"], "2.0");
         assert_eq!(response["id"], 1);
@@ -1303,9 +1339,14 @@ async fn mutation_create_and_delete_do_not_invite_retry_after_dispatch() {
     }
     let (url, session, server) = mutation_test_server(&upstream).await;
     for input in [
-        json!({"action":"create", "new_date":"2026-03-01", "new_name":"Run", "idempotency_token":"create-key"}),
+        json!({"action":"create", "new_type":"Run", "new_date":"2026-03-01", "new_name":"Run", "idempotency_token":"create-key"}),
         json!({"action":"delete", "target_date":"2026-03-01", "idempotency_token":"delete-key"}),
     ] {
+        let input = if input["action"] == "delete" {
+            confirm_input(&url, &session, "modify_training", input).await
+        } else {
+            input
+        };
         let response = mutation_tool_call(&url, &session, "modify_training", input.clone()).await;
         let message = response["error"]["message"].as_str().unwrap();
         assert!(
@@ -1363,7 +1404,7 @@ async fn mutation_delete_preflights_all_matches_before_any_write() {
             "dry_run":true,"idempotency_token":"delete-key"});
         let preview = mutation_tool_call(&url, &session, "modify_training", input.clone()).await;
         assert_eq!(
-            preview["result"]["structuredContent"]["metadata"]["events_deleted"],
+            preview["result"]["structuredContent"]["metadata"]["would_delete"],
             if valid { 2 } else { ids.len() },
             "{preview}"
         );
@@ -1376,6 +1417,12 @@ async fn mutation_delete_preflights_all_matches_before_any_write() {
                 .all(|request| request.method.as_str() == "GET")
         );
 
+        input["preview_id"] =
+            preview["result"]["structuredContent"]["metadata"]["preview_id"].clone();
+        assert_eq!(
+            preview["result"]["structuredContent"]["metadata"]["events_deleted"],
+            0
+        );
         input["dry_run"] = json!(false);
         let apply = mutation_tool_call(&url, &session, "modify_training", input).await;
         let writes = upstream
