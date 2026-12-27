@@ -129,6 +129,37 @@ impl IntentRouter {
             )));
         }
 
+        if name == "manage_profile" && input["action"] == "operation_status" {
+            let token = input["idempotency_token"]
+                .as_str()
+                .filter(|t| !t.trim().is_empty())
+                .ok_or_else(|| {
+                    IntentError::validation(
+                        "Use the original idempotency_token for operation_status",
+                    )
+                })?;
+            let key = scoped_operation_token(
+                base_url.map(|url| url.trim_end_matches('/')),
+                athlete_id,
+                token,
+            );
+            let state = self.idempotency.status(&key, owner).await?;
+            let status = state.as_deref().unwrap_or("unavailable");
+            let mut out = IntentOutput::markdown(format!(
+                "Operation journal: {status}. Check upstream state before any new write. Completion records a response, not independent verification."
+            ));
+            out.metadata
+                .extra
+                .insert("state".into(), Value::from(status));
+            if state.is_some() {
+                out.metadata
+                    .extra
+                    .insert("operation_id".into(), Value::from(key));
+            }
+            tracing::info!(state = status, "Operation status inspected");
+            return Ok(out);
+        }
+
         let binding = serde_json::json!([
             name,
             base_url.map(|url| url.trim_end_matches('/')),
@@ -164,7 +195,9 @@ impl IntentRouter {
                         let base_url = base_url.map(|url| url.trim_end_matches('/'));
                         let tenant_scope = serde_json::json!([base_url, athlete_id]).to_string();
                         let scoped_token = scoped_operation_token(base_url, athlete_id, &token);
-                        self.idempotency
+                        let mut replayed = true;
+                        let mut output = self
+                            .idempotency
                             .execute_for_owner_with_legacy(
                                 &scoped_token,
                                 &request_fingerprint,
@@ -172,6 +205,7 @@ impl IntentRouter {
                                 Some(&token),
                                 Some(&tenant_scope),
                                 || async {
+                                    replayed = false;
                                     super::preview::SCOPE
                                         .scope(
                                             binding,
@@ -185,7 +219,16 @@ impl IntentRouter {
                                         .await
                                 },
                             )
-                            .await
+                            .await?;
+                        output
+                            .metadata
+                            .extra
+                            .insert("operation_id".into(), Value::from(scoped_token));
+                        output
+                            .metadata
+                            .extra
+                            .insert("replayed".into(), Value::from(replayed));
+                        Ok(output)
                     }
                 }
             } else {
@@ -359,6 +402,48 @@ mod tests {
 
     use crate::test_support::mock::MockIntervalsClient;
 
+    #[tokio::test]
+    async fn operation_status_and_replay_stay_private_to_the_original_owner() {
+        use crate::intents::{handlers::ManageProfileHandler, journal::OperationJournal};
+        let temp = tempfile::tempdir().unwrap();
+        let db = crate::state_store::StateStore::open(temp.path().join("receipts.db"), [42; 32])
+            .unwrap();
+        let router = IntentRouter::new(
+            vec![
+                Box::new(MockIntentHandler::new("record_note", true)),
+                Box::new(ManageProfileHandler::new()),
+            ],
+            Arc::new(MockIntervalsClient::builder()),
+            Arc::new(IdempotencyMiddleware::with_journal(OperationJournal::new(
+                db,
+            ))),
+        );
+        let call = |name: &'static str, request, owner| {
+            router.route_with_base_url(
+                name,
+                request,
+                Some("i1"),
+                Some("https://example.invalid"),
+                Some(owner),
+            )
+        };
+        let input = json!({"idempotency_token":"unique-key"});
+        let first = call("record_note", input.clone(), "one").await.unwrap();
+        let replay = call("record_note", input, "one").await.unwrap();
+        assert_eq!(first.metadata.extra["replayed"], false);
+        assert_eq!(replay.metadata.extra["replayed"], true);
+        let status = json!({"action":"operation_status","idempotency_token":"unique-key"});
+        let mine = call("manage_profile", status.clone(), "one").await.unwrap();
+        assert_eq!(mine.metadata.extra["state"], "completed");
+        assert_eq!(
+            mine.metadata.extra["operation_id"],
+            first.metadata.extra["operation_id"]
+        );
+        assert!(!serde_json::to_string(&mine).unwrap().contains("unique-key"));
+        let other = call("manage_profile", status, "two").await.unwrap();
+        assert_eq!(other.metadata.extra["state"], "unavailable");
+        assert!(!other.metadata.extra.contains_key("operation_id"));
+    }
     #[tokio::test]
     async fn router_rejects_raw_legacy_file_token_in_http_and_stdio() {
         let dir = tempfile::tempdir().unwrap();

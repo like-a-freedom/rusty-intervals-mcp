@@ -85,6 +85,8 @@ impl ManageProfileHandler {
 enum ManageProfileAction {
     Get,
     UpdateThresholds,
+    /// Inspect a retained journal entry using the original idempotency_token. Never retries it.
+    OperationStatus,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
@@ -152,7 +154,7 @@ impl IntentHandler for ManageProfileHandler {
 
     fn description(&self) -> &'static str {
         "Manages athlete profile, zones, thresholds, and fitness metrics (view or update AeT/LT thresholds). \
-         Requires `idempotency_token` for `update_thresholds`."
+         Use the original `idempotency_token` with `operation_status` to inspect a write without retrying. Required for `update_thresholds`."
     }
 
     fn input_schema(&self) -> Value {

@@ -445,6 +445,25 @@ impl IdempotencyMiddleware {
         }
     }
 
+    pub(super) async fn status(
+        &self,
+        token: &str,
+        owner: Option<&str>,
+    ) -> Result<Option<String>, IntentError> {
+        if let Some(journal) = &self.journal {
+            return journal
+                .status(token, owner)
+                .await
+                .map_err(|_| IntentError::internal("Cannot read operation status"));
+        }
+        let cache = self.cache.read().await;
+        Ok(cache
+            .entries
+            .get(token)
+            .filter(|e| !e.is_expired() && e.owner.as_deref() == owner)
+            .map(|_| "completed".to_string()))
+    }
+
     pub async fn get(
         &self,
         token: &str,

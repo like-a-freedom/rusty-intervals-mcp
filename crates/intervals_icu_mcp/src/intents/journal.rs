@@ -71,6 +71,29 @@ impl OperationJournal {
         }
     }
 
+    /// Do not reserve a key, revive expired results or expose another owner's operation.
+    pub(super) async fn status(
+        &self,
+        token: &str,
+        owner: Option<&str>,
+    ) -> Result<Option<String>, OperationJournalError> {
+        let key = digest(SCOPE_HASH_DOMAIN, token.as_bytes());
+        let owner_hash = owner.map(|v| digest(OWNER_HASH_DOMAIN, v.as_bytes()).to_vec());
+        Ok(self
+            .store
+            .run(move |db| {
+                Ok(db
+                    .query_row(
+                        "SELECT state FROM idempotency_operations
+                WHERE scope_hash=?1 AND owner_hash IS ?2 AND (expires_at IS NULL OR expires_at>?3)",
+                        params![key.as_slice(), owner_hash, now_millis()],
+                        |row| row.get(0),
+                    )
+                    .optional()?)
+            })
+            .await?)
+    }
+
     pub(crate) async fn reserve(
         &self,
         token: &str,
