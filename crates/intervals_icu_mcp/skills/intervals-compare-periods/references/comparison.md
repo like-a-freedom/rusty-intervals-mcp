@@ -11,3 +11,5 @@ The server orders periods by start date. Delta means `(later - earlier) / earlie
 Future obligations are separate from recorded sessions. Adherence describes explicit links for due workouts. Missing training load cannot support a zero-load comparison. `metadata.intensity` keeps time-weighted zone evidence separate by period and sport.
 
 For performance questions, check comparable effort, purpose, duration and conditions. Name terrain, heat, phase or threshold changes only as observed facts or explicit unknowns. Return the main supported difference and its consequence for the user's question.
+
+Specify the exact sport for both windows. The server filters known other sports before detail reads. Check coverage when the sport is missing.

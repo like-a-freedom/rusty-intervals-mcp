@@ -27,3 +27,5 @@ To place a library workout, use `action: create`, `library_workout_id` and `new_
 After apply, inspect `events`, `mismatches`, `status` and `verification_scope`. Calendar-field verification covers the saved fields shown in the response. Parsed workout steps can be unavailable. Report that limit instead of claiming device delivery or full target verification.
 
 After a timeout, cancellation, partial result or `unverified` status, reconcile the returned IDs before further writes. Already-dispatched changes may have completed. Retry an identical confirmed write only with its original token. Never use a new token to bypass an unknown outcome.
+
+For remaining weeks, select only affected IDs. Review the identity and original values in `changes[].before` against `fields`. Unchanged descriptions can be omitted from this view. The complete selection still guards the apply.

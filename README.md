@@ -291,6 +291,12 @@ Use the athlete's local time and duration in seconds. Each block covers up to 36
 
 Omit `sessions` only for the generic template. The time limit constrains the draft. Load projections need actual load evidence. A library copy uses `library_workout_id` and keeps the original intact. For a single new workout specify `new_type`. For changes to existing events use `target_event_ids` with string IDs. Review the selected changes and follow the [confirmation sequence](#5-safer-mutation-flows).
 
+For a block, request `manage_profile` with `action: "coaching_context"`, the current local `date` and `planning: true`. Check source status, missing coverage and truncation in `metadata.planning`. The four trailing weeks exclude the current day. Unlinked workouts are unconfirmed.
+
+Review the exact preview in `metadata.changes`. Add `include_table: true` for a duplicate calendar table. After independent approval, pass the returned `metadata.apply` alone to `plan_training` when available. Up to 64 drafts of at most 256 KiB each are held by the router for up to 15 minutes. A restart, expiry or eviction requires a fresh preview for the shortcut. The original full request with its receipt and token still works under the normal journal rules. Check operation status before attempting to recover an uncertain write.
+
+Verified explicit blocks return saved fields in `metadata.events[].actual`. Check `parsed_workout_steps.comparison` for ordered timed FTP targets. Missing or unsupported steps remain unknown. A mismatch blocks a verified result. Device delivery is outside this check.
+
 #### Coaching evidence and preferences
 
 Start with `analyze_training` period summary for totals. Use `analysis_type: "coach_review"` for weekly evidence and planning. Check the recorded and planned populations, explicit links, duration units and load coverage in `metadata.facts`. Ask for details or streams only for specific evidence. A link identifies a recording. It cannot prove the athlete completed every prescribed step.

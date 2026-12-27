@@ -15,3 +15,5 @@ Compare prescribed work, recorded laps, aligned signals, athlete comments and av
 For strength, `detailed` returns `metadata.workout_evidence.strength` when the recording contains exercises. It shows at most 15 exercises and 40 sets. Preserve recorded set types, `kg`, `reps`, `reps_max`, `seconds`, `meters` and RPE. Missing weights, units and ratings remain unknown. `truncated` identifies a bounded preview.
 
 Use `annotate_activity` for authorized notes, recorded RPE or lactate changes. A race debrief belongs in `analyze_race`. Return the supported execution finding and one practical adjustment.
+
+Read `metadata.plan_comparison.execution` for planned, recorded, checked and within-target counts. Unconfirmed targets can reflect missing signals or ambiguous matching. Preserve the athlete’s separate account.
