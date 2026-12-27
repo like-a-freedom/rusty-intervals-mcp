@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 /// Manages athlete profile, zones, and thresholds.
 use std::sync::Arc;
 
+mod context;
 mod sections;
 mod wellness;
 
@@ -90,6 +91,8 @@ enum ManageProfileAction {
     Get,
     UpdateThresholds,
     UpdateWellness,
+    /// Active goals, availability and upcoming calendar constraints on the given date.
+    CoachingContext,
     /// Inspect a retained journal entry using the original idempotency_token. Never retries it.
     OperationStatus,
 }
@@ -108,7 +111,7 @@ struct ManageProfileInput {
     /// Sections: overview, zones, thresholds, metrics (fitness/load snapshot)
     #[serde(skip_serializing_if = "Option::is_none")]
     sections: Option<Vec<String>>,
-    /// Local day for update_wellness.
+    /// Local day for update_wellness or coaching_context.
     #[serde(skip_serializing_if = "Option::is_none")]
     date: Option<String>,
     /// Only reported fields. Scores 1..4, sleepSecs in seconds.
@@ -164,7 +167,7 @@ impl IntentHandler for ManageProfileHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Manages athlete profile, reported daily wellness, zones, thresholds, and fitness metrics (view or update AeT/LT thresholds). \
+        "Reads coaching_context for goals and availability. Manages athlete profile, reported daily wellness, zones, thresholds, and fitness metrics (view or update AeT/LT thresholds). \
          Use the original `idempotency_token` with `operation_status` to inspect a write without retrying. Required for `update_thresholds`."
     }
 
@@ -197,6 +200,7 @@ impl IntentHandler for ManageProfileHandler {
 
         match action {
             "update_wellness" => wellness::update(&input, client.as_ref()).await,
+            "coaching_context" => context::read(&input, client.as_ref()).await,
             "get" => self.get_profile(&input, client.as_ref()).await,
             "update_thresholds" => self.update_thresholds(&input, client.as_ref()).await,
             _ => Err(IntentError::validation(format!(
