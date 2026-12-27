@@ -158,6 +158,18 @@ pub trait IntervalsClient: Send + Sync + 'static {
         }))
     }
 
+    /// Fetch recorded sessions for an inclusive local date range, projecting only selected fields.
+    async fn get_activity_rows(
+        &self,
+        _oldest: chrono::NaiveDate,
+        _newest: chrono::NaiveDate,
+        _fields: &[&str],
+    ) -> Result<Vec<serde_json::Value>> {
+        Err(IntervalsError::Config(ConfigError::Unsupported {
+            method: "get_activity_rows",
+        }))
+    }
+
     async fn get_recent_activities(
         &self,
         limit: Option<u32>,

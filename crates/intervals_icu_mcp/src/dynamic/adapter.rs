@@ -244,6 +244,17 @@ impl IntervalsClient for DynamicClientAdapter {
         self.fallback.get_events_range(oldest, newest).await
     }
 
+    async fn get_activity_rows(
+        &self,
+        oldest: chrono::NaiveDate,
+        newest: chrono::NaiveDate,
+        fields: &[&str],
+    ) -> Result<Vec<serde_json::Value>> {
+        self.fallback
+            .get_activity_rows(oldest, newest, fields)
+            .await
+    }
+
     async fn get_recent_activities(
         &self,
         limit: Option<u32>,

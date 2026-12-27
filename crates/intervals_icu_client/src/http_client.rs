@@ -724,6 +724,25 @@ impl crate::IntervalsClient for ReqwestIntervalsClient {
         self.execute_json(request).await
     }
 
+    async fn get_activity_rows(
+        &self,
+        oldest: chrono::NaiveDate,
+        newest: chrono::NaiveDate,
+        fields: &[&str],
+    ) -> Result<Vec<serde_json::Value>> {
+        let url = self.api_url(&["athlete", &self.athlete_id, "activities"]);
+        let request = self.request(reqwest::Method::GET, &url).query(&[
+            ("oldest", oldest.to_string()),
+            ("newest", newest.to_string()),
+        ]);
+        let request = if fields.is_empty() {
+            request
+        } else {
+            request.query(&[("fields", fields.join(","))])
+        };
+        self.execute_json(request).await
+    }
+
     async fn get_recent_activities(
         &self,
         limit: Option<u32>,

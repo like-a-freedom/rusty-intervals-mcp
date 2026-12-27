@@ -744,3 +744,32 @@ async fn calendar_range_reads_both_athlete_local_boundaries_without_a_relative_l
         .unwrap();
     assert_eq!(events[0].id.as_deref(), Some("41"));
 }
+
+#[tokio::test]
+async fn activity_projection_preserves_the_calendar_link_in_one_request() {
+    let server = common::setup_mock().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/activities"))
+        .and(query_param("oldest", "2026-10-01"))
+        .and(query_param("newest", "2026-10-07"))
+        .and(query_param("fields", "id,paired_event_id"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!([{"id":"i17","paired_event_id":41}])),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client =
+        ReqwestIntervalsClient::new(&server.uri(), "i111", SecretString::new("synthetic".into()))
+            .unwrap();
+    let rows = client
+        .get_activity_rows(
+            "2026-10-01".parse().unwrap(),
+            "2026-10-07".parse().unwrap(),
+            &["id", "paired_event_id"],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows[0]["paired_event_id"], 41);
+}
