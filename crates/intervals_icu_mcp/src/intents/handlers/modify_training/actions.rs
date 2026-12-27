@@ -88,17 +88,33 @@ impl super::ModifyTrainingHandler {
             .map(str::to_owned);
 
         let event_category = match category {
-            "Workout" => intervals_icu_client::EventCategory::Workout,
-            "RaceA" => intervals_icu_client::EventCategory::RaceA,
-            "RaceB" => intervals_icu_client::EventCategory::RaceB,
-            "RaceC" => intervals_icu_client::EventCategory::RaceC,
-            "Note" => intervals_icu_client::EventCategory::Note,
-            "Plan" => intervals_icu_client::EventCategory::Plan,
-            _ => intervals_icu_client::EventCategory::Workout,
+            "Workout" | "WORKOUT" => intervals_icu_client::EventCategory::Workout,
+            "RaceA" | "RACE_A" => intervals_icu_client::EventCategory::RaceA,
+            "RaceB" | "RACE_B" => intervals_icu_client::EventCategory::RaceB,
+            "RaceC" | "RACE_C" => intervals_icu_client::EventCategory::RaceC,
+            "Note" | "NOTE" => intervals_icu_client::EventCategory::Note,
+            "Plan" | "PLAN" => intervals_icu_client::EventCategory::Plan,
+            "Sick" | "SICK" => intervals_icu_client::EventCategory::Sick,
+            "Injured" | "INJURED" => intervals_icu_client::EventCategory::Injured,
+            "Holiday" | "HOLIDAY" => intervals_icu_client::EventCategory::Holiday,
+            "Target" | "TARGET" => intervals_icu_client::EventCategory::Target,
+            "SetEftp" | "SET_EFTP" => intervals_icu_client::EventCategory::SetEftp,
+            "FitnessDays" | "FITNESS_DAYS" => intervals_icu_client::EventCategory::FitnessDays,
+            "SeasonStart" | "SEASON_START" => intervals_icu_client::EventCategory::SeasonStart,
+            "SetFitness" | "SET_FITNESS" => intervals_icu_client::EventCategory::SetFitness,
+            _ => {
+                return Err(IntentError::validation(
+                    "Unknown calendar category; use a documented category.",
+                ));
+            }
         };
 
         validate_and_prepare_event(intervals_icu_client::Event {
-            moving_time: None,
+            moving_time: input
+                .get("new_duration")
+                .and_then(Value::as_str)
+                .map(super::ModifyTrainingHandler::parse_duration_to_seconds)
+                .transpose()?,
             id: None,
             start_date_local: new_date.to_string(),
             name: new_name.to_string(),
@@ -128,7 +144,13 @@ impl super::ModifyTrainingHandler {
         let new_duration = input
             .get("new_duration")
             .and_then(Value::as_str)
-            .unwrap_or("1:00");
+            .map(str::to_owned)
+            .or_else(|| {
+                new_event
+                    .moving_time
+                    .map(|seconds| format_duration_short(seconds as u32))
+            })
+            .unwrap_or_else(|| "unspecified".into());
 
         if !dry_run {
             let _created = client
@@ -200,7 +222,11 @@ impl super::ModifyTrainingHandler {
             .with_suggestions(suggestions)
             .with_next_actions(next_actions)
             .with_metadata(OutputMetadata {
-                events_created: Some(1),
+                events_created: Some(u32::from(!dry_run)),
+                extra: std::collections::HashMap::from([
+                    ("changes".into(), serde_json::json!([new_event])),
+                    ("would_create".into(), serde_json::json!(1)),
+                ]),
                 ..Default::default()
             }))
     }

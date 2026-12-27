@@ -1,4 +1,39 @@
 use super::*;
+
+#[tokio::test]
+async fn create_preview_preserves_the_requested_duration() {
+    let output = ModifyTrainingHandler::new()
+        .execute(
+            json!({
+                "action": "create", "new_date": "2027-02-02", "new_name": "Easy ride",
+                "new_type": "Ride", "new_duration": "0:45", "dry_run": true,
+                "idempotency_token": "duration-preview"
+            }),
+            Arc::new(MockIntervalsClient::builder()),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.metadata.extra["changes"][0]["moving_time"], 2700);
+}
+
+#[tokio::test]
+async fn create_preview_preserves_sick_category_without_creating_a_workout() {
+    let output = ModifyTrainingHandler::new()
+        .execute(
+            json!({
+                "action": "create", "new_date": "2027-02-02",
+                "new_name": "Illness", "new_category": "Sick",
+                "dry_run": true, "idempotency_token": "illness-preview"
+            }),
+            Arc::new(MockIntervalsClient::builder()),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.metadata.extra["changes"][0]["category"], "SICK");
+    assert_eq!(output.metadata.events_created, Some(0));
+}
 use crate::engines::dedupe::dedupe_and_sort_events;
 use crate::intents::OutputMetadata;
 use crate::test_support::content_text;
