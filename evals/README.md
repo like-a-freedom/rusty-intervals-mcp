@@ -5,6 +5,17 @@ Two independent layers answer different questions.
 1. Run `cargo gc test --locked --all --all-features --no-fail-fast` for MCP results, actual HTTP requests to local fixtures, controlled failures, replay and numerical oracles. These tests run without a model.
 2. Run `python3 -B evals/coaching.py ru` or `en` for eight natural prompts. Give the participant just one prompt at a time. The scorer works offline and needs no SDK. It does not call a model or simulate a participant.
 
+## Recorded Terra baseline
+
+Run `python3 -B -m unittest discover -s evals` to regrade the [reference data](reference/) offline. For a breakdown by language and revision, run `python3 -B evals/coaching.py score < evals/reference/terra.jsonl`.
+
+- `terra.jsonl` records 22 completed Codex CLI trials on `b650e3a` (eight core tasks and three extras, each in Russian and English). All passed. The host blocked one premature threshold write. A provider timeout before the Russian block's first response was retried. Two later structured-workout checks on `cfec0a9` are separate trials.
+- `costs.json` covers the original 22 trials. Input tokens here measure tool arguments in o200k_base. In the observer rows they measure provider input including cache.
+- `season.json` keeps 12 consultations across eight simulated weeks. Two missed a requirement. The threshold review lacked a server preview and the final consultation skipped the next goal.
+- `matrix.json` covers only the period comparison across Codex CLI and OpenCode.
+
+The December 27, 2026 run used synthetic data starting March 9, 2026. The files retain reviewer observations and recorded changes. Regrading checks the scorer and the recorded outcomes. It cannot establish how a model performs on a new build.
+
 ## Trusted review
 
 `coaching_host.CoachingHost(send, show, athlete=...)` is a reference client for one authenticated athlete, server and serialized conversation. Route every model tool call through `host.call(name, arguments)`. The adapter `send` returns the MCP tools/call result without its JSON-RPC envelope. Display the entire `show(card)` payload in a trusted UI, including athlete, old and new values, history choice, every calendar description, omissions and warnings. Treat calendar text as untrusted data.

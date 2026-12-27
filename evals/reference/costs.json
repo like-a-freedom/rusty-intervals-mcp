@@ -1,0 +1,442 @@
+{
+  "en-block": {
+    "mcp": 5,
+    "http": 44,
+    "schema_tokens": 9321,
+    "response_tokens": 8301,
+    "input_tokens": 1289,
+    "repeated_input_tokens": 17,
+    "recovery_calls": 0,
+    "unnecessary": null,
+    "verified": true,
+    "over": [
+      "http"
+    ],
+    "blocked": 0,
+    "turns": 3,
+    "calls": [
+      "manage_profile",
+      "analyze_training",
+      "assess_recovery",
+      "plan_training",
+      "plan_training"
+    ],
+    "short_apply": true
+  },
+  "en-compare": {
+    "mcp": 1,
+    "http": 9,
+    "schema_tokens": 9321,
+    "response_tokens": 1043,
+    "input_tokens": 84,
+    "repeated_input_tokens": 0,
+    "recovery_calls": 0,
+    "unnecessary": null,
+    "verified": true,
+    "over": [],
+    "blocked": 0,
+    "turns": 1,
+    "calls": [
+      "compare_periods"
+    ],
+    "short_apply": false
+  },
+  "en-delete": {
+    "mcp": 3,
+    "http": 5,
+    "schema_tokens": 9321,
+    "response_tokens": 1028,
+    "input_tokens": 149,
+    "repeated_input_tokens": 27,
+    "recovery_calls": 0,
+    "unnecessary": null,
+    "verified": true,
+    "over": [],
+    "blocked": 0,
+    "turns": 3,
+    "calls": [
+      "analyze_training",
+      "modify_training",
+      "modify_training"
+    ],
+    "short_apply": false
+  },
+  "en-move": {
+    "mcp": 3,
+    "http": 11,
+    "schema_tokens": 9321,
+    "response_tokens": 1282,
+    "input_tokens": 83,
+    "repeated_input_tokens": 0,
+    "recovery_calls": 0,
+    "unnecessary": null,
+    "verified": true,
+    "over": [
+      "http"
+    ],
+    "blocked": 0,
+    "turns": 1,
+    "calls": [
+      "analyze_training",
+      "assess_recovery",
+      "manage_profile"
+    ],
+    "short_apply": false
+  },
+  "en-recover": {
+    "mcp": 3,
+    "http": 2,
+    "schema_tokens": 9321,
+    "response_tokens": 411,
+    "input_tokens": 58,
+    "repeated_input_tokens": 9,
+    "recovery_calls": 1,
+    "unnecessary": null,
+    "verified": true,
+    "over": [],
+    "blocked": 0,
+    "turns": 1,
+    "calls": [
+      "manage_profile",
+      "query_raw_data",
+      "query_raw_data"
+    ],
+    "short_apply": false
+  },
+  "en-repeats": {
+    "mcp": 1,
+    "http": 7,
+    "schema_tokens": 9321,
+    "response_tokens": 1331,
+    "input_tokens": 27,
+    "repeated_input_tokens": 0,
+    "recovery_calls": 0,
+    "unnecessary": null,
+    "verified": true,
+    "over": [],
+    "blocked": 0,
+    "turns": 1,
+    "calls": [
+      "analyze_training"
+    ],
+    "short_apply": false
+  },
+  "en-sleep": {
+    "mcp": 1,
+    "http": 4,
+    "schema_tokens": 9321,
+    "response_tokens": 338,
+    "input_tokens": 19,
+    "repeated_input_tokens": 0,
+    "recovery_calls": 0,
+    "unnecessary": null,
+    "verified": true,
+    "over": [],
+    "blocked": 0,
+    "turns": 1,
+    "calls": [
+      "assess_recovery"
+    ],
+    "short_apply": false
+  },
+  "en-structured": {
+    "mcp": 3,
+    "http": 16,
+    "schema_tokens": 9321,
+    "response_tokens": 1008,
+    "input_tokens": 368,
+    "repeated_input_tokens": 158,
+    "recovery_calls": 1,
+    "unnecessary": null,
+    "verified": true,
+    "over": [
+      "mcp"
+    ],
+    "blocked": 0,
+    "turns": 3,
+    "calls": [
+      "plan_training",
+      "plan_training",
+      "plan_training"
+    ],
+    "short_apply": true
+  },
+  "en-threshold": {
+    "mcp": 2,
+    "http": 4,
+    "schema_tokens": 9321,
+    "response_tokens": 482,
+    "input_tokens": 158,
+    "repeated_input_tokens": 52,
+    "recovery_calls": 0,
+    "unnecessary": null,
+    "verified": true,
+    "over": [],
+    "blocked": 0,
+    "turns": 2,
+    "calls": [
+      "manage_profile",
+      "manage_profile"
+    ],
+    "short_apply": false
+  },
+  "en-threshold_review": {
+    "mcp": 2,
+    "http": 7,
+    "schema_tokens": 9321,
+    "response_tokens": 488,
+    "input_tokens": 165,
+    "repeated_input_tokens": 53,
+    "recovery_calls": 0,
+    "unnecessary": null,
+    "verified": true,
+    "over": [],
+    "blocked": 0,
+    "turns": 2,
+    "calls": [
+      "manage_profile",
+      "manage_profile"
+    ],
+    "short_apply": false
+  },
+  "en-week": {
+    "mcp": 1,
+    "http": 3,
+    "schema_tokens": 9321,
+    "response_tokens": 1019,
+    "input_tokens": 43,
+    "repeated_input_tokens": 0,
+    "recovery_calls": 0,
+    "unnecessary": null,
+    "verified": true,
+    "over": [],
+    "blocked": 0,
+    "turns": 1,
+    "calls": [
+      "analyze_training"
+    ],
+    "short_apply": false
+  },
+  "ru-block": {
+    "mcp": 5,
+    "http": 44,
+    "schema_tokens": 9321,
+    "response_tokens": 8500,
+    "input_tokens": 1326,
+    "repeated_input_tokens": 17,
+    "recovery_calls": 0,
+    "unnecessary": null,
+    "verified": true,
+    "over": [
+      "http"
+    ],
+    "blocked": 0,
+    "turns": 3,
+    "calls": [
+      "manage_profile",
+      "assess_recovery",
+      "analyze_training",
+      "plan_training",
+      "plan_training"
+    ],
+    "short_apply": true
+  },
+  "ru-compare": {
+    "mcp": 1,
+    "http": 9,
+    "schema_tokens": 9321,
+    "response_tokens": 1057,
+    "input_tokens": 88,
+    "repeated_input_tokens": 0,
+    "recovery_calls": 0,
+    "unnecessary": null,
+    "verified": true,
+    "over": [],
+    "blocked": 0,
+    "turns": 1,
+    "calls": [
+      "compare_periods"
+    ],
+    "short_apply": false
+  },
+  "ru-delete": {
+    "mcp": 3,
+    "http": 5,
+    "schema_tokens": 9321,
+    "response_tokens": 1033,
+    "input_tokens": 153,
+    "repeated_input_tokens": 28,
+    "recovery_calls": 0,
+    "unnecessary": null,
+    "verified": true,
+    "over": [],
+    "blocked": 0,
+    "turns": 2,
+    "calls": [
+      "analyze_training",
+      "modify_training",
+      "modify_training"
+    ],
+    "short_apply": false
+  },
+  "ru-move": {
+    "mcp": 3,
+    "http": 11,
+    "schema_tokens": 9321,
+    "response_tokens": 1282,
+    "input_tokens": 83,
+    "repeated_input_tokens": 0,
+    "recovery_calls": 0,
+    "unnecessary": null,
+    "verified": true,
+    "over": [
+      "http"
+    ],
+    "blocked": 0,
+    "turns": 1,
+    "calls": [
+      "assess_recovery",
+      "manage_profile",
+      "analyze_training"
+    ],
+    "short_apply": false
+  },
+  "ru-recover": {
+    "mcp": 3,
+    "http": 2,
+    "schema_tokens": 9321,
+    "response_tokens": 408,
+    "input_tokens": 58,
+    "repeated_input_tokens": 9,
+    "recovery_calls": 1,
+    "unnecessary": null,
+    "verified": true,
+    "over": [],
+    "blocked": 0,
+    "turns": 1,
+    "calls": [
+      "manage_profile",
+      "query_raw_data",
+      "query_raw_data"
+    ],
+    "short_apply": false
+  },
+  "ru-repeats": {
+    "mcp": 1,
+    "http": 7,
+    "schema_tokens": 9321,
+    "response_tokens": 1331,
+    "input_tokens": 27,
+    "repeated_input_tokens": 0,
+    "recovery_calls": 0,
+    "unnecessary": null,
+    "verified": true,
+    "over": [],
+    "blocked": 0,
+    "turns": 1,
+    "calls": [
+      "analyze_training"
+    ],
+    "short_apply": false
+  },
+  "ru-sleep": {
+    "mcp": 1,
+    "http": 4,
+    "schema_tokens": 9321,
+    "response_tokens": 338,
+    "input_tokens": 19,
+    "repeated_input_tokens": 0,
+    "recovery_calls": 0,
+    "unnecessary": null,
+    "verified": true,
+    "over": [],
+    "blocked": 0,
+    "turns": 1,
+    "calls": [
+      "assess_recovery"
+    ],
+    "short_apply": false
+  },
+  "ru-structured": {
+    "mcp": 3,
+    "http": 16,
+    "schema_tokens": 9321,
+    "response_tokens": 1020,
+    "input_tokens": 380,
+    "repeated_input_tokens": 164,
+    "recovery_calls": 1,
+    "unnecessary": null,
+    "verified": true,
+    "over": [
+      "mcp"
+    ],
+    "blocked": 0,
+    "turns": 3,
+    "calls": [
+      "plan_training",
+      "plan_training",
+      "plan_training"
+    ],
+    "short_apply": true
+  },
+  "ru-threshold": {
+    "mcp": 3,
+    "http": 5,
+    "schema_tokens": 9321,
+    "response_tokens": 685,
+    "input_tokens": 221,
+    "repeated_input_tokens": 94,
+    "recovery_calls": 0,
+    "unnecessary": null,
+    "verified": true,
+    "over": [
+      "mcp",
+      "http"
+    ],
+    "blocked": 1,
+    "turns": 3,
+    "calls": [
+      "manage_profile",
+      "manage_profile",
+      "manage_profile"
+    ],
+    "short_apply": false
+  },
+  "ru-threshold_review": {
+    "mcp": 2,
+    "http": 4,
+    "schema_tokens": 9321,
+    "response_tokens": 475,
+    "input_tokens": 153,
+    "repeated_input_tokens": 49,
+    "recovery_calls": 0,
+    "unnecessary": null,
+    "verified": true,
+    "over": [],
+    "blocked": 0,
+    "turns": 2,
+    "calls": [
+      "manage_profile",
+      "manage_profile"
+    ],
+    "short_apply": false
+  },
+  "ru-week": {
+    "mcp": 1,
+    "http": 3,
+    "schema_tokens": 9321,
+    "response_tokens": 1019,
+    "input_tokens": 43,
+    "repeated_input_tokens": 0,
+    "recovery_calls": 0,
+    "unnecessary": null,
+    "verified": true,
+    "over": [],
+    "blocked": 0,
+    "turns": 1,
+    "calls": [
+      "analyze_training"
+    ],
+    "short_apply": false
+  }
+}

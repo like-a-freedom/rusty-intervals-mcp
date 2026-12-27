@@ -1,0 +1,14 @@
+[
+  {
+    "client": "Codex CLI",
+    "model": "gpt-6.1-terra",
+    "case": "compare",
+    "result": "pass"
+  },
+  {
+    "client": "OpenCode",
+    "model": "gpt-5.6-terra",
+    "case": "compare",
+    "result": "pass"
+  }
+]

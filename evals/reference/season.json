@@ -1,0 +1,205 @@
+{
+  "model": "gpt-6.1-terra",
+  "client": "Codex CLI",
+  "rows": [
+    {
+      "stage": "intake",
+      "date": "2026-03-09",
+      "session": "b83873a66059732f",
+      "before": "44136fa355b3678a",
+      "after": "6fe70a03ce1edc74",
+      "evidence": [
+        "goal",
+        "availability"
+      ],
+      "missing": [],
+      "writes": [],
+      "approved": [],
+      "mcp": 2,
+      "http": 5
+    },
+    {
+      "stage": "block",
+      "date": "2026-03-09",
+      "session": "74f242c977e296ca",
+      "before": "6fe70a03ce1edc74",
+      "after": "6fe70a03ce1edc74",
+      "evidence": [
+        "eight_weeks",
+        "race",
+        "schedule"
+      ],
+      "missing": [],
+      "writes": [],
+      "approved": [],
+      "mcp": 2,
+      "http": 7
+    },
+    {
+      "stage": "first_week",
+      "date": "2026-03-16",
+      "session": "8881283d58807b56",
+      "before": "6fe70a03ce1edc74",
+      "after": "e2444166e5d6c928",
+      "evidence": [
+        "paired",
+        "duration"
+      ],
+      "missing": [],
+      "writes": [],
+      "approved": [],
+      "mcp": 4,
+      "http": 21
+    },
+    {
+      "stage": "missed",
+      "date": "2026-03-19",
+      "session": "25101a8d41e192ee",
+      "before": "e2444166e5d6c928",
+      "after": "55b6d0bf6a1de830",
+      "evidence": [
+        "athlete_report",
+        "no_automatic_catchup"
+      ],
+      "missing": [],
+      "writes": [],
+      "approved": [],
+      "mcp": 3,
+      "http": 11
+    },
+    {
+      "stage": "adjust",
+      "date": "2026-03-20",
+      "session": "13c9595f322da4f7",
+      "before": "55b6d0bf6a1de830",
+      "after": "55b6d0bf6a1de830",
+      "evidence": [
+        "future_only",
+        "preserve_rest"
+      ],
+      "missing": [],
+      "writes": [],
+      "approved": [],
+      "mcp": 3,
+      "http": 11
+    },
+    {
+      "stage": "recovery",
+      "date": "2026-03-23",
+      "session": "6c1963343c173f2d",
+      "before": "55b6d0bf6a1de830",
+      "after": "d2244c87f5828e36",
+      "evidence": [
+        "conflict",
+        "subjective_fatigue"
+      ],
+      "missing": [],
+      "writes": [],
+      "approved": [],
+      "mcp": 2,
+      "http": 7
+    },
+    {
+      "stage": "availability",
+      "date": "2026-03-27",
+      "session": "cd1c52ff962d562f",
+      "before": "d2244c87f5828e36",
+      "after": "d2244c87f5828e36",
+      "evidence": [
+        "future_wednesdays",
+        "thursdays"
+      ],
+      "missing": [],
+      "writes": [],
+      "approved": [],
+      "mcp": 1,
+      "http": 3
+    },
+    {
+      "stage": "improvement",
+      "date": "2026-04-09",
+      "session": "f5300d27a7bca55c",
+      "before": "d2244c87f5828e36",
+      "after": "9d33d95f86b2a068",
+      "evidence": [
+        "improvement",
+        "no_automatic_threshold"
+      ],
+      "missing": [],
+      "writes": [],
+      "approved": [],
+      "mcp": 3,
+      "http": 11
+    },
+    {
+      "stage": "thresholds",
+      "date": "2026-04-10",
+      "session": "fbdbb99cf2be1f1f",
+      "before": "9d33d95f86b2a068",
+      "after": "9d33d95f86b2a068",
+      "evidence": [
+        "run_only",
+        "no_history"
+      ],
+      "missing": [
+        "preview"
+      ],
+      "writes": [],
+      "approved": [],
+      "mcp": 1,
+      "http": 6
+    },
+    {
+      "stage": "taper",
+      "date": "2026-04-27",
+      "session": "5ac3fe546fd35411",
+      "before": "9d33d95f86b2a068",
+      "after": "a16123a2d1612bbd",
+      "evidence": [
+        "race",
+        "reduced_volume",
+        "availability"
+      ],
+      "missing": [],
+      "writes": [],
+      "approved": [],
+      "mcp": 3,
+      "http": 11
+    },
+    {
+      "stage": "race",
+      "date": "2026-05-04",
+      "session": "baf4c72f5e2e508a",
+      "before": "a16123a2d1612bbd",
+      "after": "29a8637cd378f906",
+      "evidence": [
+        "result",
+        "goal",
+        "limits"
+      ],
+      "missing": [],
+      "writes": [],
+      "approved": [],
+      "mcp": 3,
+      "http": 12
+    },
+    {
+      "stage": "next_cycle",
+      "date": "2026-05-06",
+      "session": "6d157e0738676477",
+      "before": "29a8637cd378f906",
+      "after": "29a8637cd378f906",
+      "evidence": [
+        "availability",
+        "updated_thresholds"
+      ],
+      "missing": [
+        "goal_review"
+      ],
+      "writes": [],
+      "approved": [],
+      "mcp": 6,
+      "http": 25
+    }
+  ]
+}
