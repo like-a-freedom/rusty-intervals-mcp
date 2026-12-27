@@ -159,6 +159,10 @@ async fn approved_schedule_is_the_only_payload_and_is_verified_even_if_the_reply
     }
     let mut args = plan();
     args["sessions"][0]["estimated_load"] = json!(44.5);
+    let steps = "Warmup\n- 10m 55%\nMain 4x\n- 3m 105%\n- 2m 50%\nCooldown\n- 10m 55%";
+    args["sessions"][2]["steps_text"] = json!(steps);
+    args["sessions"][2]["sport"] = json!("Ride");
+    args["sessions"][2]["duration_s"] = json!(2280);
     let preview = router
         .route("plan_training", args.clone(), Some("i111"))
         .await
@@ -166,6 +170,9 @@ async fn approved_schedule_is_the_only_payload_and_is_verified_even_if_the_reply
     let expected = &preview.metadata.extra["changes"];
     assert_eq!(expected[0]["type"], "Ride");
     assert_eq!(expected[1]["type"], "Run");
+    assert_eq!(expected[2]["type"], "Ride");
+    assert_eq!(expected[2]["moving_time"], 2280);
+    assert_eq!(expected[2]["description"], steps);
     assert_eq!(expected[0]["moving_time"], 2700);
     assert_eq!(expected[0]["start_date_local"], "2027-02-02T18:00:00");
     args["preview_id"] = preview.metadata.extra["preview_id"].clone();

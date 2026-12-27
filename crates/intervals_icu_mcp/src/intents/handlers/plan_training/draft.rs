@@ -25,7 +25,8 @@ pub(super) struct PlannedSession {
     /// Copy an existing library workout, with its current content bound to the preview.
     #[serde(skip_serializing_if = "Option::is_none")]
     library_workout_id: Option<i64>,
-    /// Agreed Workout Builder steps. Numeric targets must include their units.
+    /// Use "- 5m Z2" lines for timed steps. A 3x header repeats the section.
+    /// Before a cooldown the final recovery is omitted. Include units on targets.
     #[serde(skip_serializing_if = "Option::is_none")]
     steps_text: Option<String>,
     /// Coach estimate in training-load points, for review only.

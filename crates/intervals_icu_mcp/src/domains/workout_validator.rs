@@ -30,7 +30,7 @@ pub struct ParsedStep {
 /// Result of validating a workout description.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkoutValidation {
-    /// Sum of all step durations (seconds).
+    /// Scheduled seconds including repeat counts and the transition to the next section.
     pub total_step_seconds: u32,
     /// Number of steps found.
     pub step_count: usize,
@@ -492,33 +492,26 @@ pub fn validate_workout_description(
     description: &str,
     expected_duration_seconds: Option<u32>,
 ) -> WorkoutValidation {
-    let steps = parse_workout_steps(description);
-    let total_step_seconds: u32 = steps.iter().map(|s| s.duration_seconds).sum();
-    let total_with_repeats = sum_step_durations_with_repeats(description);
-    let step_count = steps.len();
+    let total_step_seconds = sum_step_durations_with_repeats(description);
+    let step_count = parse_workout_steps(description).len();
     let mut warnings = validate_workout_syntax(description);
 
     // If both step durations and expected_duration are present, compare them
     // Uses repeat-aware sum (accounts for section repeats like "3x") to avoid false positives
     if let Some(expected) = expected_duration_seconds
-        && total_with_repeats > 0
+        && total_step_seconds > 0
     {
         // Allow a small tolerance (30s) for rounding differences
-        let diff = total_with_repeats.abs_diff(expected);
+        let diff = total_step_seconds.abs_diff(expected);
         if diff > 30 {
-            let display_sum = if total_with_repeats != total_step_seconds {
-                total_with_repeats
-            } else {
-                total_step_seconds
-            };
             warnings.push(WorkoutWarning {
                 category: "duration_mismatch",
                 message: format!(
                     "Step durations sum to {} ({}:{:02}), but new_duration is {} ({}:{:02}). \
                      Intervals.icu may recalculate event duration from steps, overriding new_duration.",
-                    display_sum,
-                    display_sum / 60,
-                    display_sum % 60,
+                    total_step_seconds,
+                    total_step_seconds / 60,
+                    total_step_seconds % 60,
                     expected,
                     expected / 60,
                     expected % 60,
@@ -1241,6 +1234,7 @@ Main Set 3x
 Cooldown
 - 10m 50%";
         let result = validate_workout_description(desc, Some(2460));
+        assert_eq!(result.total_step_seconds, 2460);
         assert!(
             !result
                 .warnings
