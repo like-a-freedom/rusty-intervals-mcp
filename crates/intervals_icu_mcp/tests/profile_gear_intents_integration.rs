@@ -479,9 +479,9 @@ async fn manage_profile_update_thresholds_applies_to_activities_when_requested()
 
     let updates = updated.lock().unwrap();
     assert_eq!(updates.len(), 1);
-    assert_eq!(updates[0].0, "Run");
+    assert_eq!(updates[0].0, "1783043");
     assert!(updates[0].1);
-    assert_eq!(applied.lock().unwrap().as_slice(), ["Run"]);
+    assert_eq!(applied.lock().unwrap().as_slice(), ["1783043"]);
     assert!(MutationTrackingClient::markdown_text(&output).contains("Apply to history: Yes"));
 }
 

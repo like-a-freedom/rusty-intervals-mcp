@@ -1288,7 +1288,7 @@ async fn mutation_tools_call_reports_sanitized_progress_and_blocks_replay() {
         "plan_training",
         json!({
             "period_start":"2026-03-01","period_end":"2026-03-28","adaptive":false,
-            "idempotency_token":"ordinary-failure"
+            "dry_run":true,"idempotency_token":"ordinary-failure"
         }),
     )
     .await;

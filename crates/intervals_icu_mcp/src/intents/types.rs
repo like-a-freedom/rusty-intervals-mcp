@@ -276,6 +276,7 @@ pub fn standard_output_schema() -> Value {
         "type": "object",
         "properties": {
             "content": {
+                "description":"Evidence and results",
                 "type": "array",
                 "items": {
                     "type": "object",
@@ -306,6 +307,7 @@ pub fn standard_output_schema() -> Value {
                 }
             },
             "suggestions": {
+                "description":"Coaching hypotheses",
                 "type": "array",
                 "items": {"type": "string"}
             },

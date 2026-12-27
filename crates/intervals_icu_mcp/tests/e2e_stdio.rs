@@ -312,7 +312,7 @@ async fn stdio_plan_training_reports_assignment_even_when_calendar_conflict_prev
     let service = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
     let input = json!({
         "period_start":"2026-12-07","period_end":"2026-12-13",
-        "adaptive":false,"idempotency_token":"planning-with-conflict"
+        "adaptive":false,"dry_run":true,"idempotency_token":"planning-with-conflict"
     });
     let call = || {
         service.call_tool(
@@ -342,7 +342,23 @@ async fn stdio_plan_training_reports_assignment_even_when_calendar_conflict_prev
         report["metadata"]["plan_assignment"]
     );
     let after_replay = upstream.received_requests().await.unwrap();
-    assert_eq!(after_replay.len(), original.len() + 1);
+    // A second preview must read the live selection and assignment again.
+    assert_eq!(
+        after_replay
+            .iter()
+            .filter(|r| r.url.path().ends_with("/training-plan"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        after_replay
+            .iter()
+            .filter(|r| r.url.path().ends_with("/events"))
+            .count(),
+        2
+    );
+    assert!(after_replay.iter().all(|r| r.method.as_str() == "GET"));
+    assert_eq!(replay["metadata"]["status"], "blocked");
     assert_eq!(
         after_replay.last().unwrap().url.path(),
         "/api/v1/athlete/i111/contract-probe/training-plan"
@@ -557,7 +573,7 @@ async fn stdio_restart_blocks_a_mutation_interrupted_before_or_after_dispatch() 
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    for (tool, boundary_method, boundary_path, arguments, expected_writes) in [
+    for (tool, boundary_method, boundary_path, mut arguments, expected_writes) in [
         (
             "plan_training",
             "GET",
@@ -574,6 +590,22 @@ async fn stdio_restart_blocks_a_mutation_interrupted_before_or_after_dispatch() 
         ),
     ] {
         let upstream = MockServer::start().await;
+        if tool == "plan_training" {
+            Mock::given(method("GET"))
+                .and(path(boundary_path))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({"athlete":{"id":"i111"}})),
+                )
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&upstream)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/api/v1/athlete/i111/events"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+                .mount(&upstream)
+                .await;
+        }
         Mock::given(method(boundary_method))
             .and(path(boundary_path))
             .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(15)))
@@ -608,6 +640,24 @@ async fn stdio_restart_blocks_a_mutation_interrupted_before_or_after_dispatch() 
             .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
             .await
             .unwrap();
+        if tool == "plan_training" {
+            arguments["dry_run"] = json!(true);
+            let preview = json!({"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":tool,"arguments":arguments}});
+            input
+                .write_all(format!("{preview}\n").as_bytes())
+                .await
+                .unwrap();
+            let line = tokio::time::timeout(Duration::from_secs(8), output.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let result: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let id = &result["result"]["structuredContent"]["metadata"]["preview_id"];
+            assert!(id.is_string(), "{line}");
+            arguments["preview_id"] = id.clone();
+            arguments["dry_run"] = json!(false);
+        }
         let call = serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":tool,"arguments":arguments}});
         input
             .write_all(format!("{call}\n").as_bytes())
@@ -620,7 +670,9 @@ async fn stdio_restart_blocks_a_mutation_interrupted_before_or_after_dispatch() 
                     .await
                     .unwrap()
                     .iter()
-                    .any(|request| request.url.path() == boundary_path)
+                    .filter(|request| request.url.path() == boundary_path)
+                    .count()
+                    == if tool == "plan_training" { 2 } else { 1 }
                 {
                     break;
                 }
