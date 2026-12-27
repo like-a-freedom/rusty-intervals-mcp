@@ -89,7 +89,7 @@ pub(super) async fn build_draft(
             ));
         }
         let mut events = Vec::with_capacity(sessions.len());
-        for session in sessions {
+        for (index, session) in sessions.into_iter().enumerate() {
             if session
                 .estimated_load
                 .is_some_and(|load| !load.is_finite() || load < 0.0)
@@ -127,7 +127,13 @@ pub(super) async fn build_draft(
             if let Some(source) = resolved.get("_library_source") {
                 sources.push(source.clone());
             }
-            let event = ModifyTrainingHandler::prepare_create_event(&resolved)?;
+            let event =
+                ModifyTrainingHandler::prepare_create_event(&resolved).map_err(|error| {
+                    IntentError::validation(format!(
+                        "sessions[{index}] ({}): {error}",
+                        session.local_start
+                    ))
+                })?;
             if event
                 .moving_time
                 .is_none_or(|seconds| seconds <= 0 || seconds > 604800)

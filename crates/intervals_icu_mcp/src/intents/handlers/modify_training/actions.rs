@@ -174,14 +174,18 @@ impl super::ModifyTrainingHandler {
             .map(|description| validate_workout_description(description, None).total_step_seconds)
             .filter(|seconds| *seconds > 0)
             .map(i64::from);
-        if exact_duration
-            .or(duration)
-            .zip(builder_duration)
-            .is_some_and(|(requested, steps)| requested != steps)
+        if let Some((requested, steps)) = exact_duration.or(duration).zip(builder_duration)
+            && requested != steps
         {
-            return Err(IntentError::validation(
-                "The requested duration differs from Workout Builder steps. Make the duration and steps agree before creating the workout.",
-            ));
+            let fragment: String = new_description
+                .as_deref()
+                .unwrap_or_default()
+                .chars()
+                .take(160)
+                .collect();
+            return Err(IntentError::validation(format!(
+                "The requested duration differs from Workout Builder steps. Requested {requested}s, parsed {steps}s in {fragment:?}. Correct the timed steps without dropping instructions."
+            )));
         }
         validate_and_prepare_event(intervals_icu_client::Event {
             moving_time: exact_duration.or(duration).or(builder_duration),

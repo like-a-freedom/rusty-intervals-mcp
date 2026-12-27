@@ -233,3 +233,19 @@ async fn reject_unbounded_or_misspelled_plans_before_contacting_the_calendar() {
     }
     assert!(api.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn block_duration_error_names_the_session_and_both_totals() {
+    let (api, router) = fixture(json!([])).await;
+    let mut args = plan();
+    args["sessions"][1]["steps_text"] = json!("- 10m Z1\n- 20m Z2");
+    let err = router
+        .route("plan_training", args, Some("i111"))
+        .await
+        .unwrap_err()
+        .to_string();
+    for clue in ["sessions[1]", "2027-02-06", "5400", "1800", "20m Z2"] {
+        assert!(err.contains(clue), "{err}");
+    }
+    assert!(api.received_requests().await.unwrap().is_empty());
+}

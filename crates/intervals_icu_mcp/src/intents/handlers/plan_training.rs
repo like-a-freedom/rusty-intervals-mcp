@@ -241,9 +241,8 @@ impl IntentHandler for PlanTrainingHandler {
         let inputs = Self::parse_plan_inputs(&input)?;
         ctx.report_progress(0.0, Some(2.0), Some("Loading athlete planning context"))
             .await;
-        let context = context::load_planning_context(client.as_ref(), &inputs).await?;
-
         let (draft, library_sources) = draft::build_draft(&input, &inputs, client.as_ref()).await?;
+        let context = context::load_planning_context(client.as_ref(), &inputs).await?;
         let facts = draft::review(&draft, &input, &inputs, &context)?;
         let mut calendar = context.past_events.clone();
         calendar.sort_by(|left, right| left.id.cmp(&right.id));
