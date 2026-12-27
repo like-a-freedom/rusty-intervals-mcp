@@ -341,19 +341,26 @@ impl ManageGearHandler {
 
         let mut content = Vec::new();
         content.push(ContentBlock::markdown(format!(
-            "# Add Gear\nName: {}\nType: {}\nID: {}\nCreated via Intervals.icu API.",
+            "# Add Gear\nName: {}\nType: {}\nID: {}\nCreated request accepted by Intervals.icu. Verify the gear list.",
             new_gear_name, new_gear_type, created_id
         )));
 
-        let suggestions = vec![format!(
-            "{} is now available for future activity matching.",
-            new_gear_name
-        )];
-        let next_actions = vec!["To view updated list: manage_gear action: list".into()];
-
-        Ok(IntentOutput::new(content)
-            .with_suggestions(suggestions)
-            .with_next_actions(next_actions))
+        let mut out = IntentOutput::new(content)
+            .with_suggestions(vec![
+                "Verify the returned equipment in the athlete's gear list before matching it."
+                    .into(),
+            ])
+            .with_next_actions(vec![
+                "To view updated list: manage_gear action: list".into(),
+            ]);
+        let id = created.get("id").filter(|v| {
+            v.as_str().is_some_and(|s| !s.is_empty() && s != "pending") || v.is_number()
+        });
+        out.metadata.extra.insert("gear_id".into(), json!(id));
+        out.metadata
+            .extra
+            .insert("verification".into(), json!("unverified"));
+        Ok(out)
     }
 
     async fn retire_gear(

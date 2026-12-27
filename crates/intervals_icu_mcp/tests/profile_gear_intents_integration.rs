@@ -516,6 +516,14 @@ async fn manage_gear_add_calls_create_gear_endpoint() {
         Some("Shoes")
     );
     assert!(MutationTrackingClient::markdown_text(&output).contains("Created"));
+    assert_eq!(output.metadata.extra["verification"], "unverified");
+    assert_eq!(output.metadata.extra["gear_id"], Value::Null);
+    assert!(
+        !output
+            .suggestions
+            .iter()
+            .any(|s| s.contains("now available"))
+    );
 }
 
 #[tokio::test]
