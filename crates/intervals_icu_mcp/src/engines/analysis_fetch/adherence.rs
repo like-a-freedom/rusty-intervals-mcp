@@ -18,7 +18,25 @@ pub(crate) struct PeriodFacts {
     pub planned: PlannedFacts,
     pub adherence: AdherenceFacts,
     pub matches: Vec<RecordingMatch>,
+    pub by_sport_week: Vec<SportWeekFacts>,
+    pub load_coverage: Coverage,
     pub unknowns: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub(crate) struct Coverage {
+    pub observed: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub(crate) struct SportWeekFacts {
+    pub week_start: String,
+    pub sport: String,
+    pub sessions: usize,
+    pub moving_seconds: i64,
+    pub load: Option<f64>,
+    pub load_coverage: Coverage,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -27,6 +45,7 @@ pub(crate) struct RecordedFacts {
     pub moving_seconds: i64,
     pub distance_meters: f64,
     pub duration_observed: usize,
+    pub ignored_for_totals: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -66,28 +85,81 @@ pub(crate) fn period_facts(
     };
     for activity in activities {
         let detail = details.get(&activity.id);
+        let ignored = detail
+            .and_then(|d| d.get("icu_ignore_time"))
+            .and_then(Value::as_bool)
+            == Some(true);
+        if ignored {
+            recorded.ignored_for_totals += 1;
+        }
+        if let Some(seconds) = detail
+            .and_then(|d| d.get("moving_time"))
+            .and_then(Value::as_i64)
+            .or(activity.moving_time.map(i64::from))
+            .filter(|seconds| *seconds >= 0)
+        {
+            recorded.duration_observed += 1;
+            if !ignored {
+                recorded.moving_seconds += seconds;
+            }
+        }
+        if !ignored {
+            recorded.distance_meters += detail
+                .and_then(|d| d.get("distance"))
+                .and_then(Value::as_f64)
+                .or(activity.distance)
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .unwrap_or_default();
+        }
+    }
+
+    let mut weeks = std::collections::BTreeMap::<(String, String), SportWeekFacts>::new();
+    let mut load_coverage = Coverage {
+        total: activities.len(),
+        ..Default::default()
+    };
+    for activity in activities {
+        let Some(date) = parse_activity_date(&activity.start_date_local) else {
+            continue;
+        };
+        let week = date
+            - chrono::Duration::days(i64::from(
+                chrono::Datelike::weekday(&date).num_days_from_monday(),
+            ));
+        let detail = details.get(&activity.id);
+        let sport = detail
+            .and_then(|d| d.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_owned();
+        let entry = weeks
+            .entry((week.to_string(), sport.clone()))
+            .or_insert_with(|| SportWeekFacts {
+                week_start: week.to_string(),
+                sport,
+                ..Default::default()
+            });
+        entry.sessions += 1;
+        entry.load_coverage.total += 1;
         if detail
             .and_then(|d| d.get("icu_ignore_time"))
             .and_then(Value::as_bool)
             != Some(true)
         {
-            if let Some(seconds) = detail
+            entry.moving_seconds += detail
                 .and_then(|d| d.get("moving_time"))
                 .and_then(Value::as_i64)
                 .or(activity.moving_time.map(i64::from))
-                .filter(|seconds| *seconds >= 0)
-            {
-                recorded.moving_seconds += seconds;
-                recorded.duration_observed += 1;
-            }
+                .filter(|n| *n >= 0)
+                .unwrap_or_default();
         }
-        recorded.distance_meters += detail
-            .and_then(|d| d.get("distance"))
-            .and_then(Value::as_f64)
-            .or(activity.distance)
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .unwrap_or_default();
+        if let Some(load) = super::activity_load(activity, detail) {
+            load_coverage.observed += 1;
+            entry.load_coverage.observed += 1;
+            *entry.load.get_or_insert(0.0) += load.value;
+        }
     }
+    let by_sport_week = weeks.into_values().collect();
     let mut planned = PlannedFacts::default();
     let mut adherence = AdherenceFacts {
         basis: "explicit_recording_link_not_execution",
@@ -187,6 +259,8 @@ pub(crate) fn period_facts(
         planned,
         adherence,
         matches,
+        by_sport_week,
+        load_coverage,
         unknowns,
     }
 }

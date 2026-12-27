@@ -48,13 +48,14 @@ impl IntentHandler for AnalyzeTrainingHandler {
          Single: `target_type=\"single\"` + `date` or `activity_id` (`compare_with_plan`, `stream_start_s`/\
          `stream_end_s`). Period: `target_type=\"period\"` + `period_start=\"2025-04-01\"`, \
          `period_end=\"2025-06-30\"` (Do not use start_date/end_date; `include_plan_context`, \
-         `library_folder_id`). `analysis_type`: `summary`, `detailed`, `intervals`, `streams`."
+         `library_folder_id`). `analysis_type`: `summary`, `detailed`, `intervals`, `streams`; period-only `coach_review` returns compact calendar and weekly facts."
     }
 
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
+                "sport": {"type":"string","description":"Optional exact upstream sport for period analysis, independent of session names."},
                 "target_type": {
                     "type": "string",
                     "enum": ["single", "period"],
@@ -106,7 +107,7 @@ impl IntentHandler for AnalyzeTrainingHandler {
                 },
                 "analysis_type": {
                     "type": "string",
-                    "enum": ["summary", "detailed", "intervals", "streams"],
+                    "enum": ["summary", "detailed", "intervals", "streams", "coach_review"],
                     "default": "summary",
                     "description": "Analysis depth for single workouts: summary (basic metrics), detailed (+execution, quality findings, recorded strength and submaximal test evidence if present), intervals (+structured interval breakdown with HR/power/pace per rep), streams (+raw stream min/max/points insights). For period analysis: always returns trend, load management, NDLI. Add streams for daily load series or intervals for interval session listing."
                 },
@@ -223,6 +224,14 @@ impl IntentHandler for AnalyzeTrainingHandler {
             .get("target_type")
             .and_then(Value::as_str)
             .ok_or_else(|| IntentError::validation("Missing required field: target_type"))?;
+        if target_type != "period"
+            && (input.get("sport").is_some()
+                || input.get("analysis_type").and_then(Value::as_str) == Some("coach_review"))
+        {
+            return Err(IntentError::validation(
+                "sport and coach_review are period-only options.",
+            ));
+        }
         let include_plan_context = match input.get("include_plan_context") {
             None => false,
             Some(Value::Bool(include)) if target_type == "period" => *include,

@@ -49,7 +49,7 @@ pub(crate) fn render_period(report: PeriodReport) -> IntentOutput {
     // `streams`-only artefact. `summary` mode skips both the
     // fetch AND the renderer call to guarantee zero extra HTTP
     // pressure and zero output surface.
-    if analysis_type != "summary"
+    if !matches!(analysis_type, "summary" | "coach_review")
         && let Some(block) =
             render_endurance_evidence(period_context.metrics.endurance_evidence.as_ref())
     {
@@ -74,7 +74,7 @@ pub(crate) fn render_period(report: PeriodReport) -> IntentOutput {
         content.extend(requested_period_metrics_blocks(rows));
     }
 
-    if analysis_type != "summary" {
+    if !matches!(analysis_type, "summary" | "coach_review") {
         trends::append_trend_sections(&mut content, &period_context, &period_activities, &fetched);
 
         let metric_sections = metrics::MetricSections {
@@ -115,13 +115,20 @@ pub(crate) fn render_period(report: PeriodReport) -> IntentOutput {
         },
     );
 
-    let facts = crate::engines::analysis_fetch::period_facts(
+    let mut facts = crate::engines::analysis_fetch::period_facts(
         &period,
         &calendar_events,
         &fetched.activity_details,
         &window,
         chrono::Local::now().date_naive(),
     );
+    if analysis_type == "coach_review" {
+        facts.unknowns.extend([
+            "training_goal".into(),
+            "available_training_time".into(),
+            "athlete_feedback".into(),
+        ]);
+    }
     let mut output = build_period_output(content, &period_context, weekly_hrs, period.len());
     output.metadata.extra.insert(
         "facts".into(),
@@ -134,6 +141,19 @@ pub(crate) fn render_period(report: PeriodReport) -> IntentOutput {
             &fetched.activity_details
         )),
     );
+    output
+        .metadata
+        .extra
+        .insert("writes".into(), serde_json::json!(0));
+    if analysis_type == "coach_review"
+        && window.start_date <= chrono::Local::now().date_naive()
+        && window.end_date >= chrono::Local::now().date_naive()
+    {
+        output.metadata.extra.insert(
+            "next_read".into(),
+            serde_json::json!({"name":"assess_recovery","arguments":{}}),
+        );
+    }
     output
 }
 
@@ -171,18 +191,12 @@ fn append_calendar_events_section(content: &mut Vec<ContentBlock>, calendar_even
 fn build_period_output(
     content: Vec<ContentBlock>,
     period_context: &CoachContext,
-    weekly_hrs: f64,
+    _weekly_hrs: f64,
     total_count: usize,
 ) -> IntentOutput {
     let mut suggestions = period_context.guidance.suggestions.clone();
     if suggestions.is_empty() {
-        suggestions = if weekly_hrs < 5.0 {
-            vec!["Training volume is below average. Consider gradual increase.".into()]
-        } else if weekly_hrs > 15.0 {
-            vec!["High training volume. Ensure adequate recovery.".into()]
-        } else {
-            vec!["Training volume is in optimal range.".into()]
-        };
+        suggestions = vec!["Compare recorded work with the athlete's goals, current phase and feedback before changing load.".into()];
     }
 
     let mut next_actions = vec![

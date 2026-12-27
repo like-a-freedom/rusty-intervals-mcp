@@ -28,6 +28,8 @@ struct ComparePeriodsInput {
     period_b_label: Option<String>,
     /// Filter by workout type: intervals, tempo, long_run, etc.
     workout_type: Option<String>,
+    /// Optional exact recorded sport, independent of workout name.
+    sport: Option<String>,
     /// Requested metrics: volume, pace, hr, tss, intensity, zones, etvs
     metrics: Option<Vec<String>>,
 }

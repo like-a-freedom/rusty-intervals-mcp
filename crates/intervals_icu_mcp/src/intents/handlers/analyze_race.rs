@@ -74,6 +74,8 @@ impl From<RaceAnalysisTypeInput> for RaceAnalysisMode {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct AnalyzeRaceInput {
+    /// Exact recorded activity ID. Omit date, target_date and description_contains.
+    activity_id: Option<String>,
     /// Race date (YYYY-MM-DD) or 'last_race'. Preferred canonical field.
     date: Option<String>,
     /// Alias for date. Accepts YYYY-MM-DD or 'today'.
@@ -115,7 +117,7 @@ impl IntentHandler for AnalyzeRaceHandler {
          segment detection, post-race load, and 5-factor Race Readiness score (0-100). \
          Modes: `performance`, `strategy` (pacing/fueling/terrain), `recovery`. \
          Searches explicit dates at full lookback and `last_race` up to 365 days.\n\n\
-         Use for post-race debrief or next-race readiness. Do NOT use for general workouts \
+         Use for post-race debrief. The readiness score is a scenario, not a prediction for the next race. Do NOT use for general workouts \
          (`analyze_training`) or daily recovery (`assess_recovery`)."
     }
 
@@ -160,17 +162,47 @@ impl IntentHandler for AnalyzeRaceHandler {
 
         ctx.report_progress(0.0, Some(3.0), Some("Searching for race activity"))
             .await;
-        let (limit, days_back) = race_lookback_params(date, Utc::now().date_naive())?;
-        let activities = client
-            .get_recent_activities(limit, days_back)
-            .await
-            .map_err(|error| IntentError::api(format!("Failed to fetch activities: {error}")))?;
+        let activities = if let Some(id) = parsed.activity_id.as_deref() {
+            if id.trim().is_empty() || date.is_some() || description_filter.is_some() {
+                return Err(IntentError::validation(
+                    "Use activity_id alone to select an exact race recording; omit date and description_contains.",
+                ));
+            }
+            match client.get_athlete_activity(id).await {
+                Ok(Some(activity)) if activity.id == id => vec![activity],
+                Ok(_) => {
+                    return Err(IntentError::validation(
+                        "The requested race recording was not found for this athlete.",
+                    ));
+                }
+                Err(intervals_icu_client::IntervalsError::Config(
+                    intervals_icu_client::ConfigError::Unsupported { .. },
+                )) => client
+                    .get_recent_activities(None, None)
+                    .await
+                    .map_err(|error| IntentError::api(error.to_string()))?
+                    .into_iter()
+                    .filter(|activity| activity.id == id)
+                    .collect(),
+                Err(error) => return Err(IntentError::api(error.to_string())),
+            }
+        } else {
+            let (limit, days_back) = race_lookback_params(date, Utc::now().date_naive())?;
+            client
+                .get_recent_activities(limit, days_back)
+                .await
+                .map_err(|error| IntentError::api(format!("Failed to fetch activities: {error}")))?
+        };
         if ctx.is_cancelled() {
             return Err(IntentError::cancelled(
                 "analyze_race cancelled after activity search",
             ));
         }
-        let race = selection::select_race(&activities, date, description_filter)?;
+        let race = if parsed.activity_id.is_some() {
+            activities.first()
+        } else {
+            selection::select_race(&activities, date, description_filter)?
+        };
         let Some(race) = race else {
             return Ok(report::render_no_race_output(description_filter));
         };
@@ -216,12 +248,22 @@ impl IntentHandler for AnalyzeRaceHandler {
         ctx.report_progress(3.0, Some(3.0), Some("Completed race analysis"))
             .await;
 
-        Ok(report::render_race_report(&report::RaceReport {
+        let mut output = report::render_race_report(&report::RaceReport {
             race,
             mode,
             analysis: &analysis,
             plan: plan.as_ref(),
-        }))
+        });
+        let intervals =
+            crate::engines::analyze_training::shared::SingleIntervalAnalysis::select(&fetched);
+        output.metadata.extra.insert("facts".into(), serde_json::json!({
+            "activity_id":race.id,"local_start":race.start_date_local,"source":"recorded_activity_detail",
+            "segments":crate::engines::analyze_training::shared::interval_facts(Some(&intervals), &fetched),
+            "segment_limit":100,"execution_confirmation":"athlete_feedback_required",
+            "fitness_and_wellness_as_of":chrono::Utc::now(),
+            "future_readiness":{"status":"not_predicted","limitations":["Future race date, course, recovery and preparation require a separate assessment."]}
+        }));
+        Ok(output)
     }
 
     fn requires_idempotency_token(&self) -> bool {

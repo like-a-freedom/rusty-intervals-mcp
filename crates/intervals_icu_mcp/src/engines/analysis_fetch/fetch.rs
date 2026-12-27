@@ -117,10 +117,64 @@ pub async fn fetch_period_data_with_context(
     let days_back = activity_lookback_days(required_start, today)?;
     ctx.report_progress(0.0, None, Some("Fetching activities for period"))
         .await;
-    let mut activities = client
-        .get_recent_activities(None, Some(days_back))
-        .await
-        .map_err(|error| FetchError::from_intervals("Failed to fetch activities", &error))?;
+    let projection = client
+        .get_activity_rows(
+            required_start,
+            required_end,
+            &[
+                "id",
+                "name",
+                "type",
+                "start_date_local",
+                "moving_time",
+                "elapsed_time",
+                "distance",
+                "total_elevation_gain",
+                "icu_training_load",
+                "paired_event_id",
+                "icu_ignore_time",
+                "icu_zone_times",
+                "average_heartrate",
+                "average_watts",
+                "average_speed",
+                "icu_rpe",
+                "feel",
+            ],
+        )
+        .await;
+    let mut projected_details = std::collections::HashMap::new();
+    let mut projection_warning = None;
+    let mut activities = match projection {
+        Ok(rows) => {
+            let mut activities = Vec::new();
+            let mut invalid = 0;
+            for row in rows {
+                match serde_json::from_value::<ActivitySummary>(row.clone()) {
+                    Ok(activity) => {
+                        projected_details.insert(activity.id.clone(), row);
+                        activities.push(activity);
+                    }
+                    Err(_) => invalid += 1,
+                }
+            }
+            if invalid > 0 {
+                projection_warning = Some(format!(
+                    "Activity-list coverage incomplete: {invalid} rows lacked usable identity, date or numeric fields."
+                ));
+            }
+            activities
+        }
+        Err(error) if error.is_rate_limited() => {
+            return Err(FetchError::from_intervals(
+                "Activity projection rate limited",
+                &error,
+            ));
+        }
+        Err(_) => client
+            .get_recent_activities(None, Some(days_back))
+            .await
+            .map_err(|error| FetchError::from_intervals("Failed to fetch activities", &error))?,
+    };
     if ctx.is_cancelled() {
         return Err(FetchError::Cancelled(
             "period fetch cancelled after listing activities".to_string(),
@@ -134,48 +188,67 @@ pub async fn fetch_period_data_with_context(
 
     let mut fetched = FetchedAnalysisData {
         activities,
+        activity_details: projected_details,
         ..Default::default()
     };
 
-    let today = chrono::Utc::now().date_naive();
-    let mut calendar_events = Vec::new();
-
-    if request.window.start_date <= today {
-        let days_back = (today - request.window.start_date).num_days() as i32;
-        let mut historical = client
-            .get_events(Some(days_back), Some(500))
-            .await
-            .map_err(|e| FetchError::from_intervals("Failed to fetch events", &e))?;
-        calendar_events.append(&mut historical);
+    if let Some(warning) = projection_warning {
+        fetched.fetch_warnings.push(warning);
     }
+    let exact_calendar = client
+        .get_events_range(request.window.start_date, request.window.end_date)
+        .await;
+    if let Ok(events) = exact_calendar {
+        if events.len() >= 500 {
+            fetched
+                .fetch_warnings
+                .push("Calendar coverage may be incomplete at the upstream result limit.".into());
+        }
+        fetched.calendar_events = dedupe_and_sort_events(events);
+    } else {
+        let today = chrono::Utc::now().date_naive();
+        let mut calendar_events = Vec::new();
 
-    if request.window.end_date >= today {
-        let days_ahead = (request.window.end_date - today).num_days().max(0) as u32;
-        match client
-            .get_upcoming_workouts(Some(days_ahead), Some(500), None)
-            .await
-        {
-            Ok(upcoming) => {
-                let normalized_upcoming = normalize_upcoming_events_payload(upcoming.clone());
-                let mut parsed: Vec<Event> =
-                    serde_json::from_value(normalized_upcoming).map_err(|e| {
-                        FetchError::ClientError(format!("Failed to decode upcoming events: {}", e))
-                    })?;
-                calendar_events.append(&mut parsed);
-            }
-            Err(e) if e.is_rate_limited() => {
-                fetched.fetch_warnings.push(upcoming_rate_limit_warning());
-            }
-            Err(e) => {
-                return Err(FetchError::from_intervals(
-                    "Failed to fetch upcoming events",
-                    &e,
-                ));
+        if request.window.start_date <= today {
+            let days_back = (today - request.window.start_date).num_days() as i32;
+            let mut historical = client
+                .get_events(Some(days_back), Some(500))
+                .await
+                .map_err(|e| FetchError::from_intervals("Failed to fetch events", &e))?;
+            calendar_events.append(&mut historical);
+        }
+
+        if request.window.end_date >= today {
+            let days_ahead = (request.window.end_date - today).num_days().max(0) as u32;
+            match client
+                .get_upcoming_workouts(Some(days_ahead), Some(500), None)
+                .await
+            {
+                Ok(upcoming) => {
+                    let normalized_upcoming = normalize_upcoming_events_payload(upcoming.clone());
+                    let mut parsed: Vec<Event> = serde_json::from_value(normalized_upcoming)
+                        .map_err(|e| {
+                            FetchError::ClientError(format!(
+                                "Failed to decode upcoming events: {}",
+                                e
+                            ))
+                        })?;
+                    calendar_events.append(&mut parsed);
+                }
+                Err(e) if e.is_rate_limited() => {
+                    fetched.fetch_warnings.push(upcoming_rate_limit_warning());
+                }
+                Err(e) => {
+                    return Err(FetchError::from_intervals(
+                        "Failed to fetch upcoming events",
+                        &e,
+                    ));
+                }
             }
         }
-    }
 
-    fetched.calendar_events = dedupe_and_sort_events(calendar_events);
+        fetched.calendar_events = dedupe_and_sort_events(calendar_events);
+    }
 
     if request.include_activity_details {
         let requested_detail_count = fetched.activities.len();

@@ -246,7 +246,7 @@ fn render_readiness(analysis: &RaceAnalysis) -> ContentBlock {
         String::from("  CTL Drop: none (no detraining detected)")
     };
     ContentBlock::markdown(format!(
-        "Race Readiness\n  Score: {}/100\n  Tier: {}\n{}",
+        "Race Readiness Scenario\n  Current optional context is used. Future race readiness is not predicted.\n  Score: {}/100\n  Tier: {}\n{}",
         analysis.readiness.score, tier, ctl_drop_line
     ))
 }

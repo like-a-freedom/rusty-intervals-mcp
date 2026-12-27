@@ -176,6 +176,49 @@ pub(crate) enum SingleIntervalAnalysis {
     Unavailable(String),
 }
 
+/// Recorded interval boundaries with explicit provenance and an elapsed-time basis.
+pub(crate) fn interval_facts(
+    selection: Option<&SingleIntervalAnalysis>,
+    fetched: &FetchedAnalysisData,
+) -> Vec<Value> {
+    match selection {
+        Some(SingleIntervalAnalysis::Local(result)) => {
+            let (efforts, recoveries, kind) = result
+                .fartlek_series
+                .as_ref()
+                .map(|series| {
+                    (
+                        &series.effort_segments,
+                        &series.recovery_segments,
+                        "local_fartlek",
+                    )
+                })
+                .unwrap_or((
+                    &result.work_segments,
+                    &result.recovery_segments,
+                    "local_structured",
+                ));
+            efforts.iter().map(|segment|(segment,"work")).chain(recoveries.iter().map(|segment|(segment,"recovery")))
+                .take(100).map(|(segment,role)|serde_json::json!({"role":role,"source":kind,
+                    "start_s":segment.range.start,"end_s":segment.range.end,"time_basis":"elapsed_recording_seconds",
+                    "execution_confirmed":false})).collect()
+        }
+        Some(SingleIntervalAnalysis::Upstream { intervals, .. }) => {
+            let streams = fetched.streams.as_ref().and_then(parse_metric_streams);
+            intervals.iter().take(100).map(|interval| {
+                let window = streams.as_ref().and_then(|streams|
+                    upstream_segment_windows(std::slice::from_ref(interval),&streams.time_s).first().copied());
+                serde_json::json!({"role":interval["type"],"source":"intervals_icu",
+                    "start_index":interval["start_index"],"end_index":interval["end_index"],
+                    "start_s":window.map(|w|w.range.start),"end_s":window.map(|w|w.range.end),
+                    "time_basis":if window.is_some(){"elapsed_recording_seconds"}else{"sample_indices_only"},
+                    "execution_confirmed":false})
+            }).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 impl SingleIntervalAnalysis {
     pub(crate) fn select(fetched: &FetchedAnalysisData) -> Self {
         let streams = fetched

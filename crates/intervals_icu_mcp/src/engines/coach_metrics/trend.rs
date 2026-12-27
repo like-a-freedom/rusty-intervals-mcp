@@ -29,20 +29,33 @@ pub fn build_trend_snapshot(
             total_elevation_m: 0.0,
         },
         |mut acc, activity| {
-            if let Some(detail) = details.get(&activity.id).and_then(Value::as_object) {
-                acc.total_time_secs += detail
-                    .get("moving_time")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0);
-                acc.total_distance_m += detail
-                    .get("distance")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
-                acc.total_elevation_m += detail
-                    .get("total_elevation_gain")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
+            let detail = details.get(&activity.id);
+            let ignored_time = detail
+                .and_then(|d| d.get("icu_ignore_time"))
+                .and_then(Value::as_bool)
+                == Some(true);
+            if ignored_time {
+                return acc;
             }
+            if !ignored_time {
+                acc.total_time_secs += detail
+                    .and_then(|d| d.get("moving_time"))
+                    .and_then(Value::as_i64)
+                    .or(activity.moving_time.map(i64::from))
+                    .filter(|n| *n >= 0)
+                    .unwrap_or_default();
+            }
+            acc.total_distance_m += detail
+                .and_then(|d| d.get("distance"))
+                .and_then(Value::as_f64)
+                .or(activity.distance)
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .unwrap_or_default();
+            acc.total_elevation_m += detail
+                .and_then(|d| d.get("total_elevation_gain"))
+                .and_then(Value::as_f64)
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .unwrap_or_default();
             acc
         },
     )

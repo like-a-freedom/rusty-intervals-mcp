@@ -102,14 +102,50 @@ struct Baseline {
     activity_json_bytes: usize,
 }
 
+fn activity_response(request: &wiremock::Request, activities: &[Value]) -> Value {
+    let params = request
+        .url
+        .query_pairs()
+        .collect::<std::collections::HashMap<_, _>>();
+    let oldest = params
+        .get("oldest")
+        .map(|v| v.get(..10).unwrap_or(v))
+        .unwrap_or(START);
+    let newest = params
+        .get("newest")
+        .map(|v| v.get(..10).unwrap_or(v))
+        .unwrap_or(END);
+    let fields = params
+        .get("fields")
+        .map(|v| v.split(',').collect::<std::collections::HashSet<_>>());
+    json!(
+        activities
+            .iter()
+            .filter(|row| in_window(row, "start_date_local", oldest, newest))
+            .map(|row| {
+                let mut row = row.clone();
+                if let Some(fields) = &fields {
+                    row.as_object_mut()
+                        .unwrap()
+                        .retain(|key, _| fields.contains(key.as_str()));
+                }
+                row
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
 async fn replay_current_summary(upstream: &MockServer, fixture: &Value) -> Baseline {
     let state = tempfile::tempdir().unwrap();
     let activities = fixture["activities"].as_array().unwrap();
     let wellness = fixture["wellness"].as_array().unwrap();
+    let source_rows = activities.clone();
     Mock::given(method("GET"))
         .and(path(format!("/api/v1/athlete/{ATHLETE}/activities")))
-        .and(|r: &wiremock::Request| !r.url.query_pairs().any(|(key, _)| key == "fields"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(activities))
+        .respond_with(move |request: &wiremock::Request| {
+            ResponseTemplate::new(200).set_body_json(activity_response(request, &source_rows))
+        })
+        .with_priority(10)
         .mount(upstream)
         .await;
     Mock::given(method("GET"))
@@ -157,8 +193,8 @@ async fn replay_current_summary(upstream: &MockServer, fixture: &Value) -> Basel
         .structured_content
         .unwrap();
     assert_eq!(report["metadata"]["total_count"], 6);
-    assert_eq!(summary_cell(&report, "Total Time"), "3:00:00");
-    assert_eq!(summary_cell(&report, "Distance"), "40.0 km");
+    assert_eq!(summary_cell(&report, "Total Time"), "2:20:00");
+    assert_eq!(summary_cell(&report, "Distance"), "34.0 km");
     let requests = upstream.received_requests().await.unwrap();
     // Count just source requests whose list/detail work the candidate might replace.
     // Calendar, fitness, previous-period metrics and date-specific wellness are not substitutes.
@@ -167,21 +203,22 @@ async fn replay_current_summary(upstream: &MockServer, fixture: &Value) -> Basel
         .filter_map(|request| {
             let route = request.url.path();
             if route == format!("/api/v1/athlete/{ATHLETE}/activities") {
-                return Some(&fixture["activities"]);
+                return Some(activity_response(request, activities));
             }
             let id = route.strip_prefix("/api/v1/activity/")?;
             activities
                 .iter()
                 .find(|row| row["id"] == id && in_window(row, "start_date_local", START, END))
+                .cloned()
         })
         .collect();
-    assert_eq!(baseline_bodies.len(), 7);
+    assert_eq!(baseline_bodies.len(), 1);
 
     for (from, to, count, time, distance) in [
         (START, START, 1, "20:00", "4.0 km"),
-        ("2026-09-28", END, 5, "2:40:00", "36.0 km"),
+        ("2026-09-28", END, 5, "2:00:00", "30.0 km"),
         (START, "2026-09-30", 3, "1:50:00", "24.0 km"),
-        ("2026-10-01", END, 3, "1:10:00", "16.0 km"),
+        ("2026-10-01", END, 3, "30:00", "10.0 km"),
     ] {
         let report = period(from, to).await.unwrap().structured_content.unwrap();
         assert_eq!(report["metadata"]["total_count"], count);
@@ -202,7 +239,7 @@ async fn replay_current_summary(upstream: &MockServer, fixture: &Value) -> Basel
     Baseline {
         recorded_count: report["metadata"]["total_count"].as_u64().unwrap(),
         activity_reads: baseline_bodies.len(),
-        activity_json_bytes: baseline_bodies.into_iter().map(json_bytes).sum(),
+        activity_json_bytes: baseline_bodies.iter().map(json_bytes).sum(),
     }
 }
 
@@ -461,7 +498,7 @@ async fn historical_totals_trial_compares_identical_windows_without_changing_mcp
     let projection_bytes = json_bytes(&projection);
     assert!(projection_bytes < baseline.activity_json_bytes);
     eprintln!(
-        "Synthetic activity-list/detail baseline: {} reads, {} JSON bytes. \
+        "Synthetic current projected summary: {} reads, {} JSON bytes. \
          Projection: 1 read, {projection_bytes} bytes. \
          Totals: 1 read, {} weekly / {} monthly bytes (including wellness/unknown-field metadata).",
         baseline.activity_reads, baseline.activity_json_bytes, payload_sizes[0], payload_sizes[1],

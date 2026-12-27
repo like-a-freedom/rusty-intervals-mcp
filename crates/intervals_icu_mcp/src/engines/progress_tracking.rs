@@ -289,7 +289,7 @@ pub fn match_hypotheses(report: &ProgressReport) -> Vec<ProgressHypothesis> {
         ],
         &[0.30, 0.25, 0.25, 0.20],
     );
-    if intensity_confidence >= HYPOTHESIS_MIN_CONFIDENCE {
+    if report.tid_drift.supported && intensity_confidence >= HYPOTHESIS_MIN_CONFIDENCE {
         hypotheses.push(ProgressHypothesis {
             domain: HypothesisDomain::IntensityDistribution,
             confidence: intensity_confidence,
@@ -538,8 +538,19 @@ pub fn build_progress_report_with_ctl_fallback(
     // hypothesis logic should treat HRV and load features as deviations from that
     // athlete's own baseline before falling back to generic heuristic states.
 
-    let weekly_zones =
-        build_weekly_zone_distributions_in_window(activities, activity_details, Some(window));
+    let sports = activities
+        .iter()
+        .filter_map(|activity| activity_details.get(&activity.id))
+        .filter_map(|detail| detail["type"].as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let weekly_zones = if sports.len() > 1 {
+        report.warnings.push(
+            "TID drift is unavailable across mixed sports; request one explicit sport.".into(),
+        );
+        Vec::new()
+    } else {
+        build_weekly_zone_distributions_in_window(activities, activity_details, Some(window))
+    };
     report.tid_drift = compute_tid_drift(&weekly_zones);
     if !report.tid_drift.supported {
         let have = weekly_zones

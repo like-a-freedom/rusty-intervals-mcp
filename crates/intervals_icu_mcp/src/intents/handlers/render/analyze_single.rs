@@ -186,6 +186,16 @@ pub(crate) fn render_single(report: SingleReport) -> crate::intents::IntentOutpu
     }
 
     let mut output = build_output_with_guidance(content, &workout_context.guidance);
+    output.metadata.extra.insert("facts".into(), serde_json::json!({
+        "as_of":chrono::Utc::now(),"activity_id":activity_id,
+        "local_start":workout_detail.and_then(|detail|detail.get("start_date_local"))
+            .cloned().or_else(||fetched.activities.first().map(|a|serde_json::json!(a.start_date_local))),
+        "source":"recorded_activity_detail","analysis_type":analysis_mode.as_str(),
+        "segments":interval_facts(intervals.as_ref(), &fetched),"segment_limit":100,
+        "segments_status":match intervals.as_ref(){None=>"not_requested",Some(SingleIntervalAnalysis::Unavailable(_))=>"unavailable",_=>"observed"},
+        "icu_rpe":workout_detail.and_then(|d|d.get("icu_rpe")),"feel":workout_detail.and_then(|d|d.get("feel")),
+        "execution_confirmation":"athlete_feedback_required"
+    }));
     if let Some(evidence) = &workout_evidence {
         workout_evidence::append(&mut output, evidence);
     }

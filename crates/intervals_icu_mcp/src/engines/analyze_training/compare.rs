@@ -40,6 +40,7 @@ pub async fn compare_periods_with_context(
         .and_then(Value::as_str)
         .unwrap_or("Period B");
     let workout_type = input.get("workout_type").and_then(Value::as_str);
+    let sport = input.get("sport").and_then(Value::as_str);
     let requested = input
         .get("metrics")
         .and_then(Value::as_array)
@@ -67,8 +68,20 @@ pub async fn compare_periods_with_context(
         std::sync::Arc::new(NoopProgressReporter),
     );
     let (a_stats, b_stats) = tokio::try_join!(
-        super::period::fetch_period_stats_with_context(client, a_window, workout_type, &fetch_ctx),
-        super::period::fetch_period_stats_with_context(client, b_window, workout_type, &fetch_ctx),
+        super::period::fetch_period_stats_with_context(
+            client,
+            a_window,
+            workout_type,
+            sport,
+            &fetch_ctx
+        ),
+        super::period::fetch_period_stats_with_context(
+            client,
+            b_window,
+            workout_type,
+            sport,
+            &fetch_ctx
+        ),
     )?;
     if ctx.is_cancelled() {
         return Err(IntentError::cancelled(

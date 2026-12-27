@@ -60,6 +60,7 @@ pub(crate) async fn fetch_period_stats_with_context(
     client: &dyn IntervalsClient,
     window: crate::domains::coach::AnalysisWindow,
     workout_type: Option<&str>,
+    sport: Option<&str>,
     ctx: &ExecutionContext,
 ) -> Result<PeriodStats, IntentError> {
     if ctx.is_cancelled() {
@@ -87,7 +88,22 @@ pub(crate) async fn fetch_period_stats_with_context(
 
     let period = filter_activities_by_range(&fetched.activities, &start_date, &end_date);
 
-    let events = filter_events_by_range(&fetched.calendar_events, &start_date, &end_date);
+    let events = filter_events_by_range(&fetched.calendar_events, &start_date, &end_date)
+        .into_iter()
+        .filter(|event| sport.is_none_or(|sport| event.r#type.as_deref() == Some(sport)))
+        .collect::<Vec<_>>();
+    let period = period
+        .into_iter()
+        .filter(|activity| {
+            sport.is_none_or(|sport| {
+                fetched
+                    .activity_details
+                    .get(&activity.id)
+                    .and_then(|d| d["type"].as_str())
+                    == Some(sport)
+            })
+        })
+        .collect::<Vec<_>>();
 
     let period = if let Some(filter) = workout_type {
         period
@@ -151,19 +167,36 @@ pub async fn analyze_period_with_context(
     let request = request::parse_period_request(input)?;
     let window = request.window.clone();
     let previous_window = request.previous_window.clone();
-    let wellness_for_end_date = client
-        .get_wellness_for_date(&window.end_date.to_string())
-        .await
-        .ok();
+    let wellness_for_end_date =
+        if matches!(request.analysis_type.as_str(), "summary" | "coach_review") {
+            None
+        } else {
+            client
+                .get_wellness_for_date(&window.end_date.to_string())
+                .await
+                .ok()
+        };
 
     let fetched = fetch_period_data_with_context(
         client,
         &PeriodFetchRequest {
             window: window.clone(),
-            include_activity_details: true,
-            include_comparison_window: true,
-            include_endurance_evidence: request.analysis_type != "summary",
-            include_power_curves: request.analysis_type != "summary",
+            include_activity_details: !matches!(
+                request.analysis_type.as_str(),
+                "summary" | "coach_review"
+            ),
+            include_comparison_window: !matches!(
+                request.analysis_type.as_str(),
+                "summary" | "coach_review"
+            ),
+            include_endurance_evidence: !matches!(
+                request.analysis_type.as_str(),
+                "summary" | "coach_review"
+            ),
+            include_power_curves: !matches!(
+                request.analysis_type.as_str(),
+                "summary" | "coach_review"
+            ),
         },
         ctx,
     )
@@ -172,7 +205,11 @@ pub async fn analyze_period_with_context(
         crate::engines::fetch_error::FetchError::Cancelled(msg) => IntentError::cancelled(msg),
         other => IntentError::api(other.to_string()),
     })?;
-    let fitness_context = crate::engines::fitness_context::FitnessContext::load(client).await;
+    let fitness_context = if matches!(request.analysis_type.as_str(), "summary" | "coach_review") {
+        crate::engines::fitness_context::FitnessContext::empty()
+    } else {
+        crate::engines::fitness_context::FitnessContext::load(client).await
+    };
 
     ctx.report_progress(
         fetched.activities.len() as f64 + 1.0,
@@ -194,6 +231,39 @@ pub async fn analyze_period_with_context(
         &window.end_date,
     );
 
+    let period = period
+        .into_iter()
+        .filter(|activity| {
+            request.sport.as_deref().is_none_or(|sport| {
+                fetched
+                    .activity_details
+                    .get(&activity.id)
+                    .and_then(|d| d["type"].as_str())
+                    == Some(sport)
+            })
+        })
+        .collect::<Vec<_>>();
+    let previous_period = previous_period
+        .into_iter()
+        .filter(|activity| {
+            request.sport.as_deref().is_none_or(|sport| {
+                fetched
+                    .activity_details
+                    .get(&activity.id)
+                    .and_then(|d| d["type"].as_str())
+                    == Some(sport)
+            })
+        })
+        .collect::<Vec<_>>();
+    let calendar_events = calendar_events
+        .into_iter()
+        .filter(|event| {
+            request
+                .sport
+                .as_deref()
+                .is_none_or(|sport| event.r#type.as_deref() == Some(sport))
+        })
+        .collect::<Vec<_>>();
     let description_filter = request.description_filter.as_deref();
     let period: Vec<_> = if let Some(description) = description_filter {
         let description = description.to_lowercase();
@@ -303,6 +373,7 @@ mod tests {
         let stats = fetch_period_stats_with_context(
             &client,
             AnalysisWindow::new(start, end),
+            None,
             None,
             &ExecutionContext::noop(),
         )

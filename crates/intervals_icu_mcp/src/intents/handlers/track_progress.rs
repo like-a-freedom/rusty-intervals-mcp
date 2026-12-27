@@ -1,9 +1,10 @@
+mod evidence;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::Duration;
 use chrono::Utc;
+use chrono::{Datelike, Duration};
 use intervals_icu_client::{ActivitySummary, IntervalsClient};
 use serde_json::Value;
 
@@ -39,9 +40,60 @@ impl TrackProgressHandler {
     }
 
     fn select_tid_sample(activities: &[ActivitySummary], max_items: usize) -> Vec<ActivitySummary> {
-        let mut sampled = activities.to_vec();
-        sampled.sort_by(|a, b| a.start_date_local.cmp(&b.start_date_local));
-        sampled.into_iter().rev().take(max_items).collect()
+        let mut weeks =
+            std::collections::BTreeMap::<chrono::NaiveDate, Vec<ActivitySummary>>::new();
+        for activity in activities {
+            let Some(date) =
+                crate::engines::shared::parse_activity_date(&activity.start_date_local)
+            else {
+                continue;
+            };
+            let week = date - Duration::days(i64::from(date.weekday().num_days_from_monday()));
+            weeks.entry(week).or_default().push(activity.clone());
+        }
+        let mut weeks = weeks
+            .into_iter()
+            .rev()
+            .take(8)
+            .map(|(_, mut activities)| {
+                activities.sort_by(|a, b| b.start_date_local.cmp(&a.start_date_local));
+                activities.into_iter()
+            })
+            .collect::<Vec<_>>();
+        let mut sampled = Vec::new();
+        while sampled.len() < max_items {
+            let before = sampled.len();
+            for week in &mut weeks {
+                if sampled.len() == max_items {
+                    break;
+                }
+                if let Some(activity) = week.next() {
+                    sampled.push(activity);
+                }
+            }
+            if sampled.len() == before {
+                break;
+            }
+        }
+        sampled
+    }
+    fn tid_coverage(
+        activities: &[ActivitySummary],
+        details: &HashMap<String, Value>,
+        window: &AnalysisWindow,
+    ) -> Vec<Value> {
+        let end_week = window.end_date
+            - Duration::days(i64::from(window.end_date.weekday().num_days_from_monday()));
+        (0..8).rev().filter_map(|age| {
+            let week = end_week - Duration::weeks(age);
+            if week + Duration::days(6) < window.start_date { return None; }
+            let sessions = activities.iter().filter(|activity| crate::engines::shared::parse_activity_date(&activity.start_date_local)
+                .is_some_and(|date| date >= week.max(window.start_date) && date <= (week+Duration::days(6)).min(window.end_date))).collect::<Vec<_>>();
+            let observed = sessions.iter().filter(|activity| details.get(&activity.id).and_then(|d|d.get("icu_zone_times"))
+                .and_then(crate::engines::shared::aggregate_five_zone_seconds).is_some()).count();
+            Some(serde_json::json!({"week_start":week,"total_sessions":sessions.len(),"observed_sessions":observed,
+                "coverage":if sessions.is_empty(){None}else{Some(observed as f64/sessions.len() as f64)}}))
+        }).collect()
     }
 }
 
@@ -51,6 +103,8 @@ struct TrackProgressInput {
     #[schemars(range(min = 4, max = 24))]
     #[serde(default = "default_period_weeks")]
     period_weeks: i64,
+    /// Optional exact upstream sport, for example Run or Ride.
+    sport: Option<String>,
     /// Include ranked root-cause hypotheses (default true).
     #[serde(default = "default_hypothesis_mode")]
     hypothesis_mode: bool,
@@ -182,26 +236,108 @@ impl IntentHandler for TrackProgressHandler {
         }
         let activity_history_days = (period_days + ACTIVITY_FETCH_BUFFER_DAYS)
             .max(MAX_WELLNESS_DAYS_FALLBACK + CTL_WARMUP_DAYS);
-        let activities = client
-            .get_recent_activities(None, Some(activity_history_days))
-            .await
-            .map_err(|error| IntentError::api(format!("Failed to fetch activities: {error}")))?;
+        let history_start = end_date - Duration::days(i64::from(activity_history_days - 1));
+        let rows = client
+            .get_activity_rows(
+                history_start,
+                end_date,
+                &[
+                    "id",
+                    "name",
+                    "type",
+                    "start_date_local",
+                    "moving_time",
+                    "elapsed_time",
+                    "distance",
+                    "icu_training_load",
+                    "icu_zone_times",
+                    "average_heartrate",
+                    "average_watts",
+                    "average_speed",
+                    "icu_rpe",
+                ],
+            )
+            .await;
+        let mut activity_details = HashMap::new();
+        let projected = rows.is_ok();
+        let mut activities = match rows {
+            Ok(rows) => rows
+                .into_iter()
+                .filter(|row| {
+                    parsed
+                        .sport
+                        .as_deref()
+                        .is_none_or(|sport| row["type"].as_str() == Some(sport))
+                })
+                .filter_map(|row| {
+                    let activity = serde_json::from_value::<ActivitySummary>(row.clone()).ok()?;
+                    activity_details.insert(activity.id.clone(), row);
+                    Some(activity)
+                })
+                .collect::<Vec<_>>(),
+            Err(error) if error.is_rate_limited() => {
+                return Err(IntentError::api(format!(
+                    "Activity projection rate limited: {error}"
+                )));
+            }
+            Err(_) if parsed.sport.is_some() => {
+                return Err(IntentError::validation(
+                    "Sport-filtered progress requires activity rows with an explicit sport. Use an unfiltered load review when that source is unavailable.",
+                ));
+            }
+            Err(_) => client
+                .get_recent_activities(None, Some(activity_history_days))
+                .await
+                .map_err(|error| {
+                    IntentError::api(format!("Failed to fetch activities: {error}"))
+                })?,
+        };
+        activities.retain(|activity| {
+            crate::engines::shared::parse_activity_date(&activity.start_date_local)
+                .is_some_and(|date| date >= history_start && date <= end_date)
+        });
 
         ctx.report_progress(1.0, Some(3.0), Some("Sampling activity zone distributions"))
             .await;
+        let tid_activities = activities
+            .iter()
+            .filter(|activity| {
+                crate::engines::shared::parse_activity_date(&activity.start_date_local)
+                    .is_some_and(|date| date >= window.start_date && date <= window.end_date)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
         let tid_sample = Self::select_tid_sample(
-            &activities,
+            &tid_activities,
             (period_weeks as usize * TID_SAMPLE_PER_WEEK).min(TID_SAMPLE_MAX),
         );
-        let mut activity_details = HashMap::new();
+        let mut attempted_details = 0;
+        let mut failed_details = 0;
         for activity in tid_sample {
+            if activity_details
+                .get(&activity.id)
+                .and_then(|d| d.get("icu_zone_times"))
+                .and_then(crate::engines::shared::aggregate_five_zone_seconds)
+                .is_some()
+            {
+                continue;
+            }
+            attempted_details += 1;
             if ctx.is_cancelled() {
                 return Err(IntentError::cancelled(
                     "track_progress cancelled during activity detail fetch",
                 ));
             }
-            if let Ok(detail) = client.get_activity_details(&activity.id).await {
-                activity_details.insert(activity.id.clone(), detail);
+            match client.get_activity_details(&activity.id).await {
+                Ok(detail) => {
+                    activity_details.insert(activity.id.clone(), detail);
+                }
+                Err(error) => {
+                    failed_details += 1;
+                    if error.is_rate_limited() {
+                        break;
+                    }
+                }
             }
         }
 
@@ -228,14 +364,24 @@ impl IntentHandler for TrackProgressHandler {
         ctx.report_progress(3.0, Some(3.0), Some("Completed progress tracking"))
             .await;
 
-        Ok(IntentOutput::new(content)
+        let mut output = IntentOutput::new(content)
             .with_suggestions(report.recommendations.clone())
             .with_next_actions(vec![
                 "analyze_training for workout-level detail".into(),
                 "assess_recovery for readiness context".into(),
                 "plan_training after confirming the diagnosis".into(),
             ])
-            .with_metadata(OutputMetadata::default()))
+            .with_metadata(OutputMetadata::default());
+        let tid_weeks = Self::tid_coverage(&activities, &activity_details, &window);
+        output.metadata.extra.insert("facts".into(), serde_json::json!({
+            "as_of":end_date,"window":window,"sport":parsed.sport,"load_growth":report.plateau,
+            "tid":report.tid_drift,"tid_weeks":tid_weeks,"hrv":report.lnrmssd,
+            "sampling":{"source":if projected {"projected_activity_rows"} else {"weekly_stratified_details"},
+                "attempted_details":attempted_details,"failed_details":failed_details,"detail_limit":TID_SAMPLE_MAX},
+            "performance_evidence":evidence::comparable_sessions(&activities, &activity_details, &window),
+            "hypotheses":report.hypotheses,"unknowns":["training_phase","threshold_history","athlete_feedback"]
+        }));
+        Ok(output)
     }
 }
 

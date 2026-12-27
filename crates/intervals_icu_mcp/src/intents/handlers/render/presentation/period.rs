@@ -5,8 +5,6 @@ use crate::domains::coach::{ConsistencyMetrics, PolarisationMetrics, TrendMetric
 use crate::domains::load::{ComparableLoadSeries, LoadSource};
 use crate::engines::analysis::LikeForLikeComparison;
 use crate::engines::cp_regression::CpResult;
-#[cfg(test)]
-use intervals_icu_client::ActivitySummary;
 use intervals_icu_client::Event;
 
 pub(crate) fn period_no_activities_blocks(
@@ -349,16 +347,6 @@ pub(crate) fn build_load_data_quality_section(series: &ComparableLoadSeries) -> 
     lines.push("  Activities without API load are excluded from load totals".to_string());
 
     ContentBlock::markdown(lines.join("\n"))
-}
-
-#[cfg(test)]
-pub(crate) fn planned_workout_date_cell(activity: &ActivitySummary) -> String {
-    activity
-        .start_date_local
-        .split('T')
-        .next()
-        .unwrap_or(&activity.start_date_local)
-        .to_string()
 }
 
 /// One side of a period comparison: display label, consistency block, and

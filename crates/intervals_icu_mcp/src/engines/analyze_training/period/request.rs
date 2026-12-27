@@ -16,6 +16,7 @@ pub(super) struct PeriodRequest {
     pub(super) description_filter: Option<String>,
     pub(super) window: AnalysisWindow,
     pub(super) previous_window: AnalysisWindow,
+    pub(super) sport: Option<String>,
 }
 
 /// Parse and validate the JSON request for a period analysis.
@@ -77,5 +78,9 @@ pub(super) fn parse_period_request(input: &Value) -> Result<PeriodRequest, Inten
         description_filter,
         window,
         previous_window,
+        sport: input
+            .get("sport")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     })
 }

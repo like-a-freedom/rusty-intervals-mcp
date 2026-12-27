@@ -99,6 +99,10 @@ pub(crate) fn render_comparison(report: ComparisonReport) -> crate::intents::Int
     let mut output = crate::intents::IntentOutput::new(content)
         .with_suggestions(suggestions)
         .with_next_actions(next_actions);
+    output.metadata.extra.insert("intensity".into(), serde_json::json!({
+        "later":crate::engines::coach_metrics::tid::aggregate_intensity(&later_stats.activities.iter().collect::<Vec<_>>(),&later_stats.activity_details),
+        "earlier":crate::engines::coach_metrics::tid::aggregate_intensity(&earlier_stats.activities.iter().collect::<Vec<_>>(),&earlier_stats.activity_details),
+    }));
     output.metadata.extra.insert("facts".into(), serde_json::json!({"later":later_stats.facts,"earlier":earlier_stats.facts,
         "delta_convention":"later_relative_to_earlier","denominator":"earlier","comparison_limits":["different_period_lengths_not_normalized_automatically", "sport_and_conditions_must_be_comparable"]}));
     output
