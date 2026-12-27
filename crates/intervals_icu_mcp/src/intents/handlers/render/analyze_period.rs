@@ -122,6 +122,13 @@ pub(crate) fn render_period(report: PeriodReport) -> IntentOutput {
         &window,
         chrono::Local::now().date_naive(),
     );
+    if fetched
+        .fetch_warnings
+        .iter()
+        .any(|warning| warning == crate::engines::analysis_fetch::CALENDAR_UNAVAILABLE_WARNING)
+    {
+        facts.unknowns.push("calendar_coverage".into());
+    }
     if analysis_type == "coach_review" {
         facts.unknowns.extend([
             "training_goal".into(),

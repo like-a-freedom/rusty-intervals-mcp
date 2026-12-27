@@ -151,7 +151,14 @@ pub async fn fetch_period_data_with_context(
             for row in rows {
                 match serde_json::from_value::<ActivitySummary>(row.clone()) {
                     Ok(activity) => {
-                        projected_details.insert(activity.id.clone(), row);
+                        if row.as_object().is_some_and(|fields| {
+                            fields.iter().any(|(key, value)| {
+                                !matches!(key.as_str(), "id" | "name" | "start_date_local")
+                                    && !value.is_null()
+                            })
+                        }) {
+                            projected_details.insert(activity.id.clone(), row);
+                        }
                         activities.push(activity);
                     }
                     Err(_) => invalid += 1,
@@ -198,6 +205,20 @@ pub async fn fetch_period_data_with_context(
     let exact_calendar = client
         .get_events_range(request.window.start_date, request.window.end_date)
         .await;
+    if let Err(error) = &exact_calendar
+        && error.is_rate_limited()
+    {
+        fetched
+            .fetch_warnings
+            .push(super::CALENDAR_UNAVAILABLE_WARNING.into());
+        fetched
+            .activities
+            .sort_by_key(|activity| parse_activity_date(&activity.start_date_local));
+        if request.include_comparison_window {
+            fetched.comparison_activities = fetched.activities.clone();
+        }
+        return Ok(fetched);
+    }
     if let Ok(events) = exact_calendar {
         if events.len() >= 500 {
             fetched
@@ -237,6 +258,17 @@ pub async fn fetch_period_data_with_context(
                 }
                 Err(e) if e.is_rate_limited() => {
                     fetched.fetch_warnings.push(upcoming_rate_limit_warning());
+                    fetched
+                        .fetch_warnings
+                        .push(super::CALENDAR_UNAVAILABLE_WARNING.into());
+                    fetched.calendar_events = dedupe_and_sort_events(calendar_events);
+                    fetched
+                        .activities
+                        .sort_by_key(|activity| parse_activity_date(&activity.start_date_local));
+                    if request.include_comparison_window {
+                        fetched.comparison_activities = fetched.activities.clone();
+                    }
+                    return Ok(fetched);
                 }
                 Err(e) => {
                     return Err(FetchError::from_intervals(

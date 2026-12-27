@@ -187,3 +187,20 @@ bounded, best-effort, and **never fails** the period analysis:
 - Maunder, E. et al. (2025). *Durability and its quantification in trained cyclists.* [pubmed/40150840](https://pubmed.ncbi.nlm.nih.gov/40150840/)
 - Jones, N. et al. (2024). *Session-by-session monitoring of
   durability.* [pubmed/37606604](https://pubmed.ncbi.nlm.nih.gov/37606604/)
+
+
+## Period review and progress evidence
+
+Recorded activities and calendar events remain separate in period reviews. `metadata.facts` reports each source and the selected window. Due workout obligations contribute to the explicit-link denominator. Future workouts do not contribute. A link does not confirm the prescribed repetitions or athlete-reported execution.
+
+Time and distance summaries use projected activity rows when available. They avoid individual detail and stream requests. `icu_ignore_time` keeps the recording count while excluding that entry from time and distance totals. Unknown duration or load retains a coverage gap. `load_coverage` reports observed and total sessions. A missing weekly load remains null. Comparisons omit unsupported load deltas.
+
+Intensity distributions sum observed zone seconds within each upstream sport. The existing zone-number mapping groups Z1 and Z2 as easy, Z3 as threshold, and Z4 or higher as high intensity. This mapping is an approximation when athlete-specific boundaries and zone provenance are unknown. Session counts and time proportions describe different quantities. Coverage includes observed zone seconds and recorded session duration.
+
+Recovery uses seven calendar days relative to the assessment date. The last observation date is separate from fetch time. Dated sparse history cannot supply a current sleep average. The personal-baseline reference window is separate from the recent window. Missing measurements cannot establish readiness or a low-risk classification.
+
+Progress reviews describe a CTL training-load plateau separately from performance. TID drift requires observations in eight consecutive calendar weeks. Detail fallback sampling covers those weeks within a 60-read budget. Metadata retains weekly coverage, failed reads and the source. Entropy states describe concentration. They do not classify physiological polarization.
+
+Whole-session performance observations require the same recorded sport and name. Duration must differ by at most 10 percent and mean HR by at most 3 bpm. When both RPE values exist, they must differ by at most 1 point. These are product matching rules. The bounded comparison examines at most 100 candidates per cohort and returns at most three identified pairs. Whole-session averages include warm-up and recovery. Weather, terrain, training phase and threshold changes remain uncontrolled. A matched pair does not establish a cause or a performance plateau.
+
+Single and race reviews retain recording IDs and segment provenance. Elapsed bounds require recorded timestamps. Upstream sample indices remain indices when elapsed bounds are unavailable. A technical pairing, local detector or default workout grade does not confirm repetition execution. Current race-readiness context is a scenario and does not predict readiness for a future race.

@@ -36,6 +36,9 @@ pub use load::{
 // ── Decode module re-exports ─────────────────────────────────────────
 pub(crate) use decode::{normalize_streams_payload, value_is_empty};
 
+/// Calendar context is unknown after a rate limit and further reads stop.
+pub(crate) const CALENDAR_UNAVAILABLE_WARNING: &str = "Calendar coverage unavailable due to upstream rate limiting. No further upstream reads were attempted.";
+
 /// Warning shown when activity comments could not be loaded for a non-404 failure.
 pub(crate) const ACTIVITY_MESSAGES_UNAVAILABLE_WARNING: &str =
     "activity messages unavailable; comments may be missing from this analysis";

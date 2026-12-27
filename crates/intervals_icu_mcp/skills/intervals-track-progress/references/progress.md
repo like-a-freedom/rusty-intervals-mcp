@@ -1,9 +1,15 @@
 # Progress evidence
 
-Choose `period_weeks` from the user's horizon and the live schema. `hypothesis_mode` controls explanatory hypotheses. The intent covers a trailing window, not arbitrary historical end dates.
+Choose `period_weeks` from the user's horizon. The supported trailing range is 4 to 24 weeks. Set an exact upstream `sport` when comparing one discipline.
 
-Inspect coverage and the evidence behind CTL plateau, intensity-distribution drift and recovery trends. Sparse HRV, sampled sessions or missing history limit confidence. A flat load curve alone does not prove a performance plateau.
+```json
+{"period_weeks":12,"sport":"Ride","hypothesis_mode":true}
+```
 
-Check the strongest hypothesis against athlete feedback and relevant sessions before changing training. If two explanations remain plausible, name the smallest useful follow-up. Return the trend, confidence and one supported intervention to discuss.
+Read `metadata.facts.load_growth` as CTL evidence. Stable CTL describes stable training load. Check `performance_evidence` separately for identified pairs of efforts. Those observations use recorded sport and session names, duration, HR and available RPE. The response retains IDs, original values, units and uncontrolled conditions. They do not establish a cause or a performance plateau.
 
-Heuristic evidence scores are rule weights, not calibrated probabilities. Missing load or TID cannot support a hypothesis. Intensity proportions use observed seconds. Entropy describes concentration, not physiological polarization. Inspect load coverage before suggesting more training.
+Inspect `tid_weeks` and `sampling` before interpreting intensity drift. Two four-week windows require zone evidence in each of eight calendar weeks. A four-week request remains insufficient for that comparison. Projected zones are used when available. The detail fallback samples across weeks and has a 60-call limit. Distinguish missing measurements, failed reads and sampling limits.
+
+Intensity proportions use observed seconds. Entropy describes concentration across three zones. More even time does not establish physiological polarization. Mixed sports require a sport-specific review. Missing load or TID cannot support a hypothesis.
+
+Heuristic support scores are fixed rule weights. The server provides no probability calibration. Compare an intervention with the athlete's goal, planned recovery phase, threshold history and feedback. If two explanations remain plausible, identify one useful follow-up before changing training.

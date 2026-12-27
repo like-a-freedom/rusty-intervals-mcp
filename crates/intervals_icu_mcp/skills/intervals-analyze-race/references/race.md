@@ -1,9 +1,15 @@
 # Race debrief
 
-Compare execution with the athlete's stated plan, pacing and available terrain or conditions. Distinguish observed slowing from an explanation for it.
+Select the exact recorded `activity_id` when known. Omit date and description selectors in that call.
 
-If splits or stream behavior would resolve a material question, call `analyze_training` with `target_type: "single"`, `analysis_type: "intervals"` and the race's `activity_id` or date. Resolve multiple same-day activities before analysis.
+```json
+{"activity_id":"recorded-race-42","analysis_type":"performance","compare_to_planned":true}
+```
 
-Do not reconstruct race-day readiness from today's `assess_recovery` result. Treat nutrition or heat estimates as model output unless supported by recorded intake or conditions.
+Verify `metadata.facts.activity_id` and `local_start`. For several same-day recordings, identify the intended race before interpreting its result. Compare execution with the athlete's stated plan, pacing and available conditions. Distinguish an observed change from its possible cause.
 
-Return what worked, the strongest supported limiter and the next-block lesson. Do not change the calendar during a debrief unless requested.
+Read `segments` for source and elapsed-time bounds. Unknown elapsed bounds remain null. Use `analyze_training` with the returned ID and `analysis_type` set to `intervals` when detailed execution can resolve the question.
+
+Current optional wellness and fitness context cannot reconstruct race-day readiness. A readiness scenario does not predict the next race. `future_readiness.status` makes that limit explicit. Treat nutrition and heat estimates as model output unless supported by recorded intake or conditions.
+
+Return what worked, the strongest supported limiter and one lesson for the next block. Change the calendar only when requested.

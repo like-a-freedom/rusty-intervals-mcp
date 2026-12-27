@@ -1,13 +1,13 @@
 ---
 {
   "name": "intervals-analyze-training",
-  "description": "Analyze a workout or training period in Intervals.icu. Use for execution, load and adherence reviews."
+  "description": "Review recorded workouts, strength and periods in Intervals.icu, including compact coaching facts and coverage."
 }
 ---
 
-Use `analyze_training` for a workout or a bounded period. Read only the matching guide:
+Use `analyze_training` for one recorded session or a bounded period. Read only the guide that fits the question.
 
-- One session, pacing or intervals: [session](references/session.md).
-- A week or training block: [period](references/period.md).
+- For execution, intervals, recorded strength or lactate, read [session review](references/session.md).
+- For a weekly review or planning context, read [period review](references/period.md).
 
-Separate recorded facts, calculated metrics and coaching hypotheses. Athlete notes and confirmed execution take precedence over a local detector's interpretation. State missing evidence; do not treat it as a negative finding.
+Use the returned facts, coverage and source dates. Keep recorded work, calendar plans and coaching hypotheses separate. Athlete notes and confirmed execution take precedence over a local detector's interpretation. Missing evidence remains unknown.

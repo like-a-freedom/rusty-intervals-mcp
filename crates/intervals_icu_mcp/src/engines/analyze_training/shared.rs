@@ -5,9 +5,7 @@ use crate::domains::interval_detection::{
 };
 use crate::domains::interval_segment::SportPresentation;
 use crate::engines::analysis::PeriodSummary;
-use crate::engines::analysis_fetch::{
-    FetchedAnalysisData, SourceFetchState, activity_load, extract_activity_load,
-};
+use crate::engines::analysis_fetch::{FetchedAnalysisData, SourceFetchState, activity_load};
 use crate::engines::interval_analysis::upstream_segment_windows;
 use crate::engines::metric_streams::parse_metric_streams;
 use intervals_icu_client::{ActivityCandidate, ActivitySummary};
@@ -30,6 +28,7 @@ pub enum AnalyzeReport {
         start: String,
         end: String,
         events: Vec<intervals_icu_client::Event>,
+        facts: Value,
     },
     Period(PeriodReport),
     Comparison(ComparisonReport),
@@ -337,6 +336,13 @@ pub(crate) fn matches_workout_type(activity: &ActivitySummary, filter: &str) -> 
     }
 }
 
+pub(crate) fn complete_period_load(stats: &PeriodStats) -> Option<f64> {
+    stats.activities.iter().try_fold(0.0, |sum, activity| {
+        activity_load(activity, stats.activity_details.get(&activity.id))
+            .map(|load| sum + load.value)
+    })
+}
+
 pub(crate) fn requested_metric_value(metric: &str, stats: &PeriodStats) -> (String, String) {
     match metric {
         "volume" => (
@@ -378,39 +384,33 @@ pub(crate) fn requested_metric_value(metric: &str, stats: &PeriodStats) -> (Stri
                 )
             }
         }
-        "tss" => {
-            let sum = stats
-                .activities
-                .iter()
-                .filter_map(|activity| {
-                    stats
-                        .activity_details
-                        .get(&activity.id)
-                        .and_then(|detail| extract_activity_load(Some(detail)))
-                        .map(|obs| obs.value)
-                })
-                .sum::<f64>();
-            (format!("{sum:.1}"), "sum of training load".into())
-        }
-        "intensity" => {
-            let total_tss: f64 = stats
-                .activities
-                .iter()
-                .filter_map(|activity| {
-                    stats
-                        .activity_details
-                        .get(&activity.id)
-                        .and_then(|detail| extract_activity_load(Some(detail)))
-                        .map(|obs| obs.value)
-                })
-                .sum();
-            let weeks = (stats.window_days as f64 / 7.0).max(1.0);
-            let weekly_avg = total_tss / weeks;
-            (
-                format!("{weekly_avg:.0} TSS/wk"),
-                "weekly average training load".into(),
-            )
-        }
+        "tss" => complete_period_load(stats)
+            .map(|total| {
+                (
+                    format!("{total:.1}"),
+                    "sum of recorded training load".into(),
+                )
+            })
+            .unwrap_or_else(|| {
+                (
+                    NA.into(),
+                    "training load unavailable for some recorded sessions".into(),
+                )
+            }),
+        "intensity" => complete_period_load(stats)
+            .map(|total| {
+                let weeks = (stats.window_days as f64 / 7.0).max(1.0);
+                (
+                    format!("{:.0} TSS/wk", total / weeks),
+                    "weekly average recorded training load".into(),
+                )
+            })
+            .unwrap_or_else(|| {
+                (
+                    NA.into(),
+                    "training load unavailable for some recorded sessions".into(),
+                )
+            }),
         "zones" => {
             let mut zone_totals: HashMap<String, i64> = HashMap::new();
             for activity in &stats.activities {

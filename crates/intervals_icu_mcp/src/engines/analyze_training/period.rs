@@ -137,13 +137,20 @@ pub(crate) async fn fetch_period_stats_with_context(
 
     let etvs = aggregate_period_etvs(&period, &activity_details);
 
-    let facts = crate::engines::analysis_fetch::period_facts(
+    let mut facts = crate::engines::analysis_fetch::period_facts(
         &period,
         &events,
         &activity_details,
         &window,
         chrono::Local::now().date_naive(),
     );
+    if fetched
+        .fetch_warnings
+        .iter()
+        .any(|warning| warning == crate::engines::analysis_fetch::CALENDAR_UNAVAILABLE_WARNING)
+    {
+        facts.unknowns.push("calendar_coverage".into());
+    }
     let planned_count = facts.adherence.due;
     Ok(PeriodStats {
         facts: Some(facts),
@@ -184,7 +191,7 @@ pub async fn analyze_period_with_context(
             include_activity_details: !matches!(
                 request.analysis_type.as_str(),
                 "summary" | "coach_review"
-            ),
+            ) || request.requested.iter().any(|metric| metric == "etvs"),
             include_comparison_window: !matches!(
                 request.analysis_type.as_str(),
                 "summary" | "coach_review"
@@ -281,10 +288,30 @@ pub async fn analyze_period_with_context(
     };
 
     if period.is_empty() && calendar_events.is_empty() {
+        let mut facts = crate::engines::analysis_fetch::period_facts(
+            &period,
+            &calendar_events,
+            &fetched.activity_details,
+            &window,
+            chrono::Local::now().date_naive(),
+        );
+        if fetched
+            .fetch_warnings
+            .iter()
+            .any(|warning| warning == crate::engines::analysis_fetch::CALENDAR_UNAVAILABLE_WARNING)
+        {
+            facts.unknowns.push("calendar_coverage".into());
+        }
+        facts.unknowns.extend([
+            "training_goal".into(),
+            "available_training_time".into(),
+            "athlete_feedback".into(),
+        ]);
         return Ok(AnalyzeReport::PeriodEmpty {
             start: request.start,
             end: request.end,
             events: Vec::new(),
+            facts: serde_json::json!(facts),
         });
     }
 

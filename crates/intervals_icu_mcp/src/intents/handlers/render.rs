@@ -43,9 +43,9 @@ pub(crate) fn analyze_report(
             ));
             output
         }
-        AnalyzeReport::PeriodEmpty { start, end, events } => {
+        AnalyzeReport::PeriodEmpty { start, end, events, facts } => {
             let events: Vec<_> = events.iter().collect();
-            IntentOutput::new(render::period_no_activities_blocks(&start, &end, &events))
+            let mut output = IntentOutput::new(render::period_no_activities_blocks(&start, &end, &events))
                 .with_suggestions(vec![
                     "Verify the date range - did you train during this period?".into(),
                     "Try a wider date range to capture recent or upcoming workouts".into(),
@@ -54,7 +54,11 @@ pub(crate) fn analyze_report(
                 .with_next_actions(vec![
                     "To analyze a different period: analyze_training with wider period_start/period_end".into(),
                     "To compare with another period: compare_periods".into(),
-                ])
+                ]);
+            output.metadata.total_count = Some(0);
+            output.metadata.extra.insert("facts".into(),facts);
+            output.metadata.extra.insert("writes".into(),serde_json::json!(0));
+            output
         }
     }
 }

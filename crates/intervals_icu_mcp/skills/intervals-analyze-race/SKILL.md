@@ -1,10 +1,10 @@
 ---
 {
   "name": "intervals-analyze-race",
-  "description": "Debrief a completed race in Intervals.icu. Use for race execution, pacing, limiters and next-block lessons."
+  "description": "Debrief a selected recorded race, compare its execution with the plan and preserve segment provenance."
 }
 ---
 
-Use `analyze_race` for the requested race date, or `date: "last_race"` when the user means the latest race. Confirm which activity the result describes.
+Use `analyze_race` to debrief a completed race. Prefer its exact `activity_id`. Read [race review](references/race.md) for identity, execution and limitations of future-readiness scenarios.
 
-Read [race debrief](references/race.md) for execution follow-up and evidence limits.
+Use the returned recording ID when reading splits or planning a follow-up. A debrief does not authorize calendar changes.

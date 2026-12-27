@@ -7,7 +7,7 @@ use crate::intents::ContentBlock;
 pub(super) fn render_summary(report: &ProgressReport) -> ContentBlock {
     let plateau_text = if report.plateau.plateau_detected {
         format!(
-            "Plateau detected from {} ({} days, slope {:+.2}/week).",
+            "Plateau detected in CTL training load from {} ({} days, slope {:+.2}/week).",
             report
                 .plateau
                 .plateau_start_date
@@ -26,7 +26,7 @@ pub(super) fn render_summary(report: &ProgressReport) -> ContentBlock {
     };
 
     ContentBlock::markdown(format!(
-        "## Progress Tracking Report\n\n### Plateau Detection\n{}\n\n### Load Context\n- ACWR: {}\n- Monotony: {} (higher = samey)\n- Strain: {} (total load × monotony)\n\n### HRV Context\n- HRV ratio: {} (ratio to personal reference, not a recovery verdict)\n- HRV trend: {}\n- HRV suppressed: {}\n\n### lnRMSSD 7-day Rollup\n- Supported: {}\n- Recent mean: {} (ln-scale)\n- Recent CV: {} (variability)\n- Trend slope: {} (per day)\n- Sample count: {}\n\n### TID Drift\n- Supported: {}\n- Weekly samples: {}\n- Entropy recent 4w: {} (lower = concentrated)\n- Entropy prior 4w: {} (reference)\n- Drift state: {}\n- Dominant zone: {}",
+        "## Progress Tracking Report\n\n### Plateau Detection (CTL training load)\n{}\n\nPerformance change requires comparable efforts. The CTL trend describes training load.\n\n### Load Context\n- ACWR: {}\n- Monotony: {} (higher = samey)\n- Strain: {} (total load × monotony)\n\n### HRV Context\n- HRV ratio: {} (ratio to personal reference, not a recovery verdict)\n- HRV trend: {}\n- HRV suppressed: {}\n\n### lnRMSSD 7-day Rollup\n- Supported: {}\n- Recent mean: {} (ln-scale)\n- Recent CV: {} (variability)\n- Trend slope: {} (per day)\n- Sample count: {}\n\n### TID Drift\n- Supported: {}\n- Weekly samples: {}\n- Entropy recent 4w: {} (lower = concentrated)\n- Entropy prior 4w: {} (reference)\n- Drift state: {}\n- Dominant zone: {}",
         plateau_text,
         report
             .acwr_ratio

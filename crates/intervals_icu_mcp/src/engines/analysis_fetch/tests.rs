@@ -537,12 +537,17 @@ async fn fetch_period_data_reuses_single_upcoming_fetch_for_calendar_and_planned
 
     assert_eq!(client.upcoming_workouts_call_count(), 1);
     assert_eq!(fetched.calendar_events.len(), 2);
+    assert_eq!(fetched.activities.len(), 1);
+    assert_eq!(fetched.activities[0].id, "a1");
     assert!(
         fetched
-            .activities
+            .calendar_events
             .iter()
-            .any(|activity| activity.id == "event:11")
+            .any(|event| event.id.as_deref() == Some("11")
+                && event.category == intervals_icu_client::EventCategory::Workout
+                && event.name == "Planned threshold session")
     );
+    assert!(!fetched.activity_details.contains_key("event:11"));
 }
 
 #[tokio::test]
@@ -690,7 +695,20 @@ async fn fetch_period_data_degrades_gracefully_when_upcoming_workouts_are_rate_l
         .await
         .expect("period fetch degrades");
 
-    assert_eq!(client.upcoming_workouts_call_count(), 1);
+    assert_eq!(
+        client
+            .observations()
+            .calendar_ranges
+            .lock()
+            .unwrap()
+            .as_slice(),
+        &[(request.window.start_date, request.window.end_date)]
+    );
+    assert_eq!(
+        client.upcoming_workouts_call_count(),
+        0,
+        "range rate limit must not trigger the legacy upcoming read"
+    );
     assert!(
         fetched
             .fetch_warnings

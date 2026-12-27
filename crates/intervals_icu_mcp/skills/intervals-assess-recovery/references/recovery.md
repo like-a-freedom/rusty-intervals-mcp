@@ -1,11 +1,13 @@
 # Recovery evidence
 
-Use `period_days` for the recent context. Set `for_activity` to `easy`, `intensity`, `long` or `race` when the intended session is known; use the live schema for accepted values.
+Set `for_activity` to `easy`, `intensity`, `long` or `race` when the intended session is known. `period_days` supplies context. The assessment uses the current date and fetches additional history for personal baselines.
 
-Compare HRV with its personal baseline, sleep, resting HR, load and athlete feedback. Missing baselines or sparse measurements reduce confidence; do not invent a baseline or diagnose from a label.
+```json
+{"for_activity":"intensity","period_days":7}
+```
 
-For another date, use dated training and wellness evidence. `assess_recovery` always evaluates the current window. State what cannot be reconstructed.
+Read `metadata.facts.status`, `evidence` and `wellness_coverage`. `observed_days` covers seven calendar days. `latest_observed_date` describes measurement freshness. Several old observations do not become current evidence because they were fetched today.
 
-Return the supported recommendation, the evidence that could change it and practical session guardrails. Calendar changes require separate authorization.
+`insufficient_data` cannot authorize a session. Absence of detected alerts is limited to the evidence available. Preserve known adverse signals when other measurements are missing. Ask the one question that can change the decision, such as how the last workout felt.
 
-Read `metadata.facts.status` before interpreting readiness. `insufficient_data` cannot authorize training. Inspect the seven-calendar-day coverage and last observation date. Absence of detected alerts is limited to the available evidence. Ask the one follow-up that can change the decision.
+Compare sleep, personal HRV and resting-HR baselines, load and athlete feedback. Do not invent a baseline or infer a diagnosis from a label. For another date, use dated evidence and state what cannot be reconstructed. Calendar changes require separate authorization.

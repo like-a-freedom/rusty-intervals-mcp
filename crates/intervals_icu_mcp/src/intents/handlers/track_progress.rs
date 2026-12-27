@@ -133,9 +133,9 @@ impl IntentHandler for TrackProgressHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Detect plateaus over one trailing 4-24 week window and rank root-cause hypotheses from CTL, \
+        "Review CTL training-load plateaus over one trailing 4-24 week window and rank coaching hypotheses from CTL, \
          ACWR/monotony/strain, HRV, TID drift, and a Fitness Snapshot.\n\n\
-         Use when checking whether training is stalled or why progress flattened. Do NOT use for YoY \
+         Use to review training-load growth and identified comparable-effort observations. Stable CTL alone does not establish a performance plateau. Do NOT use for YoY \
          or two non-contiguous periods (`compare_periods`), single workouts (`analyze_training`), \
          recovery (`assess_recovery`), or planning (`plan_training`)."
     }
@@ -365,11 +365,16 @@ impl IntentHandler for TrackProgressHandler {
             .await;
 
         let mut output = IntentOutput::new(content)
-            .with_suggestions(report.recommendations.clone())
+            .with_suggestions(if report.recommendations.is_empty() {
+                vec!["Confirm the current training goal before choosing an intervention.".into()]
+            } else {
+                report.recommendations.clone()
+            })
             .with_next_actions(vec![
                 "analyze_training for workout-level detail".into(),
                 "assess_recovery for readiness context".into(),
-                "plan_training after confirming the diagnosis".into(),
+                "plan_training after confirming the evidence, goals and current training phase"
+                    .into(),
             ])
             .with_metadata(OutputMetadata::default());
         let tid_weeks = Self::tid_coverage(&activities, &activity_details, &window);

@@ -1,10 +1,10 @@
 ---
 {
   "name": "intervals-assess-recovery",
-  "description": "Assess current recovery in Intervals.icu before choosing today's training. Use for fatigue, readiness and recovery questions."
+  "description": "Assess current recovery with fresh measurements, named gaps and a supported recommendation for the intended session."
 }
 ---
 
-Use `assess_recovery` for current recovery, not a historical or future readiness score. Match the interpretation to the intended session and the athlete's reported state.
+Use `assess_recovery` for current recovery before choosing today's session. Match `for_activity` to the intended work and compare the result with the athlete's report.
 
-Read [recovery evidence](references/recovery.md) when choosing the activity context or reconciling conflicting signals.
+Read [recovery evidence](references/recovery.md) when signals disagree or measurements are missing. Check `metadata.facts.status` before interpreting the recommendation.

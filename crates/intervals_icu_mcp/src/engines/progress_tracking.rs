@@ -269,7 +269,7 @@ pub fn match_hypotheses(report: &ProgressReport) -> Vec<ProgressHypothesis> {
                 format!("Monotony: {:.2}.", report.monotony.unwrap_or(0.0)),
             ],
             suggested_intervention:
-                "Increase weekly volume gradually while keeping ACWR in the productive band."
+                "If the current training phase calls for more load, discuss a gradual volume increase while monitoring the observed load trend."
                     .into(),
             tracking_metric: "Weekly TSS / load trend".into(),
         });

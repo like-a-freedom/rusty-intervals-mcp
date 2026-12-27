@@ -143,12 +143,18 @@ pub async fn compare_periods_with_context(
 
     let later_summary = build_period_summary(&later_stats);
     let earlier_summary = build_period_summary(&earlier_stats);
-    let comparison = AnalysisEngine::compare_periods(
+    let mut comparison = AnalysisEngine::compare_periods(
         &later_summary,
         &earlier_summary,
         later_label,
         earlier_label,
     );
+
+    if complete_period_load(&later_stats).is_none()
+        || complete_period_load(&earlier_stats).is_none()
+    {
+        comparison.metrics.retain(|metric| metric.name != "TSS");
+    }
 
     let fitness_context = FitnessContext::load(client).await;
     let fitness_metrics = fitness_context.metrics().cloned();

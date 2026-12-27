@@ -18,9 +18,20 @@ pub(crate) struct PeriodFacts {
     pub planned: PlannedFacts,
     pub adherence: AdherenceFacts,
     pub matches: Vec<RecordingMatch>,
+    pub calendar: Vec<CalendarFact>,
     pub by_sport_week: Vec<SportWeekFacts>,
     pub load_coverage: Coverage,
     pub unknowns: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct CalendarFact {
+    pub id: Option<String>,
+    pub local_start: String,
+    pub name: String,
+    pub category: EventCategory,
+    pub sport: Option<String>,
+    pub duration_s: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -259,6 +270,17 @@ pub(crate) fn period_facts(
         planned,
         adherence,
         matches,
+        calendar: events
+            .iter()
+            .map(|event| CalendarFact {
+                id: event.id.clone(),
+                local_start: event.start_date_local.clone(),
+                name: event.name.chars().take(160).collect(),
+                category: event.category.clone(),
+                sport: event.r#type.clone(),
+                duration_s: event.moving_time,
+            })
+            .collect(),
         by_sport_week,
         load_coverage,
         unknowns,

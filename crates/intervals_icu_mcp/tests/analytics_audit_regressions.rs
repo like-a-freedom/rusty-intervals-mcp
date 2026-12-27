@@ -120,6 +120,136 @@ async fn comparison_filters_recorded_sport_instead_of_guessing_from_session_name
 }
 
 #[tokio::test]
+async fn comparison_does_not_render_unknown_training_load_as_zero() {
+    let client = MockIntervalsClient::builder()
+        .with_activities(vec![ActivitySummary {
+            id: "without-load".into(),
+            start_date_local: MockIntervalsClient::relative_date(-2),
+            moving_time: Some(1800),
+            ..Default::default()
+        }])
+        .with_activity_detail("without-load", json!({"type":"Run","moving_time":1800}));
+    let output = ComparePeriodsHandler::new().execute(json!({
+        "period_a_start":MockIntervalsClient::relative_date(-7),"period_a_end":MockIntervalsClient::relative_date(-1),
+        "period_b_start":MockIntervalsClient::relative_date(-28),"period_b_end":MockIntervalsClient::relative_date(-14),"metrics":["tss","intensity"]
+    }),Arc::new(client),None).await.unwrap();
+    let rows = output
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Table { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .flatten()
+        .filter(|row| row[0] == "TSS")
+        .collect::<Vec<_>>();
+    assert!(!rows.is_empty());
+    assert!(rows.iter().all(|row| row[1] == "n/a"), "{}", text(&output));
+    assert_eq!(
+        output.metadata.extra["facts"]["later"]["load_coverage"]["observed"],
+        0
+    );
+    assert!(output.metadata.extra["facts"]["later"]["by_sport_week"][0]["load"].is_null());
+}
+
+#[tokio::test]
+async fn empty_coach_review_keeps_machine_readable_zero_recordings_and_unknowns() {
+    let output = AnalyzeTrainingHandler::new().execute(json!({"target_type":"period",
+        "period_start":MockIntervalsClient::relative_date(-7),"period_end":MockIntervalsClient::relative_date(7),
+        "analysis_type":"coach_review"}),Arc::new(MockIntervalsClient::builder()),None).await.unwrap();
+    assert_eq!(output.metadata.extra["facts"]["recorded"]["sessions"], 0);
+    assert!(
+        output.metadata.extra["facts"]["unknowns"]
+            .as_array()
+            .is_some_and(|v| !v.is_empty())
+    );
+    assert_eq!(output.metadata.extra["writes"], 0);
+}
+
+#[tokio::test]
+async fn calendar_rate_limit_does_not_trigger_a_second_wider_calendar_read() {
+    use intervals_icu_client::http_client::ReqwestIntervalsClient;
+    use secrecy::SecretString;
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/activities"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/events"))
+        .respond_with(ResponseTemplate::new(429).set_body_string("rate limited"))
+        .mount(&server)
+        .await;
+    let client =
+        ReqwestIntervalsClient::new(&server.uri(), "i111", SecretString::new("synthetic".into()))
+            .unwrap();
+    let output=AnalyzeTrainingHandler::new().execute(json!({"target_type":"period","period_start":"2026-12-01","period_end":"2026-12-07","analysis_type":"summary"}),Arc::new(client),None).await.unwrap();
+    assert!(
+        output.metadata.extra["facts"]["unknowns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "calendar_coverage")
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .filter(|r| r.url.path().ends_with("/events"))
+            .all(|r| r
+                .url
+                .query_pairs()
+                .any(|(key, value)| key == "newest" && value == "2026-12-07")),
+        "{requests:?}"
+    );
+}
+
+#[tokio::test]
+async fn explicit_summary_etvs_fetches_required_measurements_and_retains_partial_coverage() {
+    let day = MockIntervalsClient::relative_date(-2);
+    let client = MockIntervalsClient::builder()
+        .with_activities(vec![
+            ActivitySummary {
+                id: "zoned".into(),
+                start_date_local: day.clone(),
+                moving_time: Some(1800),
+                ..Default::default()
+            },
+            ActivitySummary {
+                id: "unzoned".into(),
+                start_date_local: day.clone(),
+                moving_time: Some(1800),
+                ..Default::default()
+            },
+        ])
+        .with_activity_detail(
+            "zoned",
+            json!({"moving_time":1800,"icu_zone_times":[{"id":"Z1","secs":1800}]}),
+        )
+        .with_activity_detail("unzoned", json!({"moving_time":1800}));
+    let output = AnalyzeTrainingHandler::new()
+        .execute(
+            json!({"target_type":"period","period_start":day,"period_end":day,
+        "analysis_type":"summary","metrics":["etvs"]}),
+            Arc::new(client),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        text(&output).contains("30.0 weighted min"),
+        "{}",
+        text(&output)
+    );
+    assert!(text(&output).contains("Coverage: 50.0% (1/2 activities)"));
+}
+
+#[tokio::test]
 async fn recorded_link_counts_once_and_unplanned_recording_does_not_close_another_session() {
     let day = MockIntervalsClient::relative_date(-2);
     let client = MockIntervalsClient::builder()
