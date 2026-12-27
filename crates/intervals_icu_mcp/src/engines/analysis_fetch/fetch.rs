@@ -107,6 +107,15 @@ pub async fn fetch_period_data_with_context(
     request: &PeriodFetchRequest,
     ctx: &ExecutionContext,
 ) -> Result<FetchedAnalysisData, FetchError> {
+    fetch_period_for_sport(client, request, ctx, None).await
+}
+
+pub(crate) async fn fetch_period_for_sport(
+    client: &dyn IntervalsClient,
+    request: &PeriodFetchRequest,
+    ctx: &ExecutionContext,
+    sport: Option<&str>,
+) -> Result<FetchedAnalysisData, FetchError> {
     if ctx.is_cancelled() {
         return Err(FetchError::Cancelled(
             "period fetch cancelled before start".to_string(),
@@ -117,30 +126,27 @@ pub async fn fetch_period_data_with_context(
     let days_back = activity_lookback_days(required_start, today)?;
     ctx.report_progress(0.0, None, Some("Fetching activities for period"))
         .await;
+    let fields = &[
+        "id",
+        "name",
+        "type",
+        "start_date_local",
+        "moving_time",
+        "elapsed_time",
+        "distance",
+        "total_elevation_gain",
+        "icu_training_load",
+        "paired_event_id",
+        "icu_ignore_time",
+        "icu_zone_times",
+        "average_heartrate",
+        "average_watts",
+        "average_speed",
+        "icu_rpe",
+        "feel",
+    ];
     let projection = client
-        .get_activity_rows(
-            required_start,
-            required_end,
-            &[
-                "id",
-                "name",
-                "type",
-                "start_date_local",
-                "moving_time",
-                "elapsed_time",
-                "distance",
-                "total_elevation_gain",
-                "icu_training_load",
-                "paired_event_id",
-                "icu_ignore_time",
-                "icu_zone_times",
-                "average_heartrate",
-                "average_watts",
-                "average_speed",
-                "icu_rpe",
-                "feel",
-            ],
-        )
+        .get_activity_rows(required_start, required_end, fields)
         .await;
     let mut projected_details = std::collections::HashMap::new();
     let mut projection_warning = None;
@@ -149,6 +155,12 @@ pub async fn fetch_period_data_with_context(
             let mut activities = Vec::new();
             let mut invalid = 0;
             for row in rows {
+                if let Some((wanted, actual)) = sport.zip(row["type"].as_str())
+                    && !actual.is_empty()
+                    && actual != wanted
+                {
+                    continue;
+                }
                 match serde_json::from_value::<ActivitySummary>(row.clone()) {
                     Ok(activity) => {
                         if row.as_object().is_some_and(|fields| {
@@ -283,11 +295,25 @@ pub async fn fetch_period_data_with_context(
     }
 
     if request.include_activity_details {
-        let requested_detail_count = fetched.activities.len();
+        let missing: Vec<_> = fetched
+            .activities
+            .iter()
+            .filter(|a| {
+                !sport.is_some_and(|wanted| {
+                    fetched.activity_details.get(&a.id).is_some_and(|row| {
+                        row["type"] == wanted
+                            && fields
+                                .iter()
+                                .all(|field| *field == "name" || row.get(*field).is_some())
+                    })
+                })
+            })
+            .collect();
+        let requested_detail_count = missing.len();
         let total = Some(requested_detail_count as f64);
         let mut failed_detail_count = 0usize;
         let mut rate_limited_short_circuit = false;
-        for (idx, activity) in fetched.activities.iter().enumerate() {
+        for (idx, activity) in missing.into_iter().enumerate() {
             if ctx.is_cancelled() {
                 return Err(FetchError::Cancelled(format!(
                     "period fetch cancelled after {idx} of {requested_detail_count} activity details"

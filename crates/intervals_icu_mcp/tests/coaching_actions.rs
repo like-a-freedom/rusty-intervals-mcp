@@ -18,6 +18,7 @@ fn router(server: &MockServer) -> IntentRouter {
     IntentRouter::new(
         vec![
             Box::new(ManageProfileHandler::new()),
+            Box::new(intervals_icu_mcp::intents::handlers::ComparePeriodsHandler::new()),
             Box::new(intervals_icu_mcp::intents::handlers::ModifyTrainingHandler::new()),
             Box::new(intervals_icu_mcp::intents::handlers::ManageGearHandler::new()),
             Box::new(intervals_icu_mcp::intents::handlers::AnnotateActivityHandler::new()),
@@ -403,4 +404,50 @@ async fn misspelled_dry_run_never_reaches_a_mutating_endpoint() {
         assert!(err.contains("dryrun"), "{name}: {err}");
     }
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn comparison_skips_other_sports_and_distinguishes_complete_from_unknown_rows() {
+    let server = MockServer::start().await;
+    let router = router(&server);
+    for month in ["01", "03"] {
+        let date = format!("2025-{month}-10T08:00:00");
+        let run = json!({"id":format!("i{month}1"),"type":"Run","start_date_local":date,"moving_time":1200,"elapsed_time":1210,"distance":4000,"total_elevation_gain":12,"icu_training_load":30,"average_heartrate":141,"average_speed":3.33,"icu_zone_times":[],"paired_event_id":null,"icu_ignore_time":false,"icu_rpe":3,"feel":2,"average_watts":200});
+        let rows = json!([run,{"id":format!("i{month}2"),"type":"Ride","start_date_local":date,"distance":50000},{"id":format!("i{month}3"),"start_date_local":date}]);
+        Mock::given(method("GET"))
+            .and(path("/api/v1/athlete/i111/activities"))
+            .and(wiremock::matchers::query_param(
+                "oldest",
+                format!("2025-{month}-01"),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(rows))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/activity/i{month}3")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"id":format!("i{month}3"),"type":"Run","moving_time":1800,"distance":6000}),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/events"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+    let result=router.route("compare_periods",json!({"period_a_start":"2025-01-01","period_a_end":"2025-01-31","period_b_start":"2025-03-01","period_b_end":"2025-03-31","sport":"Run","metrics":["volume"]}),Some("i111")).await.unwrap();
+    let calls = server.received_requests().await.unwrap();
+    let mut ids: Vec<_> = calls
+        .iter()
+        .filter_map(|r| r.url.path().strip_prefix("/api/v1/activity/"))
+        .collect();
+    ids.sort();
+    assert_eq!(ids, ["i013", "i033"]);
+    assert!(
+        json!(result.metadata.extra).to_string().contains("10000"),
+        "{result:?}"
+    );
 }

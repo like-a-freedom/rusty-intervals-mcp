@@ -47,7 +47,7 @@ pub(crate) const ACTIVITY_MESSAGES_UNAVAILABLE_WARNING: &str =
 pub(crate) use decode::{normalize_intervals_payload, normalize_upcoming_events_payload};
 
 // ── Fetch module re-exports ──────────────────────────────────────────
-pub(crate) use fetch::fetch_activity_streams;
+pub(crate) use fetch::{fetch_activity_streams, fetch_period_for_sport};
 pub(crate) use plan::{PlanAssignment, fetch_plan_assignment, fetch_plan_match};
 pub(crate) use workout_evidence::{SubmaxStatus, WorkoutEvidence, fetch_workout_evidence};
 

@@ -69,7 +69,7 @@ pub(crate) async fn fetch_period_stats_with_context(
     let start_date = window.start_date;
     let end_date = window.end_date;
 
-    let fetched = fetch_period_data_with_context(
+    let fetched = crate::engines::analysis_fetch::fetch_period_for_sport(
         client,
         &PeriodFetchRequest {
             window: window.clone(),
@@ -79,6 +79,7 @@ pub(crate) async fn fetch_period_stats_with_context(
             include_power_curves: false,
         },
         ctx,
+        sport,
     )
     .await
     .map_err(|e| match e {
@@ -117,7 +118,7 @@ pub(crate) async fn fetch_period_stats_with_context(
     let activity_ids = period
         .iter()
         .map(|activity| activity.id.clone())
-        .collect::<Vec<_>>();
+        .collect::<std::collections::HashSet<_>>();
     let activity_details = fetched
         .activity_details
         .into_iter()
