@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Agent migration
+
+- Refresh `tools/list`. Definitions have a stable order and link to guides available through `resources/read`. Read the guide for the selected task. The [recorded Terra evaluations](evals/README.md#recorded-terra-baseline) can be scored offline.
+- Check `result.isError` on known tool calls, including invalid arguments, replay conflicts and upstream failures. Unknown tools and malformed requests still use JSON-RPC errors. With `MCP_INCLUDE_TEXT_FALLBACK=true`, parse the complete JSON in the text block.
+- Preview a calendar edit, deletion or library copy with `dry_run: true` and an `idempotency_token`. After approval repeat the change with the same token, `preview_id` and `dry_run: false`. Specify `new_type` for workouts created without a library sport. Moving or extending a session checks the other selected events and overnight bookings.
+- For `plan_training`, show the draft and submit its `metadata.apply` unchanged after approval. A single dated session can omit both period dates. Blocks require both. After a lost write response check `manage_profile` with `action: "operation_status"` and the original token before taking further action.
+- Set `apply_to_activities` explicitly when changing thresholds. Confirm the athlete's report before recording manual completion. Preview `mark_done_event_id` separately and pass `utc_offset_minutes` for the local day (default UTC).
+- Use 1–366 days for `assess_recovery.period_days`. The default remains seven days.
+
 ## [5.1.2] - 2026-12-14
 
 ### Added
