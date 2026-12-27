@@ -262,3 +262,27 @@ async fn block_duration_error_names_the_session_and_both_totals() {
     }
     assert!(api.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn compact_block_has_one_copy_of_instructions_and_an_optional_table() {
+    let (_server, router) = fixture(json!([])).await;
+    let mut args = plan();
+    args["sessions"][0]["steps_text"] = json!("Unique instruction for review");
+    let brief = router
+        .route("plan_training", args.clone(), Some("i111"))
+        .await
+        .unwrap();
+    let rendered = serde_json::to_string(&brief).unwrap();
+    assert_eq!(rendered.matches("Unique instruction for review").count(), 1);
+    args["include_table"] = json!(true);
+    let full = router
+        .route("plan_training", args, Some("i111"))
+        .await
+        .unwrap();
+    assert_eq!(
+        full.metadata.extra["changes"],
+        brief.metadata.extra["changes"]
+    );
+    assert_eq!(full.metadata.extra["facts"], brief.metadata.extra["facts"]);
+    assert!(serde_json::to_string(&full).unwrap().len() > rendered.len());
+}

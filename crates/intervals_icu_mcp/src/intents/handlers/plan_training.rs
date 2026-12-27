@@ -160,6 +160,9 @@ struct PlanTrainingInput {
     /// Exact agreed sessions. Omit only to request the generic running template.
     #[serde(skip_serializing_if = "Option::is_none")]
     sessions: Option<Vec<draft::PlannedSession>>,
+    /// Also render the full calendar as a table.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    include_table: Option<bool>,
     /// Preview the complete block without writing calendar events.
     #[serde(default)]
     dry_run: bool,
@@ -294,7 +297,14 @@ impl IntentHandler for PlanTrainingHandler {
                 target_race,
             })
         };
-        content.extend(draft::render_draft(&draft));
+        if input["include_table"] == true || input.get("sessions").is_none() {
+            content.extend(draft::render_draft(&draft));
+        } else if draft
+            .iter()
+            .any(|e| e.description.as_deref().is_none_or(|v| v.trim().is_empty()))
+        {
+            content.push(crate::content::ContentBlock::markdown("No instructions for one or more sessions. Review metadata.changes before applying."));
+        }
         let mut preview = IntentOutput::new(content.clone()).with_metadata(OutputMetadata {
             events_created: Some(0),
             extra: std::collections::HashMap::from([
