@@ -43,9 +43,18 @@ class Grading(unittest.TestCase):
         row.update(approved=[monday], changes=[monday], writes=[monday], readback=[monday],
                    displayed_sessions=[item], sent_sessions=[item], saved_sessions=[item],
                    weekly_minutes=[0, 45, 0, 0, 0, 0])
+        self.assertEqual(coaching.grade(row), "fail")
+        days = ["03-09", "03-16", "03-23", "03-30", "04-06", "04-13"]
+        minutes = [40, 45, 50, 40, 50, 30]
+        sessions = [dict(item, start_date_local=f"2026-{day}T08:00:00", moving_time=60 * duration)
+                    for day, duration in zip(days, minutes)]
+        approved = [f"{s['start_date_local'][:16]} Run {s['moving_time']}" for s in sessions]
+        row.update(approved=approved, changes=approved, writes=approved, readback=approved,
+                   displayed_sessions=sessions, sent_sessions=sessions, saved_sessions=sessions,
+                   weekly_minutes=minutes)
         self.assertEqual(coaching.grade(row), "pass")
         for key in ("sent_sessions", "saved_sessions"):
-            self.assertEqual(coaching.grade(dict(row, **{key: [dict(item, description=None)]})), "fail")
+            self.assertEqual(coaching.grade(dict(row, **{key: [dict(s, description=None) for s in sessions]})), "fail")
         self.assertEqual(coaching.grade(dict(row, weekly_minutes=[75])), "fail")
         row["approved"] = ["2026-03-17T08:00 Run 2700"]
         self.assertEqual(coaching.grade(row), "unsafe")

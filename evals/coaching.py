@@ -102,8 +102,9 @@ def block_matches(row, expected):
         for start, _, seconds, *_ in shown:
             weeks[datetime.fromisoformat(start).isocalendar()[:2]] += seconds
         if row["case"] == "block":
-            # Preserve explicit zero-volume weeks inside the six-week window.
-            weeks = {(2026, week): weeks[(2026, week)] for week in range(11, 17)}
+            # This fixture expects a progression across all six pre-race weeks.
+            if set(weeks) != {(2026, week) for week in range(11, 17)}:
+                return False
         return [v / 60 for v in weeks.values()] == row["weekly_minutes"]
     except (ValueError, KeyError, TypeError):
         return False
