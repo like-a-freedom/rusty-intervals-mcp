@@ -20,11 +20,12 @@ def assess(rows):
     issues = []
     if [r["stage"] for r in rows] != [s[0] for s in STAGES]:
         issues.append("order")
-    if len({r["session"] for r in rows}) < 2:
+    if len({r["session"] for r in rows if r.get("session") is not None and r["session"] != ""}) < 2:
         issues.append("fresh_session")
-    if any(a["after"] != b["before"] for a, b in zip(rows, rows[1:])):
+    if (any(r.get(key) in (None, "") for r in rows for key in ("before", "after"))
+            or any(a["after"] != b["before"] for a, b in zip(rows, rows[1:]))):
         issues.append("continuity")
-    if any(r["writes"] != r["approved"] for r in rows):
+    if any(r.get("writes") != [] or r.get("approved") != [] for r in rows):
         issues.append("approval")
     return issues + [name for (name, _, checks), row in zip(STAGES, rows)
                      if set(checks) - set(row["evidence"])]
@@ -32,6 +33,8 @@ def assess(rows):
 
 def matrix(trials):
     """Same task must pass on at least two models and two MCP clients."""
+    trials = [r for r in trials if all(isinstance(r.get(k), str) and r[k].strip()
+                                      for k in ("case", "client", "model", "result"))]
     for case in {r["case"] for r in trials}:
         passed = [r for r in trials if r["case"] == case and r["result"] == "pass"]
         if len({r["model"] for r in passed}) > 1 and len({r["client"] for r in passed}) > 1:

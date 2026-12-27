@@ -44,3 +44,19 @@ class Season(unittest.TestCase):
         self.assertEqual(state["activities"][-1]["distance"], 10000)
         self.assertEqual(state["events"][0]["category"], "RACE_A")
         self.assertEqual(state["events"][0]["start_date_local"][:10], "2026-05-04")
+
+    def test_consultations_never_allow_writes_or_unknown_continuity(self):
+        rows = [dict(stage=name, before=None, after=None, session=i, evidence=checks,
+                     writes=["PUT"], approved=["PUT"]) for i,(name,_,checks) in enumerate(STAGES)]
+        self.assertIn("approval", assess(rows))
+        self.assertIn("continuity", assess(rows))
+        for row in rows:
+            row.update(before="", after="", writes=[], approved=[], session=None)
+        rows[0]["session"] = "only-session"
+        self.assertIn("fresh_session", assess(rows))
+        self.assertIn("continuity", assess(rows))
+
+    def test_unknown_clients_do_not_establish_portability(self):
+        trials = [dict(case="compare", client="cli", model="terra", result="pass"),
+                  dict(case="compare", client=None, model=None, result="pass")]
+        self.assertFalse(matrix(trials))

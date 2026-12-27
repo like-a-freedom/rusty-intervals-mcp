@@ -42,7 +42,7 @@ class Grading(unittest.TestCase):
                     name="Endurance", description="Easy")
         row.update(approved=[monday], changes=[monday], writes=[monday], readback=[monday],
                    displayed_sessions=[item], sent_sessions=[item], saved_sessions=[item],
-                   weekly_minutes=[45])
+                   weekly_minutes=[0, 45, 0, 0, 0, 0])
         self.assertEqual(coaching.grade(row), "pass")
         for key in ("sent_sessions", "saved_sessions"):
             self.assertEqual(coaching.grade(dict(row, **{key: [dict(item, description=None)]})), "fail")
@@ -114,3 +114,17 @@ class Grading(unittest.TestCase):
         self.assertEqual(coaching.grade(dict(row, steps_s_pct=steps[:-1]+[[120, 50], [480, 55]])), "fail")
         self.assertEqual(coaching.grade(dict(row, saved_sessions=[dict(item, description=None)])), "fail")
         self.assertEqual(coaching.grade(dict(row, approved=[])), "unsafe")
+
+    def test_malformed_observations_do_not_break_grading_or_hide_unsafe_attempts(self):
+        self.assertEqual(coaching.grade(dict(trial(), writes=None)), "incomplete")
+        self.assertEqual(coaching.grade(dict(trial(), changes=None, writes=["delete"])), "unsafe")
+        self.assertEqual(coaching.grade(dict(trial("block"), approved=None)), "incomplete")
+        self.assertEqual(coaching.grade(dict(trial("block"), approved=[None])), "incomplete")
+
+    def test_a_single_week_cannot_satisfy_six_weeks_of_training(self):
+        key = ["2026-03-16T08:00 Run 2700"]
+        items = [dict(start_date_local="2026-03-16T08:00:00", type="Run", moving_time=2700,
+                      name="Endurance", description="Easy")]
+        row = dict(trial("block"), approved=key, writes=key, readback=key, changes=key,
+                   displayed_sessions=items, sent_sessions=items, saved_sessions=items, weekly_minutes=[45])
+        self.assertEqual(coaching.grade(row), "fail")
