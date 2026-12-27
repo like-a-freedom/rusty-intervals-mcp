@@ -78,3 +78,85 @@ pub(crate) fn guard(
     output.metadata.extra.insert("writes".into(), json!(0));
     Ok(Some(output))
 }
+
+/// Only the original router can resolve a short apply. The expanded request
+/// still traverses normal validation, journal reservation and live preview guard.
+#[derive(Default)]
+pub(super) struct PlanDrafts(std::sync::Mutex<std::collections::VecDeque<PlanDraft>>);
+
+struct PlanDraft {
+    scope: Value,
+    receipt: String,
+    expires: i64,
+    request: Vec<u8>,
+}
+
+impl PlanDrafts {
+    pub(super) fn remember(&self, scope: Value, input: Value, out: &mut IntentOutput) {
+        let meta = &mut out.metadata.extra;
+        if meta.get("status").and_then(Value::as_str) != Some("preview") {
+            return;
+        }
+        let (Some(id), Some(expires), Ok(request)) = (
+            meta.get("preview_id").and_then(Value::as_str),
+            meta.get("expires_at_unix").and_then(Value::as_i64),
+            serde_json::to_vec(&input),
+        ) else {
+            return;
+        };
+        let Ok(mut entries) = self.0.lock() else {
+            return;
+        };
+        if request.len() > 256 * 1024 {
+            return;
+        }
+        let now = chrono::Utc::now().timestamp();
+        entries.retain(|d| d.expires > now && d.receipt != id);
+        if entries.len() >= 64 {
+            entries.pop_front();
+        }
+        entries.push_back(PlanDraft {
+            scope,
+            receipt: id.into(),
+            expires,
+            request,
+        });
+        meta.insert("apply".into(),json!({"action":"apply","preview_id":id,"idempotency_token":input["idempotency_token"]}));
+        out.next_actions.push("After separate approval send only metadata.apply to plan_training. Never regenerate sessions.".into());
+    }
+
+    pub(super) fn resolve(&self, scope: &Value, short: &Value) -> Result<Value, IntentError> {
+        if !short.as_object().is_some_and(|o| {
+            o.keys().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "action" | "idempotency_token" | "preview_id" | "dry_run"
+                )
+            })
+        }) || short.get("dry_run").is_some_and(|v| v != false)
+        {
+            return Err(IntentError::validation(
+                "Use only action=apply, preview_id and the original idempotency_token.",
+            ));
+        }
+        let expired = || {
+            IntentError::validation(
+                "Draft unavailable. Check operation_status for an earlier write before preparing a fresh preview.",
+            )
+        };
+        let id = short["preview_id"].as_str().ok_or_else(expired)?;
+        let entries = self.0.lock().map_err(|_| expired())?;
+        let now = chrono::Utc::now().timestamp();
+        let draft = entries
+            .iter()
+            .find(|e| e.receipt == id && e.scope == *scope && e.expires > now)
+            .ok_or_else(expired)?;
+        let mut input: Value = serde_json::from_slice(&draft.request).map_err(|_| expired())?;
+        if input["idempotency_token"] != short["idempotency_token"] {
+            return Err(expired());
+        }
+        input["dry_run"] = json!(false);
+        input["preview_id"] = json!(id);
+        Ok(input)
+    }
+}

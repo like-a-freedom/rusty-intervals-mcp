@@ -177,9 +177,35 @@ async fn approved_schedule_is_the_only_payload_and_is_verified_even_if_the_reply
     assert_eq!(expected[0]["start_date_local"], "2027-02-02T18:00:00");
     args["preview_id"] = preview.metadata.extra["preview_id"].clone();
     args["dry_run"] = false.into();
+    let apply = json!({"action":"apply","preview_id":args["preview_id"],"idempotency_token":args["idempotency_token"]});
+    assert_eq!(preview.metadata.extra["apply"], apply);
+    assert!(
+        router
+            .route("plan_training", apply.clone(), Some("another"))
+            .await
+            .is_err()
+    );
+    for (field, val) in [
+        ("idempotency_token", json!("different")),
+        ("sessions", json!([])),
+        ("dry_run", json!(true)),
+    ] {
+        let mut tampered = apply.clone();
+        tampered[field] = val;
+        assert!(
+            router
+                .route("plan_training", tampered, Some("i111"))
+                .await
+                .is_err()
+        );
+    }
     for replay in [false, true] {
         let accepted = router
-            .route("plan_training", args.clone(), Some("i111"))
+            .route(
+                "plan_training",
+                if replay { args.clone() } else { apply.clone() },
+                Some("i111"),
+            )
             .await
             .unwrap();
         assert_eq!(accepted.metadata.extra["replayed"], replay);

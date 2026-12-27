@@ -206,8 +206,10 @@ fn test_input_schema_structure() {
     assert!(props.contains_key("idempotency_token"));
 
     let required = schema.get("required").unwrap().as_array().unwrap();
-    assert!(required.contains(&json!("period_start")));
-    assert!(required.contains(&json!("period_end")));
+    let full = schema["else"]["required"].as_array().unwrap();
+    assert!(full.contains(&json!("period_start")));
+    assert!(full.contains(&json!("period_end")));
+    assert_eq!(schema["then"]["required"], json!(["preview_id"]));
     assert!(required.contains(&json!("idempotency_token")));
 }
 

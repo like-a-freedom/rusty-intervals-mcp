@@ -157,35 +157,32 @@ enum PlanFocusInput {
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct PlanTrainingInput {
-    /// Exact agreed sessions. Omit only to request the generic running template.
+    /// Exact sessions or omit for template.
     #[serde(skip_serializing_if = "Option::is_none")]
     sessions: Option<Vec<draft::PlannedSession>>,
-    /// Also render the full calendar as a table.
+    /// Duplicate as table.
     #[serde(skip_serializing_if = "Option::is_none")]
     include_table: Option<bool>,
-    /// Preview the complete block without writing calendar events.
+    /// Preview only.
     #[serde(default)]
     dry_run: bool,
-    /// Matching preview returned for the identical block and live calendar.
+    /// Receipt for this draft.
     #[serde(skip_serializing_if = "Option::is_none")]
     preview_id: Option<String>,
     /// Period start (YYYY-MM-DD or 'next_monday')
     period_start: String,
     /// Inclusive end, up to 366 calendar days per block.
     period_end: String,
-    /// Period focus
     #[serde(skip_serializing_if = "Option::is_none")]
     focus: Option<PlanFocusInput>,
-    /// Target race (description)
     #[serde(skip_serializing_if = "Option::is_none")]
     target_race: Option<String>,
     /// Maximum draft hours per ISO week
     #[serde(skip_serializing_if = "Option::is_none")]
     max_hours_per_week: Option<f64>,
-    /// Include observed fitness, wellness and recent volume for review.
+    /// Review recent fitness, wellness and volume.
     #[serde(default = "default_plan_adaptive")]
     adaptive: bool,
-    /// Idempotency token (required)
     #[serde(default)]
     #[schemars(required)]
     idempotency_token: String,
@@ -211,11 +208,17 @@ impl IntentHandler for PlanTrainingHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Plans training from explicit sessions or a generic periodized running template. Put every instruction including recoveries in steps_text before preview. Use plain text or timed Workout Builder steps. Mark key_session. Start dry_run=true with an idempotency_token. Show the exact dated draft and stop for athlete approval. Apply identical arguments with preview_id and dry_run=false only after consent. Read the current assignment via analyze_training with include_plan_context."
+        "Plans training from sessions or a periodized running template. Include recoveries in steps_text, mark key_session. Preview dry_run=true with idempotency_token. Show exact draft and wait for approval. Then send metadata.apply alone or repeat with preview_id and dry_run=false. Assignment: analyze_training include_plan_context."
     }
 
     fn input_schema(&self) -> Value {
-        crate::intents::schema::journaled_input_schema::<PlanTrainingInput>()
+        let mut schema = crate::intents::schema::journaled_input_schema::<PlanTrainingInput>();
+        schema["properties"]["action"] = serde_json::json!({"const":"apply","type":"string"});
+        schema["required"] = serde_json::json!(["idempotency_token"]);
+        schema["if"] = serde_json::json!({"required":["action"]});
+        schema["then"] = serde_json::json!({"required":["preview_id"],"maxProperties":4,"properties":{"dry_run":{"const":false}}});
+        schema["else"] = serde_json::json!({"required":["period_start","period_end"]});
+        schema
     }
 
     async fn execute(

@@ -23,6 +23,7 @@ pub(crate) struct RouteScope<'a> {
 #[derive(Clone)]
 pub struct IntentRouter {
     read_only: bool,
+    drafts: Arc<super::preview::PlanDrafts>,
     handlers: Arc<HashMap<String, Box<dyn IntentHandler>>>,
     idempotency: Arc<IdempotencyMiddleware>,
     client: Arc<dyn IntervalsClient>,
@@ -46,6 +47,7 @@ impl IntentRouter {
                     "false" | "0" | "off" | "no"
                 )
             }),
+            drafts: Arc::default(),
             handlers: Arc::new(map),
             idempotency,
             client,
@@ -207,6 +209,13 @@ impl IntentRouter {
             athlete_id,
             owner
         ]);
+        let input = if name == "plan_training" && input["action"] == "apply" {
+            self.drafts.resolve(&binding, &input)?
+        } else {
+            input
+        };
+        let remember = (name == "plan_training" && handler.is_preview(&input))
+            .then(|| (binding.clone(), input.clone()));
         let is_mutating_journaled = handler.requires_idempotency_for(&input);
         if self.read_only && is_mutating_journaled && !handler.is_preview(&input) {
             return Err(IntentError::validation(
@@ -303,6 +312,9 @@ impl IntentRouter {
         // Post-execution enrichment (e.g., attaching read-only live assignment
         // context on replay without delaying or blocking journaled writes).
         if let Ok(output) = &mut result {
+            if let Some((scope, request)) = remember {
+                self.drafts.remember(scope, request, output);
+            }
             handler.enrich_output(output, client.as_ref()).await;
         }
 
