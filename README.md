@@ -289,7 +289,7 @@ Use the athlete's local time and duration in seconds. Each block covers up to 36
 }
 ```
 
-Omit `sessions` only for the generic template. The time limit constrains the draft. Load projections need actual load evidence. A library copy uses `library_workout_id` and keeps the original intact. For a single new workout specify `new_type`. For changes to existing events use `target_event_ids` with string IDs. Review the selected changes and follow the [confirmation sequence](#5-safer-mutation-flows).
+A single session can omit both period dates and use its own local day. Multi-session blocks require both dates. Omit `sessions` only for the generic template. The time limit constrains the draft. Load projections need actual load evidence. A library copy uses `library_workout_id` and keeps the original intact. For a single new workout specify `new_type`. For changes to existing events use `target_event_ids` with string IDs. Review the selected changes and follow the [confirmation sequence](#5-safer-mutation-flows).
 
 For a block, request `manage_profile` with `action: "coaching_context"`, the current local `date` and `planning: true`. Check source status, missing coverage and truncation in `metadata.planning`. The four trailing weeks exclude the current day. Unlinked workouts are unconfirmed.
 
