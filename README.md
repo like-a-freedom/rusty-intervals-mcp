@@ -277,7 +277,7 @@ operation. The tool does not copy an assigned plan's workouts.
 
 #### Preview a block
 
-Use the athlete's local time and duration in seconds. A single agreed session in a seven-day window might look like this.
+Use the athlete's local time and duration in seconds. Each block covers up to 366 local dates. Unknown plan or session fields fail validation. A single agreed session in a seven-day window might look like this.
 
 ```json
 {
@@ -293,7 +293,7 @@ Omit `sessions` only for the generic template. The time limit constrains the dra
 
 #### Coaching evidence and preferences
 
-Start with `analyze_training` period summary for totals. Check the recorded and planned populations, explicit links, duration units and load coverage in `metadata.facts`. Ask for details or streams only for specific evidence. A link identifies a recording. It cannot prove the athlete completed every prescribed step.
+Start with `analyze_training` period summary for totals. Use `analysis_type: "coach_review"` for weekly evidence and planning. Check the recorded and planned populations, explicit links, duration units and load coverage in `metadata.facts`. Ask for details or streams only for specific evidence. A link identifies a recording. It cannot prove the athlete completed every prescribed step.
 
 Use `manage_profile` with `action: "coaching_context"` and an athlete-local date for calendar rules and absences. A [dated note](crates/intervals_icu_mcp/skills/intervals-manage-profile/references/thresholds.md) carries a confirmed rule between clients. Text cannot grant authority. Use `update_wellness` with an exact `date` and a sparse `wellness` object for the athlete's daily report.
 
