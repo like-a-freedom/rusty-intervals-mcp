@@ -73,3 +73,50 @@ async fn race_day_is_protected_but_loading_a_coaching_note_never_requests_its_re
             .all(|r| r.method.as_str() == "GET")
     );
 }
+
+#[tokio::test]
+async fn block_review_distinguishes_reported_load_from_missing_data_and_shows_spacing() {
+    let (api, router) = fixture(json!([])).await;
+    let mut args = plan();
+    args["sessions"][0]["key_session"] = json!(true);
+    args["sessions"][1]["key_session"] = json!(true);
+    args["sessions"][0]["estimated_load"] = json!(42);
+    args["sessions"][1]["estimated_load"] = json!(65);
+    args["sessions"][0]["threshold_source"] = json!("Ride test 2026-12-01");
+    let report = router
+        .route("plan_training", args, Some("i111"))
+        .await
+        .unwrap();
+    let facts = &report.metadata.extra["facts"];
+    assert_eq!(facts["weeks"][0]["seconds"], 8100);
+    assert_eq!(facts["weeks"][0]["estimated_load"], 107.0);
+    assert_eq!(facts["weeks"][1]["estimated_load"], Value::Null);
+    assert_eq!(facts["weeks"][1]["change_seconds"], -5400);
+    assert_eq!(facts["key_start_gaps_s"], json!([87 * 3600]));
+    assert_eq!(
+        facts["threshold_sources"][0]["source"],
+        "Ride test 2026-12-01"
+    );
+    assert_eq!(facts["rest_dates"].as_array().unwrap().len(), 11);
+    assert!(
+        api.received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.method.as_str() == "GET")
+    );
+}
+
+#[tokio::test]
+async fn a_numeric_target_requires_units_before_confirmation() {
+    let (_server, router) = fixture(json!([])).await;
+    for steps in ["- 45m 250", "- 45m 90-95"] {
+        let mut args = plan();
+        args["sessions"][0]["steps_text"] = json!(steps);
+        let err = router
+            .route("plan_training", args, Some("i111"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("target"), "{err}");
+    }
+}

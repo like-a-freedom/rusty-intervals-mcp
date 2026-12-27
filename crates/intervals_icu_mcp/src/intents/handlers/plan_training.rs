@@ -242,6 +242,7 @@ impl IntentHandler for PlanTrainingHandler {
         let context = context::load_planning_context(client.as_ref(), &inputs).await?;
 
         let (draft, library_sources) = draft::build_draft(&input, &inputs, client.as_ref()).await?;
+        let facts = draft::review(&draft, &input, &inputs, &context)?;
         let mut calendar = context.past_events.clone();
         calendar.sort_by(|left, right| left.id.cmp(&right.id));
         let snapshot = serde_json::json!({"calendar": calendar, "draft": draft, "library_sources":library_sources});
@@ -303,7 +304,7 @@ impl IntentHandler for PlanTrainingHandler {
             extra: std::collections::HashMap::from([
                 ("changes".into(), serde_json::json!(draft)),
                 ("would_create".into(), serde_json::json!(draft.len())),
-                ("facts".into(), draft::draft_facts(&draft)),
+                ("facts".into(), facts.clone()),
                 ("library_sources".into(), serde_json::json!(library_sources)),
             ]),
             ..Default::default()
@@ -328,7 +329,7 @@ impl IntentHandler for PlanTrainingHandler {
             .with_metadata(OutputMetadata {
                 events_created: Some(created.count),
                 extra: std::collections::HashMap::from([
-                    ("facts".into(), draft::draft_facts(&draft)),
+                    ("facts".into(), facts),
                     ("library_sources".into(), serde_json::json!(library_sources)),
                     ("changes".into(), serde_json::json!(draft)),
                 ]),
