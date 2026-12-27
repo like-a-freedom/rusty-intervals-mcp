@@ -27,7 +27,7 @@ const MAX_SAMPLE_KEYS: usize = 25;
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QueryRawDataInput {
-    /// Exact GET operation_id from discover_raw_data.
+    /// Exact GET operation_id from read_checks or discover_raw_data.
     #[schemars(length(min = 1))]
     pub operation_id: String,
     /// Path and query parameters. Omit athlete_id (auto-injected from auth).
@@ -113,7 +113,7 @@ pub struct RawQueryTelemetry {
 pub fn query_raw_data_tool() -> Tool {
     Tool::new(
         "query_raw_data",
-        "Execute one read-only (GET) Intervals.icu operation from `discover_raw_data` and return redacted JSON.\n\n\
+        "Run a read-only GET. Use operation_status read_checks directly. Otherwise use discover_raw_data. Returns redacted JSON.\n\n\
          Use ONLY for data missing from curated coaching tools; never supports writes or binary/file downloads. Pass `fields` on wide schemas (Activity, Wellness) and `limit`/`offset` on lists to stay under 48 KB.",
         std::sync::Arc::new(serde_json::Map::new()),
     )

@@ -227,7 +227,7 @@ impl IntentHandler for ManageProfileHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Manages athlete profile. Actions: get (zones, metrics), coaching_context(date), operation_status(idempotency_token), update_wellness, update_thresholds. Threshold example: sport_type=Ride, new_aet_hr=155, new_lt_hr=175, apply_to_activities=false, dry_run=true, idempotency_token. Show old and new bpm, source and history option. Stop for athlete approval before apply. Read skill://intervals-manage-profile/references/thresholds.md before changes."
+        "Manages athlete profile. Actions: get (zones, metrics), coaching_context(date), update_wellness, update_thresholds. After a lost write response start with operation_status(idempotency_token), then run read_checks directly. Threshold example: sport_type=Ride, new_aet_hr=155, new_lt_hr=175, apply_to_activities=false, dry_run=true, idempotency_token. Show old and new bpm, source and history option. Stop for athlete approval before apply. Read skill://intervals-manage-profile/references/thresholds.md before changes."
     }
 
     fn input_schema(&self) -> Value {

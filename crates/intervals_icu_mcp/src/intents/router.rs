@@ -190,6 +190,7 @@ impl IntentRouter {
                 fields.insert("retryable".into(), Value::Bool(false));
                 out.next_actions.push("Check the description and comment separately. Never resend either write automatically.".into());
                 if crate::read_only_query_enabled() {
+                    out.next_actions.insert(0,"Run both metadata.read_checks directly via query_raw_data without discovery. If a read fails or is incomplete, report that step as unknown.".into());
                     fields.insert("read_checks".into(),serde_json::json!([
                         {"name":"query_raw_data","arguments":{"operation_id":"getActivity","params":{"id":id},"fields":["id","description"]}},
                         {"name":"query_raw_data","arguments":{"operation_id":"listActivityMessages","params":{"id":id},"limit":20}}

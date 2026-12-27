@@ -3544,13 +3544,24 @@ async fn stdio_partial_annotation_can_be_inspected_after_restart_without_second_
         .expect(1)
         .mount(&upstream)
         .await;
+    let spec = dir.path().join("checks.json");
+    let operation = |id: &str| {
+        json!({"get":{"operationId":id,"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],
+        "responses":{"200":{"description":"OK","content":{"application/json":{"schema":{}}}}}}})
+    };
+    std::fs::write(
+        &spec,
+        json!({"openapi":"3.0.1","info":{"title":"checks","version":"1"},"paths":{
+            "/api/v1/activity/{id}":operation("getActivity"),
+            "/api/v1/activity/{id}/messages":operation("listActivityMessages")
+        }})
+        .to_string(),
+    )
+    .unwrap();
     let launch = || {
-        TokioChildProcess::new(stdio_command(
-            &dir.path().join("journal.db"),
-            &upstream.uri(),
-            "i111",
-        ))
-        .unwrap()
+        let mut command = stdio_command(&dir.path().join("journal.db"), &upstream.uri(), "i111");
+        command.env("INTERVALS_ICU_OPENAPI_SPEC", &spec);
+        TokioChildProcess::new(command).unwrap()
     };
     let key = "synthetic-comment-key";
     let args =
@@ -3597,7 +3608,46 @@ async fn stdio_partial_annotation_can_be_inspected_after_restart_without_second_
     assert_eq!(status["metadata"]["retryable"], false);
     assert!(!status.to_string().contains("felt tired"));
     assert!(!status.to_string().contains("private upstream body"));
+    let checks = status["metadata"]["read_checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 2);
+    Mock::given(method("GET"))
+        .and(path("/api/v1/activity/i7001"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id":"i7001","description":"felt tired","name":"private"})),
+        )
+        .with_priority(1)
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/activity/i7001/messages"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({"message":"unavailable"})))
+        .mount(&upstream)
+        .await;
+    let read = |check: &serde_json::Value| {
+        CallToolRequestParams::new(check["name"].as_str().unwrap().to_owned())
+            .with_arguments(check["arguments"].as_object().unwrap().clone())
+    };
+    let activity = service
+        .call_tool(read(&checks[0]))
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(
+        activity["data"],
+        json!({"id":"i7001","description":"felt tired"})
+    );
+    let comments = service.call_tool(read(&checks[1])).await.unwrap();
+    assert_eq!(comments.is_error, Some(true));
+    assert_eq!(comments.structured_content.unwrap()["status"], 503);
     assert!(status.to_string().contains("listActivityMessages"));
+    let hint = status["next_actions"].to_string();
+    assert!(
+        hint.contains("read_checks") && hint.contains("without discovery"),
+        "{hint}"
+    );
     assert!(failure["operation_id"].is_string());
     let err = service.call_tool(action()).await.unwrap_err();
     assert!(err.to_string().contains("unknown outcome"));
