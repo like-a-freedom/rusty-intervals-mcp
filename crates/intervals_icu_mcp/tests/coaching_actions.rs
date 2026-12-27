@@ -339,3 +339,35 @@ async fn gear_acceptance_needs_an_independent_matching_id_and_state() {
         assert_eq!(result.metadata.extra["gear_id"], "b1");
     }
 }
+
+#[tokio::test]
+async fn threshold_errors_list_unknown_and_missing_fields_before_http() {
+    let server = MockServer::start().await;
+    let router = router(&server);
+    for dry_run in [true, false] {
+        let invalid = json!({"action":"update_thresholds","sport":"Ride","aet_hr":155,"new_lthr":175,"recalculate_history":false,"idempotency_token":"threshold","dry_run":dry_run});
+        let err = router
+            .route("manage_profile", invalid, Some("i111"))
+            .await
+            .unwrap_err()
+            .to_string();
+        for field in [
+            "sport",
+            "new_lthr",
+            "recalculate_history",
+            "apply_to_activities",
+            "new_aet_hr",
+            "new_lt_hr",
+        ] {
+            assert!(err.contains(field), "{err}");
+        }
+        let missing = json!({"action":"update_thresholds","sport_type":"Ride","new_aet_hr":155,"new_lt_hr":175,"idempotency_token":"explicit","dry_run":dry_run});
+        let err = router
+            .route("manage_profile", missing, Some("i111"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("apply_to_activities"), "{err}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}

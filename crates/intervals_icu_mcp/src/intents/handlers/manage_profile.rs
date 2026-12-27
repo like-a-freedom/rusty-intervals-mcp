@@ -57,7 +57,11 @@ impl<'a> ThresholdUpdate<'a> {
                 })?,
         };
         let apply = match input.get("apply_to_activities") {
-            None => true,
+            None => {
+                return Err(IntentError::validation(
+                    "Explicitly select apply_to_activities true or false.",
+                ));
+            }
             Some(value) => value.as_bool().ok_or_else(|| {
                 IntentError::validation("apply_to_activities must be true or false")
             })?,
@@ -77,7 +81,7 @@ impl ManageProfileHandler {
     }
 
     pub(crate) fn validate_before_write(input: &Value) -> Result<(), IntentError> {
-        let input = crate::intents::schema::decode_input::<ManageProfileInput>(input.clone())?;
+        let input = decode_profile(input.clone())?;
         if input["action"] == "update_wellness" {
             wellness::validate(&input)?;
             if input["preview_id"]
@@ -114,6 +118,7 @@ enum ThresholdSourceInput {
 }
 
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ManageProfileInput {
     /// Use get for profile details, coaching_context for dated availability and operation_status for a previous write.
     action: ManageProfileAction,
@@ -150,15 +155,61 @@ struct ManageProfileInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     thresholds_source: Option<ThresholdSourceInput>,
     /// Apply to historical activities. If unavailable, the request makes no changes. Set false to request a threshold-only update.
-    #[serde(default = "default_apply_to_activities")]
-    apply_to_activities: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    apply_to_activities: Option<bool>,
     /// Idempotency token (required for update)
     #[serde(skip_serializing_if = "Option::is_none")]
     idempotency_token: Option<String>,
 }
 
-fn default_apply_to_activities() -> bool {
-    true
+fn decode_profile(input: Value) -> Result<Value, IntentError> {
+    // Check the raw names before deserialization can discard a misspelled history policy.
+    if input["action"] == "update_thresholds" {
+        let mut errors = Vec::new();
+        if let Some(fields) = input.as_object() {
+            for field in fields.keys() {
+                if !matches!(
+                    field.as_str(),
+                    "action"
+                        | "new_aet_hr"
+                        | "new_lt_hr"
+                        | "sport_type"
+                        | "sport_settings_id"
+                        | "thresholds_source"
+                        | "apply_to_activities"
+                        | "dry_run"
+                        | "preview_id"
+                        | "idempotency_token"
+                ) {
+                    errors.push(format!("unknown field {field:?}"));
+                }
+            }
+        }
+        for field in ["new_aet_hr", "new_lt_hr"] {
+            if !input[field]
+                .as_u64()
+                .is_some_and(|v| v > 0 && u32::try_from(v).is_ok())
+            {
+                errors.push(format!("{field} must be a positive integer in bpm"));
+            }
+        }
+        if !input["apply_to_activities"].is_boolean() {
+            errors.push("explicitly set apply_to_activities to true or false".into());
+        }
+        if input["idempotency_token"]
+            .as_str()
+            .is_none_or(|t| t.trim().is_empty())
+        {
+            errors.push("Idempotency token required: idempotency_token".into());
+        }
+        if !errors.is_empty() {
+            return Err(IntentError::validation(format!(
+                "{}. Select sport_type or sport_settings_id. Use dry_run=true first.",
+                errors.join(". ")
+            )));
+        }
+    }
+    crate::intents::schema::decode_input::<ManageProfileInput>(input)
 }
 
 #[async_trait]
@@ -176,14 +227,13 @@ impl IntentHandler for ManageProfileHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Reads coaching_context for goals and availability. Manages athlete profile, reported daily wellness, zones, thresholds, and fitness metrics (view or update AeT/LT thresholds). \
-         Use the original `idempotency_token` with `operation_status` to inspect a write without retrying. Required for `update_thresholds`."
+        "Manages athlete profile. Actions: get (zones, metrics), coaching_context(date), operation_status(idempotency_token), update_wellness, update_thresholds. Threshold example: sport_type=Ride, new_aet_hr=155, new_lt_hr=175, apply_to_activities=false, dry_run=true, idempotency_token. Show old and new bpm, source and history option. Stop for athlete approval before apply. Read skill://intervals-manage-profile/references/thresholds.md before changes."
     }
 
     fn input_schema(&self) -> Value {
         let mut schema = crate::intents::schema::typed_input_schema::<ManageProfileInput>();
         schema["allOf"] = json!([
-            {"if":{"properties":{"action":{"const":"update_thresholds"}}},"then":{"required":["new_aet_hr","new_lt_hr","idempotency_token"]}},
+            {"if":{"properties":{"action":{"const":"update_thresholds"}}},"then":{"required":["new_aet_hr","new_lt_hr","apply_to_activities","idempotency_token"]}},
             {"if":{"properties":{"action":{"const":"update_wellness"}}},"then":{"required":["date","wellness","idempotency_token"]}},
             {"if":{"properties":{"action":{"const":"operation_status"}}},"then":{"required":["idempotency_token"]}},
             {"if":{"properties":{"action":{"const":"coaching_context"}}},"then":{"required":["date"]}}
@@ -197,7 +247,7 @@ impl IntentHandler for ManageProfileHandler {
         client: Arc<dyn IntervalsClient>,
         _cache: Option<&IdempotencyCache>,
     ) -> Result<IntentOutput, IntentError> {
-        let input = crate::intents::schema::decode_input::<ManageProfileInput>(input)?;
+        let input = decode_profile(input)?;
         let action = input
             .get("action")
             .and_then(Value::as_str)
@@ -390,11 +440,11 @@ impl ManageProfileHandler {
             get_number(primary, &["threshold_aet_hr", "aet_hr"]).map(|v| v.round() as i64);
         let old_lt = get_number(primary, &["lthr", "threshold_lt_hr"]).map(|v| v.round() as i64);
         let selected_id = primary.get("id").and_then(Value::as_i64);
-        let changes = json!({"sport_type":sport_type,"sport_settings_id":selected_id,"old_lt_hr":old_lt,"old_aet_hr":old_aet,"new_lt_hr":new_lt_hr,"new_aet_hr":new_aet_hr,"apply_to_activities":apply});
+        let changes = json!({"sport_type":sport_type,"sport_settings_id":selected_id,"old_lt_hr":old_lt,"old_aet_hr":old_aet,"new_lt_hr":new_lt_hr,"new_aet_hr":new_aet_hr,"thresholds_source":source,"apply_to_activities":apply});
         if input["dry_run"] == true || input.get("preview_id").is_some() || sport_entries.len() > 1
         {
             let mut preview = IntentOutput::markdown(format!(
-                "Proposed thresholds for {sport_type}: AeT {new_aet_hr}, LT {new_lt_hr} bpm. Apply to history: {apply}."
+                "Proposed thresholds for {sport_type}: AeT {new_aet_hr}, LT {new_lt_hr} bpm. Source: {source}. Apply to history: {apply}."
             ));
             preview
                 .metadata

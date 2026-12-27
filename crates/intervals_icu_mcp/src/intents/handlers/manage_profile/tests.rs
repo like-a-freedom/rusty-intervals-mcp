@@ -464,14 +464,21 @@ fn test_sections_field_type() {
 }
 
 #[test]
-fn test_apply_to_activities_field_default() {
+fn test_apply_to_activities_requires_explicit_history_choice() {
     let handler = ManageProfileHandler::new();
     let schema = IntentHandler::input_schema(&handler);
 
     let props = schema.get("properties").unwrap().as_object().unwrap();
     let apply = props.get("apply_to_activities").unwrap();
 
-    assert_eq!(apply.get("default").and_then(|v| v.as_bool()), Some(true));
+    assert!(apply.get("default").is_none());
+    assert!(schema["allOf"].as_array().unwrap().iter().any(|v| {
+        v["if"]["properties"]["action"]["const"] == "update_thresholds"
+            && v["then"]["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("apply_to_activities"))
+    }));
 }
 
 // ========================================================================
@@ -650,6 +657,7 @@ async fn test_execute_update_thresholds_missing_new_aet_hr() {
     let input = json!({
         "action": "update_thresholds",
         "new_lt_hr": 171,
+        "apply_to_activities": true,
         "idempotency_token": "test-token"
     });
 
@@ -681,6 +689,7 @@ async fn test_execute_update_thresholds_default_source() {
         "action": "update_thresholds",
         "new_aet_hr": 155,
         "new_lt_hr": 171,
+        "apply_to_activities": true,
         "idempotency_token": "test-token"
     });
 
@@ -716,6 +725,7 @@ async fn test_execute_update_thresholds_next_actions() {
         "action": "update_thresholds",
         "new_aet_hr": 155,
         "new_lt_hr": 171,
+        "apply_to_activities": true,
         "idempotency_token": "test-token"
     });
 

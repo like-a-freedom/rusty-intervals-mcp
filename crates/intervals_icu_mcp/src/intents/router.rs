@@ -145,6 +145,14 @@ impl IntentRouter {
             )));
         }
 
+        if name == "manage_profile"
+            && input["action"] == "update_thresholds"
+            && input["idempotency_token"]
+                .as_str()
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            super::handlers::ManageProfileHandler::validate_before_write(&input)?;
+        }
         if name == "manage_profile" && input["action"] == "operation_status" {
             let token = input["idempotency_token"]
                 .as_str()

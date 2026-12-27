@@ -1707,7 +1707,7 @@ async fn stdio_replays_threshold_only_and_blocks_an_unavailable_history_apply() 
         )
     };
     let mut input = json!({
-        "action":"update_thresholds","new_aet_hr":155,"new_lt_hr":175,"idempotency_token":"apply-history"
+        "action":"update_thresholds","new_aet_hr":155,"new_lt_hr":175,"apply_to_activities":true,"idempotency_token":"apply-history"
     });
     let mut invalid = input.clone();
     invalid["new_aet_hr"] = json!(0);
@@ -1796,7 +1796,7 @@ async fn stdio_distinguishes_confirmed_and_uncertain_history_apply() {
             .await;
         let call = || {
             let args = json!({
-                "action":"update_thresholds","new_aet_hr":155,"new_lt_hr":175,"idempotency_token":token
+                "action":"update_thresholds","new_aet_hr":155,"new_lt_hr":175,"apply_to_activities":true,"idempotency_token":token
             });
             mcp.service.call_tool(
                 CallToolRequestParams::new("manage_profile")

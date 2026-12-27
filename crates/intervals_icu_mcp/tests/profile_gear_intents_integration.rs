@@ -443,7 +443,7 @@ async fn unsupported_history_apply_does_not_update_thresholds() {
     });
     let request = json!({
         "action": "update_thresholds", "new_aet_hr": 155, "new_lt_hr": 175,
-        "idempotency_token": "profile-probe"
+        "apply_to_activities":true, "idempotency_token": "profile-probe"
     });
     let output = ManageProfileHandler::new()
         .execute(request, client.clone(), None)
