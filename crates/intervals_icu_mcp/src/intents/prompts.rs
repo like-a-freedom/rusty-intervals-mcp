@@ -516,7 +516,7 @@ mod tests {
         assert_eq!(total, 2);
         assert!(!has_more);
 
-        let many: Vec<String> = (0..120).map(|i| format!("act-{i:03}")).collect();
+        let many: Vec<String> = Vec::from_fn(120, |i| format!("act-{i:03}"));
         let (capped, total, has_more) = filter_completion_values(many, "ACT-", 100);
         assert_eq!(capped.len(), 100);
         assert_eq!(total, 120);

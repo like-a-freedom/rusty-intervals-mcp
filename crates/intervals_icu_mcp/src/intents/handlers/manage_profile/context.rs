@@ -243,10 +243,7 @@ async fn planning_summary(
             )
         })
         .unwrap_or(Value::Null);
-    let sports = settings
-        .as_ref()
-        .map(|s| s.sports.as_slice())
-        .unwrap_or_default();
+    let sports = settings.as_ref().map_or_default(|s| s.sports.as_slice());
     let thresholds = sports
         .iter()
         .take(16)

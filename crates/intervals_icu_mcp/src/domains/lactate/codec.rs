@@ -246,7 +246,7 @@ fn parse_lactate_sample_line(line: &str) -> Option<RecordedLactateSample> {
 
 fn split_timing_and_context(left: &str) -> (String, Option<String>) {
     if let Some((hhmm, rest)) = left.split_once(" (") {
-        let inside = rest.strip_suffix(')').unwrap_or(rest);
+        let inside = rest.trim_suffix(')');
         let parts: Vec<&str> = inside.split(" | ").map(str::trim).collect();
         if let Some((first, tail)) = parts.split_first() {
             let is_phase = first.starts_with('+') || first.starts_with('-');

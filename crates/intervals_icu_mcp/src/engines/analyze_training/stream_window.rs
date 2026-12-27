@@ -56,17 +56,15 @@ impl StreamWindow {
         let end = time.partition_point(|time| *time < self.end_s);
         let source_rows = end - start;
         let returned_rows = source_rows.min(ROW_LIMIT);
-        let indices: Vec<_> = (0..returned_rows)
-            .map(|row| {
-                // Pick the same indices for all channels, including both endpoints.
-                start
-                    + if returned_rows < source_rows {
-                        row * (source_rows - 1) / (returned_rows - 1)
-                    } else {
-                        row
-                    }
-            })
-            .collect();
+        let indices: Vec<_> = Vec::from_fn(returned_rows, |row| {
+            // Pick the same indices for all channels, including both endpoints.
+            start
+                + if returned_rows < source_rows {
+                    row * (source_rows - 1) / (returned_rows - 1)
+                } else {
+                    row
+                }
+        });
 
         let mut signals = Vec::new();
         let mut unavailable = Vec::new();

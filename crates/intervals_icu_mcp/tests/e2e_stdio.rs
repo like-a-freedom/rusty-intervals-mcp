@@ -1065,8 +1065,8 @@ async fn e2e_stdio_lists_tools_and_calls_profile() {
             .read_resource(ReadResourceRequestParams::new(uri))
             .await
             .unwrap();
-        assert!(
-            matches!(&guide.contents[..],[ResourceContents::TextResourceContents { text,.. }] if !text.trim().is_empty())
+        std::assert_matches!(
+            &guide.contents[..],[ResourceContents::TextResourceContents { text,.. }] if !text.trim().is_empty()
         );
         assert_parameter_guidance(&tool.name, &tool.input_schema["properties"]);
         if tool.name == "plan_training" {

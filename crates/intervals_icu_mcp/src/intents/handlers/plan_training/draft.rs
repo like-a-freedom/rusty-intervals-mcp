@@ -211,7 +211,7 @@ pub(super) async fn build_draft(
             .then(left.name.cmp(&right.name))
     });
     if draft
-        .windows(2)
+        .array_windows::<2>()
         .any(|pair| pair[0].start_date_local == pair[1].start_date_local)
     {
         return Err(IntentError::validation(
@@ -295,7 +295,7 @@ pub(super) fn review(
         }
     }
     let gaps = key_starts
-        .windows(2)
+        .array_windows::<2>()
         .map(|w| (w[1] - w[0]).num_seconds())
         .collect::<Vec<_>>();
     let mut rest = Vec::new();

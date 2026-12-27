@@ -566,8 +566,14 @@ async fn planning_distinguishes_empty_missing_and_failed_sources() {
 #[tokio::test]
 async fn large_history_bounds_output_without_losing_weekly_totals() {
     let server = MockServer::start().await;
-    let activities:Vec<_>=(0..4000).map(|id|json!({"id":format!("i{id}"),"type":"Ride","moving_time":60,"icu_training_load":1,"start_date_local":"2026-03-08T10:00:00"})).collect();
-    let sessions:Vec<_>=(0..2000).map(|id|json!({"id":id,"category":"WORKOUT","name":"Repeated booking","start_date_local":"2026-03-11T08:00:00"})).collect();
+    let activities: Vec<_> = Vec::from_fn(
+        4000,
+        |id| json!({"id":format!("i{id}"),"type":"Ride","moving_time":60,"icu_training_load":1,"start_date_local":"2026-03-08T10:00:00"}),
+    );
+    let sessions: Vec<_> = Vec::from_fn(
+        2000,
+        |id| json!({"id":id,"category":"WORKOUT","name":"Repeated booking","start_date_local":"2026-03-11T08:00:00"}),
+    );
     for (resource, data) in [
         ("events", json!(sessions)),
         ("activities", json!(activities)),

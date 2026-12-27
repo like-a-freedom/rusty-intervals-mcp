@@ -536,7 +536,7 @@ mod tests {
 
     #[test]
     fn downsample_array_basic_downsampling() {
-        let arr = (0..10).map(|i| serde_json::json!(i)).collect::<Vec<_>>();
+        let arr = Vec::from_fn(10, |i| serde_json::json!(i));
         let result = downsample_array(&arr, 4);
         assert_eq!(result.len(), 4);
         assert_eq!(result[0], serde_json::json!(0));
@@ -831,11 +831,10 @@ mod tests {
 
     #[test]
     fn transform_histogram_downsample_when_too_large() {
-        let v = serde_json::json!(
-            (0..20)
-                .map(|i| serde_json::json!({"value": i, "count": 1}))
-                .collect::<Vec<_>>()
-        );
+        let v = serde_json::json!(Vec::from_fn(
+            20,
+            |i| serde_json::json!({"value": i, "count": 1})
+        ));
         let out = transform_histogram(&v, false, 5);
         let arr = out.as_array().unwrap();
         assert!(arr.len() <= 5);

@@ -123,14 +123,10 @@ async fn execute_shows_fitness_snapshot_when_available() {
 
 fn short_wellness() -> serde_json::Value {
     // 10 days of CTL — under the 28-day plateau threshold, must trigger auto-expand.
-    json!(
-        (0..10)
-            .map(|i| json!({
-                "date": format!("2026-01-{:02}", i + 1),
-                "fitness": 60.0 + i as f64,
-            }))
-            .collect::<Vec<_>>()
-    )
+    json!(Vec::from_fn(10, |i| json!({
+        "date": format!("2026-01-{:02}", i + 1),
+        "fitness": 60.0 + i as f64,
+    })))
 }
 
 #[tokio::test]

@@ -702,14 +702,12 @@ mod tests {
         use chrono::NaiveDate;
 
         // 14 days of CTL — short of the 28-day plateau minimum.
-        let entries: Vec<Value> = (0..14)
-            .map(|i| {
-                json!({
-                    "date": format!("2026-01-{:02}", i + 1),
-                    "fitness": 60.0 + (i as f64) * 0.1,
-                })
+        let entries: Vec<Value> = Vec::from_fn(14, |i| {
+            json!({
+                "date": format!("2026-01-{:02}", i + 1),
+                "fitness": 60.0 + (i as f64) * 0.1,
             })
-            .collect();
+        });
         let wellness = Value::Array(entries);
 
         let start = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
@@ -765,14 +763,12 @@ mod tests {
         use chrono::NaiveDate;
 
         // 40 days of CTL — past plateau minimum, but short of 56-day personalization.
-        let entries: Vec<Value> = (0..40)
-            .map(|i| {
-                json!({
-                    "date": format!("2026-01-{:02}", i + 1),
-                    "fitness": 60.0 + (i as f64) * 0.05,
-                })
+        let entries: Vec<Value> = Vec::from_fn(40, |i| {
+            json!({
+                "date": format!("2026-01-{:02}", i + 1),
+                "fitness": 60.0 + (i as f64) * 0.05,
             })
-            .collect();
+        });
         let wellness = Value::Array(entries);
 
         let start = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
@@ -798,22 +794,20 @@ mod tests {
         use chrono::NaiveDate;
 
         // 30 days of CTL, but only 3 days of HRV — lnRMSSD rollup will be unsupported.
-        let entries: Vec<Value> = (0..30)
-            .map(|i| {
-                if i < 3 {
-                    json!({
-                        "date": format!("2026-01-{:02}", (i % 30) + 1),
-                        "fitness": 60.0 + (i as f64) * 0.05,
-                        "hrv": 60.0,
-                    })
-                } else {
-                    json!({
-                        "date": format!("2026-01-{:02}", (i % 30) + 1),
-                        "fitness": 60.0 + (i as f64) * 0.05,
-                    })
-                }
-            })
-            .collect();
+        let entries: Vec<Value> = Vec::from_fn(30, |i| {
+            if i < 3 {
+                json!({
+                    "date": format!("2026-01-{:02}", (i % 30) + 1),
+                    "fitness": 60.0 + (i as f64) * 0.05,
+                    "hrv": 60.0,
+                })
+            } else {
+                json!({
+                    "date": format!("2026-01-{:02}", (i % 30) + 1),
+                    "fitness": 60.0 + (i as f64) * 0.05,
+                })
+            }
+        });
         let wellness = Value::Array(entries);
 
         let start = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
@@ -840,14 +834,12 @@ mod tests {
 
         // Long CTL history so plateau warning is silent, but no activity details
         // at all, so TID drift should warn about the absence.
-        let entries: Vec<Value> = (0..30)
-            .map(|i| {
-                json!({
-                    "date": format!("2026-01-{:02}", i + 1),
-                    "fitness": 60.0 + (i as f64) * 0.05,
-                })
+        let entries: Vec<Value> = Vec::from_fn(30, |i| {
+            json!({
+                "date": format!("2026-01-{:02}", i + 1),
+                "fitness": 60.0 + (i as f64) * 0.05,
             })
-            .collect();
+        });
         let wellness = Value::Array(entries);
 
         let start = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();

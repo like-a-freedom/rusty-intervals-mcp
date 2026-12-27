@@ -1746,10 +1746,7 @@ mod tests {
                     None,
                 )
                 .await;
-            assert!(
-                matches!(result, Err(IntentError::ValidationError(_))),
-                "{days}"
-            );
+            std::assert_matches!(result, Err(IntentError::ValidationError(_)), "{days}");
         }
         let schema = handler.input_schema();
         assert_eq!(schema["properties"]["period_days"]["minimum"], 1);

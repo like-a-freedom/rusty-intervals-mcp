@@ -11,7 +11,7 @@ async fn oversized_creation_duration_is_rejected_without_panicking() {
             None,
         )
         .await;
-    assert!(matches!(result, Err(IntentError::ValidationError(_))));
+    std::assert_matches!(result, Err(IntentError::ValidationError(_)));
 }
 
 #[tokio::test]
@@ -75,10 +75,10 @@ async fn approved_exact_deletion_is_verified_by_readback() {
         output.metadata.extra.get("status"),
         Some(&json!("verified"))
     );
-    assert!(matches!(
+    std::assert_matches!(
         client.get_event("4101").await,
         Err(intervals_icu_client::IntervalsError::NotFound(_))
-    ));
+    );
 }
 
 #[tokio::test]
@@ -251,8 +251,8 @@ async fn workout_creation_requires_an_explicit_sport() {
             None,
         )
         .await;
-    assert!(
-        matches!(result, Err(IntentError::ValidationError(message)) if message.contains("new_type"))
+    std::assert_matches!(
+        result, Err(IntentError::ValidationError(message)) if message.contains("new_type")
     );
 }
 

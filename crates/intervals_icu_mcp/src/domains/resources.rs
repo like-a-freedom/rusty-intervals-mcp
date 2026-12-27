@@ -219,7 +219,7 @@ mod tests {
 
     #[test]
     fn downsample_reduces_large_stream() {
-        let data: Vec<f64> = (0..1000).map(|i| i as f64).collect();
+        let data: Vec<f64> = Vec::from_fn(1000, |i| i as f64);
         let result = downsample_stream(&data, 200);
         assert_eq!(result.len(), 200);
         assert!((result[0] - 0.0).abs() < 0.01);
@@ -234,7 +234,7 @@ mod tests {
 
     #[test]
     fn downsample_exactly_at_limit() {
-        let data: Vec<f64> = (0..200).map(|i| i as f64).collect();
+        let data: Vec<f64> = Vec::from_fn(200, |i| i as f64);
         let result = downsample_stream(&data, 200);
         assert_eq!(result.len(), 200);
         assert!((result[0] - 0.0).abs() < 0.01);
@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn downsample_exact_multiple() {
-        let data: Vec<f64> = (0..400).map(|i| i as f64).collect();
+        let data: Vec<f64> = Vec::from_fn(400, |i| i as f64);
         let result = downsample_stream(&data, 200);
         assert_eq!(result.len(), 200);
         assert!((result[0] - 0.0).abs() < 0.01);
@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn downsample_exactly_one_below_limit() {
-        let data: Vec<f64> = (0..199).map(|i| i as f64).collect();
+        let data: Vec<f64> = Vec::from_fn(199, |i| i as f64);
         let result = downsample_stream(&data, 200);
         assert_eq!(result.len(), 199);
     }

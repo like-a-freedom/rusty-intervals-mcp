@@ -131,19 +131,17 @@ fn parse_fitness_metrics_rejects_negative_ctl_atl_keeps_negative_tsb() {
 fn parse_wellness_metrics_rejects_negative_ratings() {
     // Rating scales are zero-floored: negatives are corruption, not "very
     // bad". Recent window after oldest-first sort is indices 28..35.
-    let mut entries: Vec<Value> = (0..35)
-        .map(|i| {
-            let day = 1 + (i % 28);
-            let month = if i < 28 { 2 } else { 3 };
-            json!({
-                "id": format!("2026-{:02}-{:02}", month, day),
-                "mood": 6.0,
-                "stress": 5.0,
-                "fatigue": 4.0,
-                "readiness": 7.0,
-            })
+    let mut entries: Vec<Value> = Vec::from_fn(35, |i| {
+        let day = 1 + (i % 28);
+        let month = if i < 28 { 2 } else { 3 };
+        json!({
+            "id": format!("2026-{:02}-{:02}", month, day),
+            "mood": 6.0,
+            "stress": 5.0,
+            "fatigue": 4.0,
+            "readiness": 7.0,
         })
-        .collect();
+    });
     entries[30]["mood"] = json!(-1.0);
     entries[31]["stress"] = json!(-2.0);
     entries[32]["fatigue"] = json!(-3.0);
@@ -156,15 +154,13 @@ fn parse_wellness_metrics_rejects_negative_ratings() {
 
 #[test]
 fn parse_wellness_metrics_all_negative_mood_yields_none() {
-    let entries: Vec<Value> = (0..7)
-        .map(|i| {
-            json!({
-                "id": format!("2026-03-{:02}", i + 1),
-                "mood": -1.0,
-                "sleepSecs": 28800.0,
-            })
+    let entries: Vec<Value> = Vec::from_fn(7, |i| {
+        json!({
+            "id": format!("2026-03-{:02}", i + 1),
+            "mood": -1.0,
+            "sleepSecs": 28800.0,
         })
-        .collect();
+    });
     let metrics = parse_wellness_metrics(Some(&Value::Array(entries))).unwrap();
     assert_eq!(metrics.avg_mood, None);
     // Computed readiness needs all four inputs: without mood it stays None
@@ -341,18 +337,16 @@ fn parse_wellness_metrics_sleep_key_priority_prefers_explicit_hours() {
 fn parse_wellness_metrics_recovery_quality_absent_without_plausible_sleep() {
     // 35 entries fill recent (7) + baseline (28) windows with valid HRV/RHR.
     // With all sleep implausible, RQI must stay None, not invent neutral 7h.
-    let entries: Vec<Value> = (0..35)
-        .map(|i| {
-            let day = 1 + (i % 28);
-            let month = if i < 28 { 2 } else { 3 };
-            json!({
-                "id": format!("2026-{:02}-{:02}", month, day),
-                "sleepSecs": 46080.0,
-                "restingHR": 50.0,
-                "hrv": 60.0
-            })
+    let entries: Vec<Value> = Vec::from_fn(35, |i| {
+        let day = 1 + (i % 28);
+        let month = if i < 28 { 2 } else { 3 };
+        json!({
+            "id": format!("2026-{:02}-{:02}", month, day),
+            "sleepSecs": 46080.0,
+            "restingHR": 50.0,
+            "hrv": 60.0
         })
-        .collect();
+    });
     let metrics = parse_wellness_metrics(Some(&Value::Array(entries))).unwrap();
     assert!(metrics.avg_sleep_hours.is_none());
     assert!(
@@ -363,18 +357,16 @@ fn parse_wellness_metrics_recovery_quality_absent_without_plausible_sleep() {
 
 #[test]
 fn parse_wellness_metrics_recovery_quality_present_with_plausible_sleep() {
-    let entries: Vec<Value> = (0..35)
-        .map(|i| {
-            let day = 1 + (i % 28);
-            let month = if i < 28 { 2 } else { 3 };
-            json!({
-                "id": format!("2026-{:02}-{:02}", month, day),
-                "sleepSecs": 28800.0,
-                "restingHR": 50.0,
-                "hrv": 60.0
-            })
+    let entries: Vec<Value> = Vec::from_fn(35, |i| {
+        let day = 1 + (i % 28);
+        let month = if i < 28 { 2 } else { 3 };
+        json!({
+            "id": format!("2026-{:02}-{:02}", month, day),
+            "sleepSecs": 28800.0,
+            "restingHR": 50.0,
+            "hrv": 60.0
         })
-        .collect();
+    });
     let metrics = parse_wellness_metrics(Some(&Value::Array(entries))).unwrap();
     assert!(metrics.recovery_quality_index.is_some());
 }
@@ -382,17 +374,15 @@ fn parse_wellness_metrics_recovery_quality_present_with_plausible_sleep() {
 #[test]
 fn extract_wellness_observations_accepts_id_as_date() {
     // compute_personal_baseline requires ≥14 obs spanning ≥28 days.
-    let payload: Vec<Value> = (0..35)
-        .map(|i| {
-            let day = 1 + (i % 28);
-            let month = if i < 28 { 2 } else { 3 };
-            json!({
-                "id": format!("2026-{:02}-{:02}", month, day),
-                "hrv": 60.0 + (i as f64 * 0.1),
-                "restingHR": 50.0 + (i as f64 * 0.05)
-            })
+    let payload: Vec<Value> = Vec::from_fn(35, |i| {
+        let day = 1 + (i % 28);
+        let month = if i < 28 { 2 } else { 3 };
+        json!({
+            "id": format!("2026-{:02}-{:02}", month, day),
+            "hrv": 60.0 + (i as f64 * 0.1),
+            "restingHR": 50.0 + (i as f64 * 0.05)
         })
-        .collect();
+    });
     let metrics = parse_wellness_metrics(Some(&Value::Array(payload))).unwrap();
     assert!(
         metrics.hrv_personal_baseline.is_some(),
@@ -453,18 +443,16 @@ fn parse_wellness_metrics_malformed_date_does_not_defeat_ordering() {
 fn parse_wellness_metrics_filters_implausible_rhr_and_hrv() {
     // Dropouts (0) and glitch spikes (250 bpm, 9999 ms) must not corrupt
     // averages — the same artifact class as implausible sleep.
-    let mut entries: Vec<Value> = (0..35)
-        .map(|i| {
-            let day = 1 + (i % 28);
-            let month = if i < 28 { 2 } else { 3 };
-            json!({
-                "id": format!("2026-{:02}-{:02}", month, day),
-                "sleepSecs": 28800.0,
-                "restingHR": 50.0,
-                "hrv": 60.0,
-            })
+    let mut entries: Vec<Value> = Vec::from_fn(35, |i| {
+        let day = 1 + (i % 28);
+        let month = if i < 28 { 2 } else { 3 };
+        json!({
+            "id": format!("2026-{:02}-{:02}", month, day),
+            "sleepSecs": 28800.0,
+            "restingHR": 50.0,
+            "hrv": 60.0,
         })
-        .collect();
+    });
     entries[3]["restingHR"] = json!(0.0);
     entries[5]["hrv"] = json!(9999.0);
     // Recent window after oldest-first sort is indices 28..35 (March days).
@@ -496,16 +484,14 @@ fn parse_wellness_metrics_baseline_requires_minimum_samples() {
     // 10 entries leave a 3-point baseline: too short to benchmark the recent
     // window, so baseline, deviation, and ratio must stay None instead of
     // fabricating precision from noise.
-    let entries: Vec<Value> = (0..10)
-        .map(|i| {
-            json!({
-                "id": format!("2026-03-{:02}", i + 1),
-                "sleepSecs": 28800.0,
-                "restingHR": 50.0,
-                "hrv": 60.0,
-            })
+    let entries: Vec<Value> = Vec::from_fn(10, |i| {
+        json!({
+            "id": format!("2026-03-{:02}", i + 1),
+            "sleepSecs": 28800.0,
+            "restingHR": 50.0,
+            "hrv": 60.0,
         })
-        .collect();
+    });
     let metrics = parse_wellness_metrics(Some(&Value::Array(entries))).unwrap();
     assert!(
         metrics.hrv_baseline.is_none(),
@@ -521,16 +507,14 @@ fn parse_wellness_metrics_baseline_requires_minimum_samples() {
 
 #[test]
 fn parse_wellness_metrics_empty_entries_do_not_inflate_day_count() {
-    let mut entries: Vec<Value> = (0..5)
-        .map(|i| {
-            json!({
-                "id": format!("2026-03-{:02}", i + 1),
-                "sleepSecs": 28800.0,
-                "restingHR": 50.0,
-                "hrv": 60.0,
-            })
+    let mut entries: Vec<Value> = Vec::from_fn(5, |i| {
+        json!({
+            "id": format!("2026-03-{:02}", i + 1),
+            "sleepSecs": 28800.0,
+            "restingHR": 50.0,
+            "hrv": 60.0,
         })
-        .collect();
+    });
     entries.push(json!({}));
     entries.push(json!({"id": "2026-03-06"}));
     entries.push(json!({"unrelated": 1.0}));
@@ -546,16 +530,14 @@ fn parse_wellness_metrics_rqi_clamped_under_extreme_ratio() {
     // A tiny-but-plausible baseline (5 ms) against a 150 ms recent week is a
     // 30x ratio: without a clamp the score explodes to ~12.6 and displays as
     // a fabricated-precision "12.60". Every component shares the RQI band.
-    let mut entries: Vec<Value> = (0..28)
-        .map(|i| {
-            json!({
-                "id": format!("2026-02-{:02}", (i % 28) + 1),
-                "sleepSecs": 28800.0,
-                "restingHR": 50.0,
-                "hrv": 5.0,
-            })
+    let mut entries: Vec<Value> = Vec::from_fn(28, |i| {
+        json!({
+            "id": format!("2026-02-{:02}", (i % 28) + 1),
+            "sleepSecs": 28800.0,
+            "restingHR": 50.0,
+            "hrv": 5.0,
         })
-        .collect();
+    });
     entries.extend((0..7).map(|i| {
         json!({
             "id": format!("2026-03-{:02}", 10 + i),

@@ -1287,19 +1287,17 @@ pub mod mock {
         }
 
         pub fn with_many_intervals() -> Self {
-            let intervals_data: Vec<Value> = (0..15)
-                .map(|idx| {
-                    let start = idx * 4;
-                    json!({
-                        "start_index": start,
-                        "end_index": start + 4,
-                        "moving_time": if idx % 2 == 0 { 300 } else { 360 },
-                        "average_heartrate": 140.0 + idx as f64,
-                        "average_watts": 220.0 + idx as f64,
-                        "type": "WORK"
-                    })
+            let intervals_data: Vec<Value> = Vec::from_fn(15, |idx| {
+                let start = idx * 4;
+                json!({
+                    "start_index": start,
+                    "end_index": start + 4,
+                    "moving_time": if idx % 2 == 0 { 300 } else { 360 },
+                    "average_heartrate": 140.0 + idx as f64,
+                    "average_watts": 220.0 + idx as f64,
+                    "type": "WORK"
                 })
-                .collect();
+            });
 
             Self {
                 activities: vec![Self::activity(
@@ -1322,8 +1320,8 @@ pub mod mock {
                     "icu_intervals": intervals_data
                 })),
                 streams: Some(json!({
-                    "watts": (0..60).map(|idx| 220.0 + idx as f64).collect::<Vec<_>>(),
-                    "heartrate": (0..60).map(|idx| 135.0 + idx as f64 * 0.5).collect::<Vec<_>>()
+                    "watts": Vec::from_fn(60, |idx| 220.0 + idx as f64),
+                    "heartrate": Vec::from_fn(60, |idx| 135.0 + idx as f64 * 0.5)
                 })),
                 ..Default::default()
             }

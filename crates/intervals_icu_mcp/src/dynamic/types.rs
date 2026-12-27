@@ -125,7 +125,7 @@ impl DynamicRegistry {
 
     /// Response fields available only on some variants of a polymorphic response.
     pub fn conditional_fields(&self, name: &str) -> &[String] {
-        self.variants.get(name).map_or(&[], Vec::as_slice)
+        self.variants.get(name).map_or_default(Vec::as_slice)
     }
 
     /// Iterate over all registered operations.

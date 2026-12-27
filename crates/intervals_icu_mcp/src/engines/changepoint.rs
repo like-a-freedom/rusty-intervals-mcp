@@ -142,9 +142,7 @@ mod tests {
     use super::*;
 
     fn dates(count: usize) -> Vec<String> {
-        (0..count)
-            .map(|day| format!("2026-01-{:02}", day + 1))
-            .collect()
+        Vec::from_fn(count, |day| format!("2026-01-{:02}", day + 1))
     }
 
     #[test]
@@ -201,7 +199,7 @@ mod tests {
     #[test]
     fn rising_tail_is_not_reported_as_plateau() {
         let dates = dates(42);
-        let values: Vec<f64> = (0..42).map(|i| 50.0 + (i as f64 * 0.3)).collect();
+        let values: Vec<f64> = Vec::from_fn(42, |i| 50.0 + (i as f64 * 0.3));
 
         let result = detect_trailing_ctl_plateau(&dates, &values);
         assert!(result.supported);
@@ -216,7 +214,7 @@ mod tests {
         // detection must decline instead of reporting a confident direction.
         for poison in [f64::NAN, f64::INFINITY] {
             let dates = dates(42);
-            let mut values: Vec<f64> = (0..42).map(|i| 50.0 + (i as f64 * 0.3)).collect();
+            let mut values: Vec<f64> = Vec::from_fn(42, |i| 50.0 + (i as f64 * 0.3));
             values[20] = poison;
             let result = detect_trailing_ctl_plateau(&dates, &values);
             assert!(

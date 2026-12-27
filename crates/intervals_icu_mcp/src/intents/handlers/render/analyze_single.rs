@@ -431,7 +431,7 @@ mod tests {
 
     #[test]
     fn z2_stability_section_renders_from_streams_and_zone_bounds() {
-        let hr: Vec<f64> = (0..12).map(|i| 125.0 + i as f64).collect();
+        let hr: Vec<f64> = Vec::from_fn(12, |i| 125.0 + i as f64);
         let mut report = report_with(FetchedAnalysisData {
             workout_detail: Some(serde_json::json!({
                 "hr_zone_2_lower": 120.0,
