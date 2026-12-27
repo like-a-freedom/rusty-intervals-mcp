@@ -90,7 +90,11 @@ impl From<&LactateSampleDto> for LactateSampleInput {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AnnotateActivityInput {
-    /// Separate mode. Create a manual activity for a completed workout without a recording. Preview first.
+    /// Current local offset from UTC for mark_done_event_id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min=-720,max=840))]
+    utc_offset_minutes: Option<i16>,
+    /// Preview a completed workout without a recording.
     #[serde(skip_serializing_if = "Option::is_none")]
     mark_done_event_id: Option<i32>,
     /// Activity ID (or use `date`).
@@ -357,6 +361,11 @@ impl IntentHandler for AnnotateActivityHandler {
     ) -> Result<IntentOutput, IntentError> {
         if input.get("mark_done_event_id").is_some() {
             return manual::complete(&input, client.as_ref()).await;
+        }
+        if input.get("utc_offset_minutes").is_some() {
+            return Err(IntentError::validation(
+                "utc_offset_minutes requires mark_done_event_id",
+            ));
         }
         let parsed = decode_and_validate_input(&input)?;
         let resolve_input = build_resolve_input(&parsed);

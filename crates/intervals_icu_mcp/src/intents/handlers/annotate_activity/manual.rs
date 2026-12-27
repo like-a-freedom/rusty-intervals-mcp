@@ -9,11 +9,23 @@ pub(super) fn validate(input: &Value) -> Result<i32, IntentError> {
     if args.keys().any(|key| {
         !matches!(
             key.as_str(),
-            "mark_done_event_id" | "dry_run" | "preview_id" | "idempotency_token"
+            "mark_done_event_id"
+                | "utc_offset_minutes"
+                | "dry_run"
+                | "preview_id"
+                | "idempotency_token"
         )
     }) {
         return Err(IntentError::validation(
             "Do not combine manual completion with edits to a recorded activity.",
+        ));
+    }
+    if input
+        .get("utc_offset_minutes")
+        .is_some_and(|v| !v.as_i64().is_some_and(|n| (-720..=840).contains(&n)))
+    {
+        return Err(IntentError::validation(
+            "utc_offset_minutes must be -720 to 840.",
         ));
     }
     serde_json::from_value::<AnnotateActivityInput>(input.clone())
@@ -34,12 +46,15 @@ pub(super) async fn complete(
         .get_event_details(&id.to_string())
         .await
         .map_err(|_| IntentError::api("Could not verify the calendar workout"))?;
+    let offset =
+        chrono::Duration::minutes(input["utc_offset_minutes"].as_i64().unwrap_or_default());
+    let today = (chrono::Utc::now() + offset).date_naive();
     let day = event["start_date_local"]
         .as_str()
         .and_then(|s| s.get(..10))
         .and_then(|s| s.parse::<NaiveDate>().ok())
-        .filter(|date| *date <= chrono::Utc::now().date_naive())
-        .ok_or_else(|| IntentError::validation("Only a completed workout can be marked done."))?;
+        .filter(|date| *date <= today)
+        .ok_or_else(|| IntentError::validation("Only a completed workout can be marked done. For a different local day, supply utc_offset_minutes."))?;
     if event["category"] != "WORKOUT" || event["id"] != id || !event["paired_activity_id"].is_null()
     {
         return Err(IntentError::validation(
@@ -73,6 +88,10 @@ pub(super) async fn complete(
         .extra
         .insert("would_create_manual_activity".into(), json!(true));
     out.metadata.extra.insert("workout".into(),json!({"event_id":id,"name":event["name"],"type":event["type"],"local_start":event["start_date_local"],"duration_s":event["moving_time"]}));
+    out.metadata.extra.insert(
+        "changes".into(),
+        json!({"action":"create_manual_activity","workout":out.metadata.extra["workout"]}),
+    );
     if let Some(preview) = crate::intents::preview::guard(input, &event, out)? {
         return Ok(preview);
     }

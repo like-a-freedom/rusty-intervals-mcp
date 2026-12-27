@@ -125,6 +125,7 @@ async fn manual_completion_requires_a_matching_preview_and_blocks_a_late_recordi
             .await
             .unwrap();
         assert_eq!(p.metadata.extra["would_create_manual_activity"], true);
+        assert_eq!(p.metadata.extra["changes"]["workout"]["event_id"], 41);
         args["preview_id"] = p.metadata.extra["preview_id"].clone();
         args["dry_run"] = json!(false);
         let done = router
@@ -652,5 +653,24 @@ async fn edits_check_final_times_within_the_selection_and_across_midnight() {
                     .any(|(k, v)| k == "newest" && v == "2026-03-06")
             }));
         }
+    }
+}
+
+#[tokio::test]
+async fn manual_confirmation_uses_the_athletes_day() {
+    let server = MockServer::start().await;
+    let now = chrono::Utc::now();
+    let local = (now + chrono::Duration::hours(14)).date_naive();
+    Mock::given(method("GET")).and(path("/api/v1/athlete/i111/events/41")).respond_with(
+        ResponseTemplate::new(200).set_body_json(json!({"id":41,"category":"WORKOUT","name":"Ride","type":"Ride","start_date_local":format!("{local}T00:00:00"),"moving_time":60}))).mount(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/activities"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+    let router = router(&server);
+    for offset in [840, -720, 841] {
+        let reply=router.route("annotate_activity",json!({"mark_done_event_id":41,"dry_run":true,"utc_offset_minutes":offset,"idempotency_token":"day"}),Some("i111")).await;
+        assert_eq!(reply.is_ok(), offset == 840);
     }
 }
