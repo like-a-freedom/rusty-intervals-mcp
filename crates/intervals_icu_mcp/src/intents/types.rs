@@ -412,6 +412,21 @@ fn render_text_fallback(output: &IntentOutput) -> String {
             _ => {}
         }
     }
+    for key in [
+        "status",
+        "preview_id",
+        "expires_at_unix",
+        "verification",
+        "warnings",
+        "coverage",
+        "replayed",
+        "changes",
+    ] {
+        if let Some(value) = output.metadata.extra.get(key) {
+            parts.push(format!("{key}: {value}"));
+        }
+    }
+    parts.extend(output.note.iter().chain(&output.next_actions).cloned());
     parts.join("\n\n")
 }
 
@@ -1472,11 +1487,20 @@ mod tests {
 
     #[test]
     fn intent_output_to_call_tool_result_supports_optional_text_fallback() {
-        let output = IntentOutput::new(vec![
+        let mut output = IntentOutput::new(vec![
             ContentBlock::markdown("# Recovery Summary\nReady to train."),
             ContentBlock::text("All clear."),
         ]);
 
+        output
+            .metadata
+            .extra
+            .insert("preview_id".into(), serde_json::json!("p1"));
+        output
+            .metadata
+            .extra
+            .insert("warnings".into(), serde_json::json!(["Unknown source"]));
+        output.next_actions.push("Check activity identity".into());
         let default_res = intent_output_to_call_tool_result_with_fallback(&output, false).unwrap();
         assert!(default_res.content.is_empty());
         assert!(default_res.structured_content.is_some());
@@ -1491,5 +1515,8 @@ mod tests {
             .as_str();
         assert!(text.contains("Recovery Summary"), "{text}");
         assert!(text.contains("All clear."), "{text}");
+        for fact in ["p1", "Unknown source", "Check activity identity"] {
+            assert!(text.contains(fact), "{text}");
+        }
     }
 }
