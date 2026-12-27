@@ -226,7 +226,7 @@ async fn approved_schedule_is_the_only_payload_and_is_verified_even_if_the_reply
             "{:?}",
             accepted.next_actions
         );
-        assert!(accepted.metadata.extra.get("changes").is_none());
+        assert!(!accepted.metadata.extra.contains_key("changes"));
     }
     let requests = api.received_requests().await.unwrap();
     let dispatches: Vec<_> = requests

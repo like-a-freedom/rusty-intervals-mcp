@@ -125,6 +125,17 @@ pub(in crate::intents::handlers) fn append(
         athlete_selected,
     } = &comparison.matching
     {
+        if let Some(first) = comparison.observed_efforts.first()
+            && !output
+                .metadata
+                .extra
+                .get("facts")
+                .is_some_and(|f| f["recording"]["gap_count"].as_u64().unwrap_or_default() > 0)
+        {
+            output.next_actions.push(format!(
+                "To inspect the recording while the plan is unavailable use analyze_training with target_type 'single', activity_id {}, analysis_type 'streams', stream_start_s {}, stream_end_s {}.",
+                json!(activity_id),first.start_s,first.start_s+first.duration_s));
+        }
         let selection = event_id
             .as_ref()
             .filter(|_| *athlete_selected)
