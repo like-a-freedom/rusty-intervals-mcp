@@ -64,28 +64,58 @@ pub(super) async fn modify_training_with_context(
         per_event_fields.push(fields);
     }
     let mut destination_calendar = Vec::new();
-    let mut destination_dates = Vec::new();
-    for fields in &per_event_fields {
-        if let Some(start) = fields.get("start_date_local").and_then(Value::as_str) {
-            destination_dates.push(crate::content::date::parse_date(&start[..10], "new_date")?);
+    let mut conflicts = Vec::new();
+    if per_event_fields
+        .iter()
+        .any(|f| f.get("start_date_local").is_some() || f.get("moving_time").is_some())
+    {
+        let mut proposed = Vec::new();
+        let mut dates = Vec::new();
+        for (original, fields) in matching.iter().zip(&per_event_fields) {
+            let mut event = original.clone();
+            let start = fields["start_date_local"]
+                .as_str()
+                .unwrap_or(&original.start_date_local);
+            event.start_date_local = crate::domains::events::normalize_event_start(start)
+                .ok_or_else(|| IntentError::validation("Invalid local start"))?;
+            event.moving_time = fields["moving_time"].as_i64().or(original.moving_time);
+            let start =
+                chrono::NaiveDateTime::parse_from_str(&event.start_date_local, "%Y-%m-%dT%H:%M:%S")
+                    .map_err(|_| IntentError::validation("Invalid local time"))?;
+            let end = chrono::Duration::try_seconds(event.moving_time.unwrap_or(0))
+                .and_then(|d| start.checked_add_signed(d))
+                .ok_or_else(|| IntentError::validation("Invalid event duration"))?;
+            dates.extend([start.date(), end.date()]);
+            proposed.push(event);
+        }
+        if let (Some(first), Some(last)) = (dates.iter().min(), dates.iter().max()) {
+            destination_calendar = client
+                .get_events_range(first.pred_opt().unwrap_or(*first), *last)
+                .await
+                .map_err(|_| {
+                    IntentError::api(
+                        "The destination calendar could not be verified; no changes were sent.",
+                    )
+                })?;
+            destination_calendar.sort_by(|left, right| left.id.cmp(&right.id));
+        }
+        let unselected = destination_calendar
+            .iter()
+            .filter(|other| !matching.iter().any(|selected| selected.id == other.id));
+        for (idx, event) in proposed.iter().enumerate() {
+            for other in unselected
+                .clone()
+                .filter(|o| calendar_collision(event, o))
+                .chain(
+                    proposed[idx + 1..]
+                        .iter()
+                        .filter(|o| calendar_collision(event, o) || calendar_collision(o, event)),
+                )
+            {
+                conflicts.push(serde_json::json!({"event_id":event.id,"conflicting_event_id":other.id,"local_start":other.start_date_local}));
+            }
         }
     }
-    if let (Some(first), Some(last)) = (
-        destination_dates.iter().min(),
-        destination_dates.iter().max(),
-    ) {
-        destination_calendar = client.get_events_range(*first, *last).await.map_err(|_| {
-            IntentError::api(
-                "The destination calendar could not be verified; no changes were sent.",
-            )
-        })?;
-        destination_calendar.sort_by(|left, right| left.id.cmp(&right.id));
-    }
-    let conflicts = matching.iter().zip(&per_event_fields).flat_map(|(event,fields)| {
-        destination_calendar.iter().filter(|other| !matching.iter().any(|selected| selected.id == other.id))
-            .filter(|other| calendar_collision(event,fields,other))
-            .map(|other|serde_json::json!({"event_id":event.id,"conflicting_event_id":other.id,"local_start":other.start_date_local}))
-    }).collect::<Vec<_>>();
     let changes = matching
         .iter()
         .zip(&per_event_fields)
@@ -363,11 +393,9 @@ pub(super) fn matched_event_ids(events: &[Event]) -> Result<Vec<&str>, IntentErr
         .collect()
 }
 
-fn calendar_collision(event: &Event, fields: &Value, other: &Event) -> bool {
+fn calendar_collision(event: &Event, other: &Event) -> bool {
     use intervals_icu_client::EventCategory;
-    let Some(start) = fields.get("start_date_local").and_then(Value::as_str) else {
-        return false;
-    };
+    let start = &event.start_date_local;
     let Some(other_start) = crate::domains::events::normalize_event_start(&other.start_date_local)
     else {
         return true;
@@ -401,13 +429,7 @@ fn calendar_collision(event: &Event, fields: &Value, other: &Event) -> bool {
     if left == right {
         return true;
     }
-    let (Some(left_seconds), Some(right_seconds)) = (
-        fields
-            .get("moving_time")
-            .and_then(Value::as_i64)
-            .or(event.moving_time),
-        other.moving_time,
-    ) else {
+    let (Some(left_seconds), Some(right_seconds)) = (event.moving_time, other.moving_time) else {
         return false;
     };
     let (Some(left_end), Some(right_end)) = (

@@ -601,3 +601,56 @@ async fn large_history_bounds_output_without_losing_weekly_totals() {
     assert!(serde_json::to_vec(&out).unwrap().len() < 12000);
     assert_eq!(server.received_requests().await.unwrap().len(), 4);
 }
+
+#[tokio::test]
+async fn edits_check_final_times_within_the_selection_and_across_midnight() {
+    for batch in [true, false] {
+        let api = MockServer::start().await;
+        let a = json!({"id":41,"category":"WORKOUT","name":"First","type":"Run","moving_time":1200,"start_date_local":"2026-03-05T23:30:00"});
+        let b = json!({"id":42,"category":"WORKOUT","name":"Second","type":"Run","moving_time":1200,"start_date_local":"2026-03-06T00:15:00"});
+        for (resource, data) in [
+            ("events/41", a.clone()),
+            ("events/42", b.clone()),
+            ("events", if batch { json!([]) } else { json!([a, b]) }),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/athlete/i111/{resource}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(data))
+                .mount(&api)
+                .await;
+        }
+        let router = router(&api);
+        let mut args = if batch {
+            json!({"target_event_ids":["41","42"],"new_date":"2026-03-10T07:00:00"})
+        } else {
+            json!({"target_event_ids":["41"],"new_duration_s":3600})
+        };
+        args["action"] = json!("modify");
+        args["dry_run"] = json!(true);
+        args["idempotency_token"] = json!("check-edits");
+        let preview = router
+            .route("modify_training", args.clone(), Some("i111"))
+            .await
+            .unwrap();
+        assert_eq!(
+            preview.metadata.extra["conflicts"][0]["conflicting_event_id"], "42",
+            "batch={batch}"
+        );
+        args["preview_id"] = preview.metadata.extra["preview_id"].clone();
+        args["dry_run"] = json!(false);
+        let reply = router
+            .route("modify_training", args, Some("i111"))
+            .await
+            .unwrap();
+        assert_eq!(reply.metadata.extra["status"], "blocked");
+        let requests = api.received_requests().await.unwrap();
+        assert!(requests.iter().all(|r| r.method.as_str() == "GET"));
+        if !batch {
+            assert!(requests.iter().any(|r| {
+                r.url
+                    .query_pairs()
+                    .any(|(k, v)| k == "newest" && v == "2026-03-06")
+            }));
+        }
+    }
+}
