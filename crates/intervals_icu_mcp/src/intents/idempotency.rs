@@ -406,8 +406,14 @@ impl IdempotencyMiddleware {
                 let output = match action().await {
                     Ok(output) => output,
                     Err(action_error) => {
+                        let partial = match &action_error {
+                            IntentError::PartialAnnotation { activity_id, .. } => {
+                                Some(activity_id.as_str())
+                            }
+                            _ => None,
+                        };
                         if journal
-                            .mark_unknown(token, request_fingerprint, owner)
+                            .record_uncertain(token, request_fingerprint, owner, partial)
                             .await
                             .is_err()
                         {
@@ -449,7 +455,7 @@ impl IdempotencyMiddleware {
         &self,
         token: &str,
         owner: Option<&str>,
-    ) -> Result<Option<String>, IntentError> {
+    ) -> Result<Option<super::journal::OperationStatus>, IntentError> {
         if let Some(journal) = &self.journal {
             return journal
                 .status(token, owner)
@@ -461,7 +467,10 @@ impl IdempotencyMiddleware {
             .entries
             .get(token)
             .filter(|e| !e.is_expired() && e.owner.as_deref() == owner)
-            .map(|_| "completed".to_string()))
+            .map(|_| super::journal::OperationStatus {
+                state: "completed".into(),
+                partial_activity: None,
+            }))
     }
 
     pub async fn get(

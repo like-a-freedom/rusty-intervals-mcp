@@ -57,6 +57,11 @@ pub(crate) enum Reservation {
     Replay(Box<IntentOutput>),
 }
 
+pub(super) struct OperationStatus {
+    pub state: String,
+    pub partial_activity: Option<String>,
+}
+
 #[derive(Clone)]
 pub(crate) struct OperationJournal {
     store: StateStore,
@@ -76,22 +81,35 @@ impl OperationJournal {
         &self,
         token: &str,
         owner: Option<&str>,
-    ) -> Result<Option<String>, OperationJournalError> {
+    ) -> Result<Option<OperationStatus>, OperationJournalError> {
         let key = digest(SCOPE_HASH_DOMAIN, token.as_bytes());
         let owner_hash = owner.map(|v| digest(OWNER_HASH_DOMAIN, v.as_bytes()).to_vec());
-        Ok(self
-            .store
-            .run(move |db| {
+        let row=self.store.run(move |db| {
                 Ok(db
                     .query_row(
-                        "SELECT state FROM idempotency_operations
+                        "SELECT state,annotation_nonce,annotation_ciphertext FROM idempotency_operations
                 WHERE scope_hash=?1 AND owner_hash IS ?2 AND (expires_at IS NULL OR expires_at>?3)",
                         params![key.as_slice(), owner_hash, now_millis()],
-                        |row| row.get(0),
+                        |row| Ok((row.get::<_,String>(0)?,row.get::<_,Option<Vec<u8>>>(1)?,row.get::<_,Option<Vec<u8>>>(2)?)),
                     )
                     .optional()?)
             })
-            .await?)
+            .await?;
+        let Some((state, nonce, ciphertext)) = row else {
+            return Ok(None);
+        };
+        let partial_activity = match (nonce, ciphertext) {
+            (Some(n), Some(c)) if state == "unknown" => Some(
+                String::from_utf8(self.store.decrypt(&key, &n, &c)?)
+                    .map_err(|_| OperationJournalError::InvalidResult)?,
+            ),
+            (None, None) => None,
+            _ => return Err(OperationJournalError::InvalidResult),
+        };
+        Ok(Some(OperationStatus {
+            state,
+            partial_activity,
+        }))
     }
 
     pub(crate) async fn reserve(
@@ -273,16 +291,30 @@ impl OperationJournal {
         fingerprint: &str,
         owner: Option<&str>,
     ) -> Result<(), OperationJournalError> {
+        self.record_uncertain(token, fingerprint, owner, None).await
+    }
+
+    pub(super) async fn record_uncertain(
+        &self,
+        token: &str,
+        fingerprint: &str,
+        owner: Option<&str>,
+        partial_activity: Option<&str>,
+    ) -> Result<(), OperationJournalError> {
         let scope_hash = digest(SCOPE_HASH_DOMAIN, token.as_bytes());
         let fingerprint_hash = digest(FINGERPRINT_HASH_DOMAIN, fingerprint.as_bytes());
         let owner_hash = owner.map(|value| digest(OWNER_HASH_DOMAIN, value.as_bytes()).to_vec());
 
+        let (nonce, ciphertext) = partial_activity
+            .map(|id| self.store.encrypt(&scope_hash, id.as_bytes()))
+            .transpose()?
+            .unzip();
         self.store
             .run(move |connection| {
                 let updated = connection.execute(
-                    "UPDATE idempotency_operations SET state = 'unknown'
+                    "UPDATE idempotency_operations SET state = 'unknown',annotation_nonce=?4,annotation_ciphertext=?5
                      WHERE scope_hash = ?1 AND fingerprint_hash = ?2 AND owner_hash IS ?3 AND state = 'active'",
-                    params![scope_hash.as_slice(), fingerprint_hash.as_slice(), owner_hash],
+                    params![scope_hash.as_slice(), fingerprint_hash.as_slice(), owner_hash,nonce,ciphertext],
                 )?;
                 (updated == 1).ok_or(StateStoreError::InvalidTransition)
             })
@@ -417,6 +449,39 @@ mod tests {
     #[test]
     fn reservation_does_not_embed_completed_output() {
         assert!(size_of::<Reservation>() < size_of::<IntentOutput>());
+    }
+
+    #[tokio::test]
+    async fn partial_annotation_is_private_to_the_original_owner() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = StateStore::open(directory.path().join("operations.sqlite3"), [3; 32]).unwrap();
+        let journal = OperationJournal::new(store.clone());
+        journal
+            .reserve("key", "body", Some("alice"), Some("tenant"), None)
+            .await
+            .unwrap();
+        journal
+            .record_uncertain("key", "body", Some("alice"), Some("i7001"))
+            .await
+            .unwrap();
+        for other in [None, Some("bob")] {
+            assert!(journal.status("key", other).await.unwrap().is_none());
+        }
+        let status = journal.status("key", Some("alice")).await.unwrap().unwrap();
+        assert_eq!(status.partial_activity.as_deref(), Some("i7001"));
+        assert_eq!(status.state, "unknown");
+        store
+            .run(|db| {
+                let data: Vec<u8> = db.query_row(
+                    "SELECT annotation_ciphertext FROM idempotency_operations",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_ne!(data, b"i7001");
+                Ok(())
+            })
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

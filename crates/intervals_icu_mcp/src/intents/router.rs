@@ -168,7 +168,7 @@ impl IntentRouter {
                 token,
             );
             let state = self.idempotency.status(&key, owner).await?;
-            let status = state.as_deref().unwrap_or("unavailable");
+            let status = state.as_ref().map_or("unavailable", |s| s.state.as_str());
             let mut out = IntentOutput::markdown(format!(
                 "Operation journal: {status}. Check upstream state before any new write. Completion records a response, not independent verification."
             ));
@@ -179,6 +179,22 @@ impl IntentRouter {
                 out.metadata
                     .extra
                     .insert("operation_id".into(), Value::from(key));
+            }
+            if let Some(id) = state.as_ref().and_then(|s| s.partial_activity.as_ref()) {
+                let fields = &mut out.metadata.extra;
+                fields.insert("activity_id".into(), serde_json::json!(id));
+                fields.insert(
+                    "steps".into(),
+                    serde_json::json!({"activity":"accepted","comment":"unknown"}),
+                );
+                fields.insert("retryable".into(), Value::Bool(false));
+                out.next_actions.push("Check the description and comment separately. Never resend either write automatically.".into());
+                if crate::read_only_query_enabled() {
+                    fields.insert("read_checks".into(),serde_json::json!([
+                        {"name":"query_raw_data","arguments":{"operation_id":"getActivity","params":{"id":id},"fields":["id","description"]}},
+                        {"name":"query_raw_data","arguments":{"operation_id":"listActivityMessages","params":{"id":id},"limit":20}}
+                    ]));
+                }
             }
             tracing::info!(state = status, "Operation status inspected");
             return Ok(out);

@@ -3589,6 +3589,15 @@ async fn stdio_partial_annotation_can_be_inspected_after_restart_without_second_
         .unwrap();
     assert_eq!(status["metadata"]["state"], "unknown");
     assert_eq!(failure["operation_id"], status["metadata"]["operation_id"]);
+    assert_eq!(
+        status["metadata"]["steps"],
+        json!({"activity":"accepted","comment":"unknown"})
+    );
+    assert_eq!(status["metadata"]["activity_id"], "i7001");
+    assert_eq!(status["metadata"]["retryable"], false);
+    assert!(!status.to_string().contains("felt tired"));
+    assert!(!status.to_string().contains("private upstream body"));
+    assert!(status.to_string().contains("listActivityMessages"));
     assert!(failure["operation_id"].is_string());
     let err = service.call_tool(action()).await.unwrap_err();
     assert!(err.to_string().contains("unknown outcome"));

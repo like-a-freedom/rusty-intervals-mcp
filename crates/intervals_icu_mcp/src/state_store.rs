@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::time::Duration;
 use thiserror::Error;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 const CONNECTION_LOCK_TIMEOUT: Duration = Duration::from_millis(250);
 const CONNECTION_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -149,7 +149,7 @@ impl StateStore {
                     ON idempotency_operations(state, created_at);
                 PRAGMA user_version = 2;",
             )?;
-        } else {
+        } else if schema_version == 0 {
             transaction.execute_batch(CREATE_IDEMPOTENCY_TABLE_V2)?;
             transaction.execute_batch(
                 "CREATE INDEX idempotency_operations_state_created
@@ -165,6 +165,13 @@ impl StateStore {
                 PRAGMA user_version = 2;",
             )?;
         }
+        // Preserve the unknown-state check and the original reservation. Partial
+        // annotation evidence never becomes a completed or replayable response.
+        transaction.execute_batch(
+            "ALTER TABLE idempotency_operations ADD COLUMN annotation_nonce BLOB;
+             ALTER TABLE idempotency_operations ADD COLUMN annotation_ciphertext BLOB;
+             PRAGMA user_version = 3;",
+        )?;
         transaction.commit()?;
         Ok(())
     }
@@ -399,10 +406,27 @@ mod tests {
             )
             .expect("read migrated record");
 
-        assert_eq!(version, 2);
+        assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(record.0, None);
         assert_eq!(record.1, "unknown");
         assert_eq!(record.2, 123);
+    }
+
+    #[test]
+    fn upgrading_v2_keeps_unknown_operations_without_inventing_annotation_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v2.db");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(CREATE_IDEMPOTENCY_TABLE_V2).unwrap();
+        db.execute_batch(
+            "PRAGMA user_version=2;
+          INSERT INTO idempotency_operations(scope_hash,fingerprint_hash,state,created_at)
+          VALUES(zeroblob(32),zeroblob(32),'unknown',123);",
+        )
+        .unwrap();
+        StateStore::open(path, [1; 32]).unwrap();
+        let count:i64=db.query_row("SELECT count(*) FROM idempotency_operations WHERE state='unknown' AND annotation_nonce IS NULL AND annotation_ciphertext IS NULL",[],|row|row.get(0)).unwrap();
+        assert_eq!(count, 1);
     }
 
     #[tokio::test]
