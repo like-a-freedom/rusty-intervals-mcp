@@ -120,9 +120,11 @@ enum ThresholdSourceInput {
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ManageProfileInput {
-    /// Use get for profile details, coaching_context for dated availability and operation_status for a previous write.
+    /// Add 4 weeks by sport, recovery, thresholds and bookings to coaching_context.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    planning: Option<bool>,
     action: ManageProfileAction,
-    /// Sections: overview, zones, thresholds, metrics (fitness/load snapshot)
+    /// overview, zones, thresholds, metrics
     #[serde(skip_serializing_if = "Option::is_none")]
     sections: Option<Vec<String>>,
     /// Local day for update_wellness or coaching_context.
@@ -131,16 +133,16 @@ struct ManageProfileInput {
     /// Only reported fields. Scores 1..4, sleepSecs in seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     wellness: Option<wellness::WellnessPatch>,
-    /// Sport code, e.g. Ride. Required when more than one setting matches unless an ID is supplied.
+    /// e.g. Ride. Select one setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     sport_type: Option<String>,
-    /// Exact sport settings ID from this athlete's settings.
+    /// Settings ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     sport_settings_id: Option<i64>,
-    /// Inspect proposed changes without sending a write.
+    /// Preview only.
     #[serde(default)]
     dry_run: bool,
-    /// Receipt from dry_run for the same arguments and athlete.
+    /// Bound receipt.
     #[serde(skip_serializing_if = "Option::is_none")]
     preview_id: Option<String>,
     /// New AeT HR (bpm) for update_thresholds
@@ -227,7 +229,7 @@ impl IntentHandler for ManageProfileHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Manages athlete profile. Actions: get (zones, metrics), coaching_context(date), update_wellness, update_thresholds. After a lost write response start with operation_status(idempotency_token), then run read_checks directly. Threshold example: sport_type=Ride, new_aet_hr=155, new_lt_hr=175, apply_to_activities=false, dry_run=true, idempotency_token. Show old and new bpm, source and history option. Stop for athlete approval before apply. Read skill://intervals-manage-profile/references/thresholds.md before changes."
+        "Manages athlete profile. Actions: get (zones, metrics), coaching_context(date, planning=true for blocks), update_wellness, update_thresholds. After a lost write response start with operation_status(idempotency_token), then run read_checks directly. Threshold example: sport_type=Ride, new_aet_hr=155, new_lt_hr=175, apply_to_activities=false, dry_run=true, idempotency_token. Show old and new bpm, source and history option. Stop for athlete approval before apply. Read skill://intervals-manage-profile/references/thresholds.md before changes."
     }
 
     fn input_schema(&self) -> Value {

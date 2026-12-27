@@ -451,3 +451,58 @@ async fn comparison_skips_other_sports_and_distinguishes_complete_from_unknown_r
         "{result:?}"
     );
 }
+
+#[tokio::test]
+async fn planning_context_reports_coverage_without_inventing_missed_workouts() {
+    let server = MockServer::start().await;
+    for (resource, data) in [
+        (
+            "events",
+            json!([
+            {"id":41,"category":"WORKOUT","name":"Key","start_date_local":"2026-03-05T08:00:00"},
+            {"id":42,"category":"WORKOUT","name":"Easy","start_date_local":"2026-03-07T08:00:00"},
+            {"id":43,"category":"WORKOUT","name":"Booked","start_date_local":"2026-04-17T08:00:00"},
+            {"id":44,"category":"RACE_A","name":"A","start_date_local":"2026-05-04T08:00:00"}]),
+        ),
+        (
+            "activities",
+            json!([
+            {"id":"i1","type":"Run","start_date_local":"2026-03-05T08:00:00","paired_event_id":41,"moving_time":1500,"icu_training_load":30},
+            {"id":"i2","type":"Run","start_date_local":"2026-03-08T08:00:00","moving_time":300}]),
+        ),
+        (
+            "sport-settings",
+            json!([{"id":91,"types":["Run"],"lthr":170}]),
+        ),
+        (
+            "wellness/2026-03-09",
+            json!({"id":"2026-03-09","fatigue":4,"sleepSecs":18000}),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/athlete/i111/{resource}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(data))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let out = router(&server)
+        .route(
+            "manage_profile",
+            json!({"action":"coaching_context","date":"2026-03-09","planning":true}),
+            Some("i111"),
+        )
+        .await
+        .unwrap();
+    let p = &out.metadata.extra["planning"];
+    assert_eq!(p["weeks"][0]["moving_s"], 1800);
+    assert_eq!(p["weeks"][0]["observed_load"].as_f64(), Some(30.));
+    assert_eq!(p["weeks"][0]["missing_load"], 1);
+    assert_eq!(p["sessions"][0]["status"], "paired");
+    assert_eq!(p["sessions"][1]["status"], "unconfirmed");
+    assert_eq!(p["sessions"][2]["status"], "planned");
+    assert_eq!(p["recovery"]["fatigue"], 4);
+    assert_eq!(p["thresholds"][0]["lthr"].as_f64(), Some(170.));
+    assert_eq!(out.metadata.extra["constraints"][0]["event_id"], "44");
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+}
