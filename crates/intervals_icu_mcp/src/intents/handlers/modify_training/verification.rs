@@ -102,6 +102,11 @@ pub(crate) async fn verify_writes(
                         }
                     }
                 }
+                let steps = &actual["workout_doc"]["steps"];
+                let comparison = compare_steps(wanted, steps);
+                if comparison == "mismatch" {
+                    fields.push("workout_doc.steps".into());
+                }
                 if !fields.is_empty() {
                     mismatches.push(json!({"id":id,"fields":fields,"reason":"readback_mismatch"}));
                 }
@@ -121,11 +126,12 @@ pub(crate) async fn verify_writes(
                         projected.insert(field.into(), value.clone());
                     }
                 }
-                let parsed_steps = actual
+                let mut parsed_steps = actual
                     .get("workout_doc")
                     .and_then(|doc| doc.get("steps"))
                     .map(|steps| json!({"availability":"available","steps":bounded_steps(steps,0)}))
                     .unwrap_or_else(|| json!({"availability":"unavailable"}));
+                parsed_steps["comparison"] = json!(comparison);
                 events.push(json!({"id":id,"verified":fields.is_empty(),"actual":projected,"parsed_workout_steps":parsed_steps}));
             }
             Err(_) => {
@@ -189,4 +195,62 @@ fn bounded_steps(value: &Value, depth: usize) -> Value {
         Value::String(value) => Value::String(value.chars().take(64).collect()),
         value => value.clone(),
     }
+}
+
+fn compare_steps(wanted: &Value, steps: &Value) -> &'static str {
+    let Some(expected) = wanted["description"]
+        .as_str()
+        .and_then(crate::domains::workout_validator::ftp_steps)
+    else {
+        return "unknown";
+    };
+    let mut actual = Vec::new();
+    if expand_steps(steps, &mut actual, 0).is_none() {
+        return "unknown";
+    }
+    if expected.len() != actual.len()
+        || expected
+            .iter()
+            .zip(actual)
+            .any(|(&(secs, pct), (s, p))| f64::from(secs) != s || (pct - p).abs() > 1e-6)
+    {
+        "mismatch"
+    } else {
+        "matched"
+    }
+}
+
+fn expand_steps(steps: &Value, out: &mut Vec<(f64, f64)>, depth: u8) -> Option<()> {
+    let list = steps.as_array()?;
+    if depth > 4 || list.len() > 256 || list.is_empty() {
+        return None;
+    }
+    for step in list {
+        let n = match step.get("reps") {
+            None => 1,
+            Some(v) => v.as_u64()?,
+        };
+        if !(1..=256).contains(&n) {
+            return None;
+        }
+        for _ in 0..n {
+            if out.len() >= 256 {
+                return None;
+            }
+            if let Some(children) = step.get("steps").filter(|v| !v.is_null()) {
+                expand_steps(children, out, depth + 1)?;
+            } else {
+                let power = &step["power"];
+                if !power["units"].as_str()?.eq_ignore_ascii_case("%ftp")
+                    || power["ramp"] == true
+                    || !power["start"].is_null()
+                    || !power["end"].is_null()
+                {
+                    return None;
+                }
+                out.push((step["duration"].as_f64()?, power["value"].as_f64()?));
+            }
+        }
+    }
+    Some(())
 }

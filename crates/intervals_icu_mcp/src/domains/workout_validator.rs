@@ -259,6 +259,50 @@ fn parse_workout_sections(description: &str) -> Vec<WorkoutSection> {
     sections
 }
 
+/// Expand only timed constant FTP targets. Free text and unsupported targets
+/// must not gain a verification claim from matching durations alone.
+pub(crate) fn ftp_steps(description: &str) -> Option<Vec<(u32, f64)>> {
+    let sections = parse_workout_sections(description);
+    let count = description
+        .lines()
+        .filter(|l| l.trim().starts_with("- "))
+        .count();
+    if count == 0 || sections.iter().map(|s| s.steps.len()).sum::<usize>() != count {
+        return None;
+    }
+    let mut result = Vec::new();
+    for (i, s) in sections.iter().enumerate() {
+        if s.repeat_count == 0 || s.repeat_count > 256 {
+            return None;
+        }
+        for r in 0..s.repeat_count {
+            for (j, step) in s.steps.iter().enumerate() {
+                if s.repeat_count > 1
+                    && r + 1 == s.repeat_count
+                    && i + 1 < sections.len()
+                    && s.steps.len() > 1
+                    && j + 1 == s.steps.len()
+                {
+                    continue;
+                }
+                let mut words = step.text.split_whitespace();
+                let _dash = words.next()?;
+                let _duration = words.next()?;
+                let target = words.next()?.strip_suffix('%')?.parse::<f64>().ok()?;
+                if !target.is_finite()
+                    || words.next().is_some_and(|u| !u.eq_ignore_ascii_case("ftp"))
+                    || words.next().is_some()
+                    || result.len() >= 256
+                {
+                    return None;
+                }
+                result.push((step.duration_seconds, target));
+            }
+        }
+    }
+    Some(result)
+}
+
 /// Sum all step durations accounting for section repeat counts.
 ///
 /// When a repeat block (N > 1) is followed by another section (e.g. Cooldown),

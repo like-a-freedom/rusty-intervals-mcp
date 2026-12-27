@@ -312,3 +312,58 @@ async fn compact_block_has_one_copy_of_instructions_and_an_optional_table() {
     assert_eq!(full.metadata.extra["facts"], brief.metadata.extra["facts"]);
     assert!(serde_json::to_string(&full).unwrap().len() > rendered.len());
 }
+
+#[tokio::test]
+async fn readback_compares_order_duration_and_ftp_instead_of_trusting_saved_text() {
+    for (pct, duration, result) in [
+        (95, 180, "matched"),
+        (85, 180, "mismatch"),
+        (95, 150, "mismatch"),
+        (95, 0, "unknown"),
+    ] {
+        let (api, router) = fixture(json!([])).await;
+        let mut args = plan();
+        args["sessions"].as_array_mut().unwrap().truncate(1);
+        args["sessions"][0]["steps_text"] = json!("2x\n- 3m 95% FTP\n- 2m 50% FTP");
+        args["sessions"][0]["duration_s"] = json!(600);
+        let preview = router
+            .route("plan_training", args, Some("i111"))
+            .await
+            .unwrap();
+        let mut saved = preview.metadata.extra["changes"][0].clone();
+        saved["id"] = json!(88);
+        Mock::given(method("POST"))
+            .and(path("/api/v1/athlete/i111/events/bulk"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([saved])))
+            .expect(1)
+            .mount(&api)
+            .await;
+        if duration != 0 {
+            saved["workout_doc"] = json!({"steps":[{"reps":2,"steps":[{"duration":duration,"power":{"units":"%ftp","value":pct}},{"duration":120,"power":{"units":"%ftp","value":50}}]}]});
+        }
+        Mock::given(method("GET"))
+            .and(path("/api/v1/athlete/i111/events/88"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(saved))
+            .expect(1)
+            .mount(&api)
+            .await;
+        let accepted = router
+            .route(
+                "plan_training",
+                preview.metadata.extra["apply"].clone(),
+                Some("i111"),
+            )
+            .await
+            .unwrap();
+        let meta = accepted.metadata.extra;
+        assert_eq!(
+            meta["events"][0]["parsed_workout_steps"]["comparison"],
+            result
+        );
+        assert_eq!(meta["status"] == "verified", result != "mismatch");
+        assert_eq!(
+            meta["mismatches"].as_array().unwrap().is_empty(),
+            result != "mismatch"
+        );
+    }
+}
