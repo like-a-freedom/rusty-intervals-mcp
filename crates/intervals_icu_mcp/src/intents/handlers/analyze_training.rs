@@ -48,7 +48,7 @@ impl IntentHandler for AnalyzeTrainingHandler {
          Single: `target_type=\"single\"` + `date` or `activity_id` (`compare_with_plan`, `stream_start_s`/\
          `stream_end_s`). Period: `target_type=\"period\"` + `period_start=\"2025-04-01\"`, \
          `period_end=\"2025-06-30\"` (Do not use start_date/end_date; `include_plan_context`, \
-         `library_folder_id`). `analysis_type`: `summary`, `detailed`, `intervals`, `streams`; period-only `coach_review` returns compact calendar and weekly facts."
+         `library_folder_id`). `analysis_type`: `summary`, `detailed`, `intervals`, `streams`; period-only `coach_review` returns compact calendar and weekly facts. Interval evidence: skill://intervals-analyze-training/references/session.md"
     }
 
     fn input_schema(&self) -> Value {

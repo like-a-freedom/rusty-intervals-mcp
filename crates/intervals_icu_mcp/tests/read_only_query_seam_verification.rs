@@ -432,6 +432,26 @@ async fn verify_ten_representative_agent_workflows_and_token_budgets() {
         tools_json.len(),
         tools_json.len() / 4
     );
+    for (tool, uri) in [
+        (
+            "plan_training",
+            "skill://intervals-plan-training/references/planning.md",
+        ),
+        (
+            "modify_training",
+            "skill://intervals-modify-training/references/calendar.md",
+        ),
+        (
+            "analyze_training",
+            "skill://intervals-analyze-training/references/session.md",
+        ),
+    ] {
+        let definition = tools.tools.iter().find(|t| t.name == tool).unwrap();
+        assert!(
+            definition.description.as_deref().unwrap().contains(uri),
+            "{tool}"
+        );
+    }
     assert!(tools_json.len() < 40_000);
 
     // 2. Curated single workout by activity_id (>30d ago)

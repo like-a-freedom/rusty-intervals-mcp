@@ -284,7 +284,6 @@ enum ModifyTrainingAction {
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ModifyTrainingInput {
-    /// Action to perform
     action: ModifyTrainingAction,
     /// Copy this library workout into the calendar. The original template is never edited.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -301,7 +300,6 @@ struct ModifyTrainingInput {
     /// Target workout date (YYYY-MM-DD)
     #[serde(skip_serializing_if = "Option::is_none")]
     target_date: Option<String>,
-    /// Search by description
     #[serde(skip_serializing_if = "Option::is_none")]
     target_description_contains: Option<String>,
     /// Range start for batch operations
@@ -310,13 +308,10 @@ struct ModifyTrainingInput {
     /// Range end for batch operations
     #[serde(skip_serializing_if = "Option::is_none")]
     target_date_to: Option<String>,
-    /// New date for modify
     #[serde(skip_serializing_if = "Option::is_none")]
     new_date: Option<String>,
-    /// New name
     #[serde(skip_serializing_if = "Option::is_none")]
     new_name: Option<String>,
-    /// New description
     #[serde(skip_serializing_if = "Option::is_none")]
     new_description: Option<String>,
     /// New duration (e.g., '1:30')
@@ -358,7 +353,7 @@ impl IntentHandler for ModifyTrainingHandler {
         "Modifies or creates calendar training events (modify, create, delete workouts, races, sick/injury \
          days, notes, plan markers). Set `new_category` (`Workout`) and `new_type` (e.g. `Run`); \
          `target_date` aliases `new_date`. For completed activities, use `annotate_activity`.\n\n\
-         Preview with `dry_run: true`. Requires `idempotency_token`."
+         Preview with `dry_run: true`. Requires `idempotency_token`. Batch edits: skill://intervals-modify-training/references/calendar.md"
     }
 
     fn input_schema(&self) -> Value {

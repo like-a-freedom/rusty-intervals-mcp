@@ -208,7 +208,7 @@ impl IntentHandler for PlanTrainingHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Plans training from sessions or a periodized running template. Include recoveries in steps_text, mark key_session. Preview dry_run=true with idempotency_token. Show exact draft and wait for approval. Then send metadata.apply alone or repeat with preview_id and dry_run=false. Assignment: analyze_training include_plan_context."
+        "Plans training from sessions or a periodized running template. Include recoveries in steps_text, mark key_session. Preview dry_run=true with idempotency_token. Show exact draft and wait for approval. Then send metadata.apply alone or repeat with preview_id and dry_run=false. Assignment: analyze_training include_plan_context. Step syntax: skill://intervals-plan-training/references/planning.md"
     }
 
     fn input_schema(&self) -> Value {
