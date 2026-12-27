@@ -23,6 +23,8 @@ discovery and content retrieval. rmcp 3.13.0 already implements the wire types.
   rather than maintaining a second metadata catalog.
 - Return complete, public-cacheable results with a five-minute TTL. The small
   catalog fits one page; reject unsupported cursors instead of repeating a page.
+- Match the active tool catalog. When raw GET tools are disabled, omit their
+  skill from both listings and reject direct manifest and resource reads.
 - List entrypoints as ordinary resources for clients without Skills support.
   References remain individually readable. Directory reads are optional and are
   not advertised. Existing athlete resources keep their contracts and scope.

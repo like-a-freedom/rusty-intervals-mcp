@@ -54,15 +54,15 @@ the server exposes curated coaching `prompts` (`prompts/list`, `prompts/get`) an
 `completions` (`completion/complete`), advertises public discovery cache hints (`cacheScope: "public"`,
 `ttlMs: 300000`) on `server/discover` and list endpoints under MCP `2026-07-28+`, and propagates
 protocol-agnostic `ExecutionContext` cancellation and progress signals through read-only multi-call
-orchestration while keeping journaled mutations atomic once reserved. OpenAPI operation ids remain
+orchestration. Once reserved, the journal tracks the outcome of an upstream mutation even if the caller disconnects. OpenAPI operation ids remain
 private implementation capabilities and are neither listed as individual MCP tools nor
 accepted as `tools/call` names. See [ADR-0013](adr/0013-read-only-dynamic-query-seam.md),
 [ADR-0014](adr/0014-native-rmcp-and-mcp-spec-alignment.md),
 [ADR-0017](adr/0017-activity-annotations-and-blood-lactate.md), and
 [ADR-0018](adr/0018-upstream-pacing-and-rate-limiting.md).
 
-Native `skills/list` and `skills/get` publish eleven embedded coaching skills: one
-per intent and a raw-query workflow. `skills.rs` maps an explicit compile-time
+Native `skills/list` and `skills/get` publish one embedded workflow per intent
+and the raw-query workflow only while its tools are enabled. `skills.rs` maps an explicit compile-time
 file allowlist to rmcp manifests and `resources/read`, with SHA-256 digests,
 byte sizes and public cache hints. Only entrypoints appear in `resources/list`;
 references load on demand. No filesystem reads or upstream athlete calls occur.
@@ -80,9 +80,17 @@ Both transports require `MCP_STATE_DB_PATH` on writable local storage and a stab
 
 The browser session is in-memory and provides CSRF protection and a default athlete filter, not operator authentication or athlete isolation. Protect `/ui` and its subpaths at the proxy or restrict them to a private network. The API-key exchange is not an OAuth flow.
 
+### Coaching changes
+
+The intent router checks `MCP_READ_ONLY` before journal reservation. Each handler declares whether the requested action can write and whether the request is a supported preview. All mutations stay in the curated intents. The raw tools support GET only, independently of consultation mode.
+
+An expiring, process-local HMAC binds an approved request to the intent, caller, upstream, athlete, arguments, idempotency key and relevant live snapshot. The handler reloads its evidence before dispatch. A mismatch returns `stale_preview` with zero writes. A restart invalidates pending previews. The host obtains human consent. This check cannot exclude concurrent upstream edits after validation or provide atomic rollback.
+
+Period summaries use projected lists and dated calendar evidence. Detailed workout requests can fetch individual records or streams. User-confirmed context lives in dated Intervals.icu notes. No local athlete profile or calendar replica is required.
+
 ### Mutation journal
 
-Durable replay covers non-dry-run writes with an `idempotency_token` in `plan_training`, `modify_training`, `annotate_activity`, and `manage_profile` threshold updates. After local validation, the journal reserves the scoped key (normalized upstream URL, athlete, and token) before calling upstream. Completed results can replay for 24 hours to the original owner. HTTP ownership follows the JWT identity. Active operations left behind at restart become unknown. Unknown records block resubmission indefinitely. The SQLite v1-to-v2 schema upgrade preserves older unscoped rows. They block matching keys without replay while retained.
+Durable replay covers non-dry-run writes with an `idempotency_token` in `plan_training`, `modify_training`, `annotate_activity`, `manage_gear` and `manage_profile` threshold and wellness updates. After local validation, the journal reserves the scoped key (normalized upstream URL, athlete, and token) before calling upstream. Completed results can replay for 24 hours to the original owner. HTTP ownership follows the JWT identity. Active operations left behind at restart become unknown. Unknown records block resubmission indefinitely. The original owner can inspect the status with `manage_profile` and the original token. This action never replays a response or clears a reservation. The SQLite v1-to-v2 schema upgrade preserves older unscoped rows. They block matching keys without replay while retained.
 
 There is no JSON import for either the token registry or the operation history. Unset the obsolete registry environment variable and use a separate SQLite file; reissue registry-backed JWTs. Do not replace a legacy journal with an empty database and resume automatic retries: preserve the old files and reconcile outstanding writes upstream first. An existing non-SQLite file at the state path fails startup without importing or overwriting it.
 

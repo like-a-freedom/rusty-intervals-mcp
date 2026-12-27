@@ -128,11 +128,14 @@ The separate recovery index uses recent HRV and RHR relative to their historical
 
 ### 5. Safer mutation flows
 
-Mutating intents are designed for agents:
+For consultations, set `MCP_READ_ONLY=true`. The server allows reads and supported previews. It refuses writes before journal reservation, including writes through mixed-purpose intents. The separate `MCP_READ_ONLY_QUERY_ENABLED` flag controls only the optional GET tools and their skill.
 
-- business identifiers instead of opaque system-first flows
-- `dry_run` previews for risky changes
-- `idempotency_token` replay protection for `plan_training`, `modify_training`, `annotate_activity`, and `manage_profile` threshold updates, not previews or gear updates
+1. Choose one `idempotency_token` for the intended change. Preview with `dry_run: true`. Show the dates, selected IDs, sport, changes and conflicts to the athlete. A preview makes zero writes.
+2. Wait for explicit approval. Keep the arguments and token identical, add `metadata.preview_id` as `preview_id` and set `dry_run: false`. Preview IDs expire after 15 minutes or a server restart. Approval is the host's responsibility.
+3. On `stale_preview` no writes were sent. Start a new preview with a new token and review the current targets. An upstream change between the last check and the write remains possible. Several HTTP writes cannot be rolled back as one transaction.
+4. Check readback and discrepancies. A replay has `metadata.replayed: true` and the original `operation_id`. Inspect a lost response using `manage_profile` with `action: "operation_status"` and the original token. The journal state covers dispatch and response handling. Verify the actual effect separately. Never invent a new token to bypass an unknown outcome.
+
+Use this sequence for plan blocks, edits, deletes, library copies, reported ratings, date-selected annotations, manual completion, wellness and sport-specific thresholds. Gear changes have no preview and require confirmation before calling. The standard server journals all five writing intents. Previews never reserve a journal key.
 
 When a mutation is cancelled, panics, loses its response, or returns an error after it may have reached Intervals.icu, its outcome is uncertain. Retries with the same idempotency token are blocked rather than dispatched again. Local validation for `plan_training`, `modify_training`, and `annotate_activity` runs before the journal reserves an operation.
 
@@ -161,13 +164,13 @@ The public MCP contract is intentionally small and stable.
 
 | Intent | Purpose | Mutating | Example ask |
 |---|---|---|---:|---|
-| `plan_training` | Create training plans across any horizon | ✅ | “Build me a 12-week 50K plan” |
+| `plan_training` | Preview and confirm a dated block of sessions | ✅ | “Build me a 12-week 50K plan” |
 | `analyze_training` | Analyze a single workout or a training period | ❌ | “Analyze yesterday’s workout” |
 | `modify_training` | Move, edit, create, or delete planned calendar workouts and events | ✅ | “Move Saturday’s workout to Sunday” |
-| `annotate_activity` | Attach aligned blood lactate measurements (mmol/L), notes, or custom fields to completed activities | ✅ | “Log these blood lactate CSV readings on Tuesday’s threshold run” |
+| `annotate_activity` | Record exertion, feeling, lactate or notes, or confirm an unrecorded workout | ✅ | “Log these blood lactate CSV readings on Tuesday’s threshold run” |
 | `compare_periods` | Compare two blocks of training | ❌ | “Compare this month vs last month” |
 | `assess_recovery` | Assess readiness, recovery, and red flags | ❌ | “Am I ready for intensity tomorrow?” |
-| `manage_profile` | View or update thresholds, zones, and profile settings | ✅ | “Update my threshold values from a lab test” |
+| `manage_profile` | Read profile, coaching context or operation status, update wellness or sport thresholds | ✅ | “Update my threshold values from a lab test” |
 | `manage_gear` | List, add, or retire gear | ✅ | “How much mileage is on my shoes?” |
 | `analyze_race` | Post-race analysis and follow-up guidance | ❌ | “How did my 50K go?” |
 | `track_progress` | Detect plateaus, surface TID drift, and rank coaching hypotheses | ❌ | “Why have I stopped improving?” |
@@ -208,7 +211,7 @@ inspection of several signals.
 ### Coaching skills
 
 Each intent has a short `intervals-<intent-name>` skill; `intervals-raw-data`
-covers the read-only fallback. Names use hyphens, for example
+is visible only with the read-only fallback. Names use hyphens, for example
 `skill://intervals-analyze-training/SKILL.md`.
 
 The beta [MCP Skills extension](https://skills.extensions.modelcontextprotocol.io/specification/beta/skills)
@@ -232,7 +235,7 @@ The server advertises native MCP `prompts` and `completions` capabilities:
 | `readiness_check` | `date` (optional), `target_activity` (optional) | Guides daily `assess_recovery` Go/Modify/Recover check |
 | `safe_training_plan_block` | `period_start` (required), `period_end` (required), `focus` (optional) | Guides load/recovery inspection, athlete confirmation, and `plan_training` with a unique `idempotency_token` |
 
-`assess_recovery` always evaluates the current window. Prompts for other dates request dated training/wellness evidence and distinguish it from current recovery. `plan_training` has no `dry_run`; its prompt asks for athlete confirmation before writing.
+`assess_recovery` always evaluates the current window. Prompts for other dates request dated training/wellness evidence and distinguish it from current recovery. The planning prompt asks for a full preview and explicit approval before applying the same draft.
 
 `completion/complete` provides prefix-filtered suggestions for prompt arguments and tenant-scoped `activity_id` values on `activity://{activity_id}/streams/...` templates (bounded to 100 values per MCP spec).
 
@@ -256,7 +259,9 @@ does not produce a fatigue verdict and does not change the workout grade.
 
 ### Blood lactate and activity annotations
 
-Use `annotate_activity` to attach capillary blood lactate readings (`mmol/L`), workout notes, or scalar custom activity fields to completed recorded activities (not planned calendar events: use `modify_training`). The handler aligns meter timestamps (ISO-8601, US `MM/DD/YYYY HH:MM`, EU `DD.MM.YYYY HH:MM`, or `HH:MM`) to intervals and streams, attributes draws taken within 90 seconds after a `WORK` interval back to that rep, and upserts a `[Blood Lactate] ... [/Blood Lactate]` block in `activity.description` (default, works without Intervals.icu Supporter) and/or activity comments while preserving existing athlete notes. Preview with `dry_run: true`, apply with a fresh `idempotency_token`, and read back automatically in any single-workout `analyze_training` mode. Strava-sourced activities are rejected at preflight because Intervals.icu treats them as API read-only. See [ADR-0017](docs/adr/0017-activity-annotations-and-blood-lactate.md).
+Use `annotate_activity` to attach capillary blood lactate readings (`mmol/L`), workout notes, or scalar custom activity fields to completed recorded activities (not planned calendar events: use `modify_training`). The handler aligns meter timestamps (ISO-8601, US `MM/DD/YYYY HH:MM`, EU `DD.MM.YYYY HH:MM`, or `HH:MM`) to intervals and streams, attributes draws taken within 90 seconds after a `WORK` interval back to that rep, and upserts a `[Blood Lactate] ... [/Blood Lactate]` block in `activity.description` (default, works without Intervals.icu Supporter) and/or activity comments while preserving existing athlete notes. Preview with `dry_run: true`, apply with the returned `preview_id` and unchanged `idempotency_token`, and read back automatically in any single-workout `analyze_training` mode. Strava-sourced activities are rejected at preflight because Intervals.icu treats them as API read-only. See [ADR-0017](docs/adr/0017-activity-annotations-and-blood-lactate.md).
+
+For athlete feedback use standard `icu_rpe` (1–10) and `feel` (1 strongest, 5 weakest) fields. These are athlete reports. A successful activity patch and an uncertain comment are reported separately. Use `mark_done_event_id` as a separate action only for a completed workout without a recording. The server checks for a pairing and possible same-day duplicates before creating a manual activity.
 
 ### Current plan and workout library
 
@@ -270,18 +275,34 @@ scoped route or a filtered legacy library. Unavailable is distinct from empty.
 result. Replays can refresh that read-only context without repeating the calendar
 operation. The tool does not copy an assigned plan's workouts.
 
-Threshold updates through `manage_profile` use the operation journal. If the
-upstream contract cannot verify historical application, a request to apply to
-history stops before writing. Set `apply_to_activities: false` for a threshold-only
-update. Send positive integer BPM values and a nonblank token. When the preflight
-finds that no update can start, inspect
-`metadata.threshold_update.thresholds_updated` even if the tool returns a report
-rather than an MCP error.
+#### Preview a block
+
+Use the athlete's local time and duration in seconds. A single agreed session in a seven-day window might look like this.
+
+```json
+{
+  "period_start": "2027-02-01", "period_end": "2027-02-07",
+  "max_hours_per_week": 3, "idempotency_token": "example-block-01", "dry_run": true,
+  "sessions": [
+    {"local_start":"2027-02-02T08:00:00","sport":"Ride","name":"Easy spin","duration_s":2700}
+  ]
+}
+```
+
+Omit `sessions` only for the generic template. The time limit constrains the draft. Load projections need actual load evidence. A library copy uses `library_workout_id` and keeps the original intact. For a single new workout specify `new_type`. For changes to existing events use `target_event_ids` with string IDs. Review the selected changes and follow the [confirmation sequence](#5-safer-mutation-flows).
+
+#### Coaching evidence and preferences
+
+Start with `analyze_training` period summary for totals. Check the recorded and planned populations, explicit links, duration units and load coverage in `metadata.facts`. Ask for details or streams only for specific evidence. A link identifies a recording. It cannot prove the athlete completed every prescribed step.
+
+Use `manage_profile` with `action: "coaching_context"` and an athlete-local date for calendar rules and absences. A [dated note](crates/intervals_icu_mcp/skills/intervals-manage-profile/references/thresholds.md) carries a confirmed rule between clients. Text cannot grant authority. Use `update_wellness` with an exact `date` and a sparse `wellness` object for the athlete's daily report.
+
+For `update_thresholds` choose a unique `sport_type` or `sport_settings_id`. Send positive AeT and LT values in bpm and set `apply_to_activities` explicitly. Its default is true. Unavailable history application stops the entire update. Check `metadata.threshold_update` for acceptance, readback of each value and the separate history result.
 
 ### Public contract rules
 
 - **Names are outcome-oriented**, not endpoint-oriented.
-- **Arguments are flattened** so agents do not have to invent nested structures.
+- Use typed session, sample and wellness payloads where a change groups several values.
 - **Every public tool carries MCP `title` and `ToolAnnotations`** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) so hosts can gate writes accurately.
 - **`plan_training` advertises `idempotentHint: false`**: its 24-hour token replay protection does not guarantee idempotence after that window.
 - **Successful intent results use structured MCP output** via `structuredContent` (set `MCP_INCLUDE_TEXT_FALLBACK=true` for legacy clients that only inspect `content[]`).
@@ -780,9 +801,10 @@ back to the typed client.
 | `INTERVALS_ICU_BASE_URL` | `https://intervals.icu` | Base URL for the upstream API |
 | `INTERVALS_ICU_OPENAPI_SPEC` | unset | Explicit OpenAPI source (HTTP(S) URL or local file) |
 | `INTERVALS_ICU_SPEC_REFRESH_SECS` | `300` | Refresh cadence for the cached OpenAPI runtime |
-| `MCP_READ_ONLY_QUERY_ENABLED` | `true` | Expose `discover_raw_data` and `query_raw_data` alongside the 9 curated intents; set to `0` or `false` to disable |
+| `MCP_READ_ONLY` | `false` | Permit consultation and supported previews only |
+| `MCP_READ_ONLY_QUERY_ENABLED` | `true` | Expose the two raw GET tools and their skill alongside the ten intents. Set to `0` or `false` to disable |
 | `MCP_INCLUDE_TEXT_FALLBACK` | `false` | Set to `true`/`1` to also emit a compact text `content` block alongside `structuredContent` for legacy MCP clients |
-| `INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED` | unset | When set to `1`/`true`, wraps the typed upstream client in `DynamicClientAdapter` so mapped `IntervalsClient` methods can dispatch through the live OpenAPI runtime. The adapter-only `get_athlete_training_plan` method is not called by a production handler. See ADR-0001. Default off — no behaviour change. |
+| `INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED` | unset | When set to `1`/`true`, wraps the typed upstream client in `DynamicClientAdapter` so mapped `IntervalsClient` methods can dispatch through the live OpenAPI runtime. See ADR-0001. Default off — no behaviour change. |
 | `RUST_LOG` | `info` | Log level filter (standard `RUST_LOG` directives); noisy internals pinned to `warn` |
 | `RUST_LOG_FORMAT` | text | Set to `json` for structured one-JSON-object-per-line records; anything else gives dense single-line text with UTC millisecond timestamps |
 | `RUST_LOG_COLOR` | auto | ANSI colors in text mode: `always`/`never` (or `1`/`0`); unset follows stderr TTY detection |
@@ -848,6 +870,8 @@ MCP_TRANSPORT=http cargo run -p intervals_icu_mcp
 ```
 
 ### Testing notes
+
+See the [local coaching map](docs/agents/coaching-wayfinder.md) for audit decisions and the [bilingual evaluation protocol](evals/README.md) for independent outcome checks.
 
 The codebase includes:
 

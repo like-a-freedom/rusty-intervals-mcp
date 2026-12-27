@@ -52,6 +52,16 @@ universally readable by both this server and any other Intervals.icu MCP client 
 - Ship an embedded coaching skill (`intervals-annotate-activity`) describing the
   multi-date meter CSV workflow. See the [retrospective spec](../superpowers/specs/2026-12-14-activity-annotations-and-blood-lactate-spec.md).
 
+## Amendment on 2026-12-27
+
+- Treat `icu_rpe` and `feel` as typed athlete reports, separate from scalar
+  custom fields. Require bound previews for feedback and date selection.
+  Confirm the stored ratings by independent readback.
+- Keep manual completion separate from changes to a recorded activity.
+  Recheck the selected workout and potential duplicates before dispatch.
+- If the activity update succeeds and a comment fails, surface each step's
+  outcome. Keep the uncertain operation blocked in the journal.
+
 ## Consequences
 
 - Athletes without Intervals.icu Supporter can record and inspect blood lactate

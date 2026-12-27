@@ -4,18 +4,18 @@ The Intervals.icu MCP server uses `rmcp` and exposes ten curated intents:
 
 | Intent | Purpose |
 |---|---|
-| `plan_training` | Build a training plan for a date range |
+| `plan_training` | Preview, approve and verify a dated training block |
 | `analyze_training` | Analyze a workout or training period |
 | `modify_training` | Create, adjust, or delete planned workouts and events |
-| `annotate_activity` | Attach aligned blood lactate readings (mmol/L), notes, or custom fields to completed activities |
+| `annotate_activity` | Log reported ratings, blood lactate and notes or confirm an unrecorded workout |
 | `compare_periods` | Compare two training periods |
 | `assess_recovery` | Assess readiness and recovery |
-| `manage_profile` | Read or update the athlete profile |
+| `manage_profile` | Inspect profile, constraints and operation status or update thresholds and wellness |
 | `manage_gear` | Manage bikes and gear |
 | `analyze_race` | Analyze race performance |
 | `track_progress` | Track long-term progress and trends |
 
-OpenAPI operations stay internal. When `MCP_READ_ONLY_QUERY_ENABLED` is enabled (the default), `tools/list` also exposes `discover_raw_data` and `query_raw_data` as a `GET`-only, JSON-only, credential-redacted, 48 KB-capped fallback for unrendered endpoints or fields. Durable mutation replay covers `plan_training`, `modify_training`, `annotate_activity`, and `manage_profile` threshold updates using `idempotency_token`; it does not apply to previews or gear updates.
+OpenAPI operations stay internal. When `MCP_READ_ONLY_QUERY_ENABLED` is enabled (the default), `tools/list` also exposes `discover_raw_data` and `query_raw_data` as a `GET`-only, JSON-only, credential-redacted, 48 KB-capped fallback for unrendered endpoints or fields. The five writing intents use durable replay for actual mutations. Follow the [preview and confirmation sequence](../../README.md#5-safer-mutation-flows). Set `MCP_READ_ONLY=true` to allow only reads and supported previews. Coaching skills load through MCP resources, including the raw-data workflow only when available.
 
 ## Run the server
 

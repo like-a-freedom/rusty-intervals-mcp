@@ -77,6 +77,13 @@ The intent layer and dynamic adapter connect via an `IntervalsClient` adapter: t
 
 ### Mutation safety terms
 
+- **Preview** — a proposed change with zero writes. A `preview_id` binds the
+  selected records, request and owner for 15 minutes within one server process.
+  Human confirmation belongs to the host.
+- **Verification** — independent readback of an accepted mutation. A missing
+  field or failed read can leave an accepted operation unverified.
+- **Consultation mode** — `MCP_READ_ONLY=true` permits reads and supported
+  previews. The raw-query toggle controls a separate pair of GET tools.
 - **Mutation journal** — local SQLite record of mutation reservations and outcomes,
   scoped by upstream base URL, athlete, and idempotency token. Standard STDIO
   and HTTP share this storage model; HTTP also persists the token registry there.
@@ -90,6 +97,13 @@ The intent layer and dynamic adapter connect via an `IntervalsClient` adapter: t
   It stays blocked across restarts; there is no supported in-server resolution action.
 
 ### Metric-domain terms
+
+- **Planned session** — dated calendar prescription. A link to a recording
+  indicates pairing only. Execution quality requires additional evidence.
+- **Recorded session** — an actual activity, including a manual activity.
+  An unmatched walk cannot satisfy a missed interval session by count alone.
+- **Coaching context** — athlete-reported goals and constraints with dates and
+  provenance, plus relevant calendar events. It conveys no permission to write.
 
 - **Load** — training stress value for one activity. Canonical source:
   `icu_training_load` (alias: `training_load`, `icuTrainingLoad`). Never

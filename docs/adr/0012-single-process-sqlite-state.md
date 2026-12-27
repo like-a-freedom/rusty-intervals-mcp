@@ -4,7 +4,11 @@ The mutation journal and JWT token registry support one server process on one ho
 
 HTTP operation ownership is tied to the JWT `jti` (tokens without a `jti` use a digest of the exact verified JWT). A reissued JWT is a different owner and cannot replay the previous token's results or bypass a retained reservation. Rotating the upstream key on the same JWT record does not change ownership (see [ADR-0011](0011-server-side-token-registry.md)). `athlete_id` and an API-key hash do not establish continuity across tokens. Stable identity across reissue remains out of scope.
 
-Unknown mutation outcomes remain blocked and retained in SQLite. The server has no public MCP tool or admin endpoint to inspect or resolve them; adding one is intentionally excluded until its API, authorization rules and audit behavior are separately approved. Operators must investigate the upstream system out of band. They must not clear an unknown record or retry its mutation without evidence that the original write had no effect.
+## Amendment on 2026-12-27
+
+The original caller can inspect one operation through `manage_profile` with `action: "operation_status"` and the original `idempotency_token`. Lookup uses the same athlete, upstream and owner scope as replay. Unknown owners and missing records yield the same unavailable result. The action returns state and a scoped identifier only for accessible entries. It never returns stored content, dispatches another write or changes journal state.
+
+Unknown mutation outcomes remain blocked and retained in SQLite. There is no resolution endpoint. Check the upstream effect independently. Do not clear the journal or retry a potentially accepted mutation. A completed entry records the returned result, including reports of blocked, stale or unverified operations.
 
 ## v3.0.0 implementation
 
