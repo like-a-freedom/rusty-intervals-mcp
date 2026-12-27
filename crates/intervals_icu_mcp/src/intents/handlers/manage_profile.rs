@@ -406,11 +406,7 @@ impl ManageProfileHandler {
                 return Ok(output);
             }
         }
-        let target = if wanted_id.is_some() || wanted_type.is_some() {
-            selected_id.map(|id| id.to_string())
-        } else {
-            None
-        };
+        let target = selected_id.map(|id| id.to_string());
         let destination = target.as_deref().unwrap_or(sport_type);
         let update_fields = json!({
             "threshold_aet_hr": new_aet_hr,
@@ -460,8 +456,7 @@ impl ManageProfileHandler {
         let suggestions =
             vec!["Verify the current sport zones before using the requested thresholds.".into()];
         let next_actions = vec![
-            "To verify recalculation: assess_recovery in 5-10 minutes".into(),
-            "To plan based on new zones: plan_training".into(),
+            "Check the selected sport setting and any requested history changes separately before planning.".into(),
         ];
 
         let mut output = IntentOutput::new(content)

@@ -728,6 +728,6 @@ async fn test_execute_update_thresholds_next_actions() {
         output
             .next_actions
             .iter()
-            .any(|a| a.contains("assess_recovery"))
+            .any(|a| a.contains("selected sport setting") && a.contains("history changes"))
     );
 }
