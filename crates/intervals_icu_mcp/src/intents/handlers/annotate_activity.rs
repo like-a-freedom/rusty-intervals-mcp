@@ -22,6 +22,7 @@ use crate::engines::analysis_fetch::fetch_activity_streams;
 use crate::engines::analyze_training::single::{SingleActivityResolution, resolve_single_activity};
 use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput};
 
+mod manual;
 mod render;
 
 use render::{AnnotationView, render_applied, render_preview, render_unresolved_activity};
@@ -88,6 +89,9 @@ impl From<&LactateSampleDto> for LactateSampleInput {
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 struct AnnotateActivityInput {
+    /// Separate mode. Create a manual activity for a completed workout without a recording. Preview first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mark_done_event_id: Option<i32>,
     /// Activity ID (or use `date`).
     #[serde(skip_serializing_if = "Option::is_none")]
     activity_id: Option<String>,
@@ -148,6 +152,9 @@ impl AnnotateActivityHandler {
     }
 
     pub(crate) fn validate_before_write(input: &Value) -> Result<(), IntentError> {
+        if input.get("mark_done_event_id").is_some() {
+            return manual::validate(input).map(|_| ());
+        }
         let _ = decode_and_validate_input(input)?;
         Ok(())
     }
@@ -311,7 +318,7 @@ impl IntentHandler for AnnotateActivityHandler {
          (not planned calendar events: use `modify_training`). Aligns timestamps to intervals/streams \
          (mapping draws <=90s after a work rep back to that rep) and upserts `[Blood Lactate]` in \
          `description` (default, free, readable by all agents) and/or comments. Preview with `dry_run: true`; \
-         requires `idempotency_token`. Strava activities are read-only."
+         requires `idempotency_token`. Strava activities are read-only. For execution without a recording, preview mark_done_event_id separately to create a manual activity."
     }
 
     fn input_schema(&self) -> Value {
@@ -335,6 +342,9 @@ impl IntentHandler for AnnotateActivityHandler {
         _cache: Option<&IdempotencyCache>,
         ctx: &ExecutionContext,
     ) -> Result<IntentOutput, IntentError> {
+        if input.get("mark_done_event_id").is_some() {
+            return manual::complete(&input, client.as_ref()).await;
+        }
         let parsed = decode_and_validate_input(&input)?;
         let resolve_input = build_resolve_input(&parsed);
 

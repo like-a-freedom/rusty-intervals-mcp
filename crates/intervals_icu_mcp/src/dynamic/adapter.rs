@@ -308,6 +308,10 @@ impl IntervalsClient for DynamicClientAdapter {
         self.fallback.get_activity_candidates(date).await
     }
 
+    async fn mark_event_done(&self, event_id: i32) -> Result<Value> {
+        self.fallback.mark_event_done(event_id).await
+    }
+
     async fn get_event_details(&self, event_id: &str) -> Result<Value> {
         let args = JsonObject::from_iter([("eventId".into(), Value::from(event_id))]);
         if let Some(event) = self.try_dispatch_dynamic("showEvent", Some(&args)).await? {

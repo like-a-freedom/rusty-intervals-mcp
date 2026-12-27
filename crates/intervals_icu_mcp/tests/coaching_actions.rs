@@ -16,7 +16,10 @@ fn router(server: &MockServer) -> IntentRouter {
         ReqwestIntervalsClient::new(&server.uri(), "i111", SecretString::new("synthetic".into()))
             .unwrap();
     IntentRouter::new(
-        vec![Box::new(ManageProfileHandler::new())],
+        vec![
+            Box::new(ManageProfileHandler::new()),
+            Box::new(intervals_icu_mcp::intents::handlers::AnnotateActivityHandler::new()),
+        ],
         Arc::new(client),
         Arc::new(IdempotencyMiddleware::new()),
     )
@@ -73,4 +76,62 @@ async fn wellness_preserves_unmentioned_fields_and_confirms_only_after_readback(
         .await
         .unwrap();
     assert_eq!(retry.metadata.extra["replayed"], true);
+}
+
+#[tokio::test]
+async fn manual_completion_requires_a_matching_preview_and_blocks_a_late_recording() {
+    let server = MockServer::start().await;
+    let event = "/api/v1/athlete/i111/events/41";
+    Mock::given(method("GET")).and(path(event))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":41,"category":"WORKOUT","name":"Ride","type":"Ride","start_date_local":"2026-02-01T10:00:00","moving_time":2700})))
+        .mount(&server).await;
+    let recordings = "/api/v1/athlete/i111/activities";
+    Mock::given(method("GET"))
+        .and(path(recordings))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .up_to_n_times(3)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(recordings))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!([{"id":"i81","paired_event_id":41}])),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{event}/mark-done")))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"id":"i81","paired_event_id":41})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/activity/i81"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"id":"i81","paired_event_id":41})),
+        )
+        .mount(&server)
+        .await;
+    let router = router(&server);
+    for token in ["manual", "late"] {
+        let mut args = json!({"mark_done_event_id":41,"idempotency_token":token,"dry_run":true});
+        let p = router
+            .route("annotate_activity", args.clone(), Some("i111"))
+            .await
+            .unwrap();
+        assert_eq!(p.metadata.extra["would_create_manual_activity"], true);
+        args["preview_id"] = p.metadata.extra["preview_id"].clone();
+        args["dry_run"] = json!(false);
+        let done = router
+            .route("annotate_activity", args, Some("i111"))
+            .await
+            .unwrap();
+        if token == "manual" {
+            assert_eq!(done.metadata.extra["verification"], "verified");
+        } else {
+            assert_eq!(done.metadata.extra["writes"], 0);
+        }
+    }
 }

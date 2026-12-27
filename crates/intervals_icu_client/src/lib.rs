@@ -193,6 +193,12 @@ pub trait IntervalsClient: Send + Sync + 'static {
             })
             .collect())
     }
+    /// Mark a planned workout as done by creating a paired manual recording.
+    async fn mark_event_done(&self, _event_id: i32) -> Result<serde_json::Value> {
+        Err(IntervalsError::Config(ConfigError::Unsupported {
+            method: "mark_event_done",
+        }))
+    }
     async fn create_event(&self, event: Event) -> Result<Event>;
     async fn get_event(&self, event_id: &str) -> Result<Event>;
     /// Fetch event evidence, including structured workout targets when available.

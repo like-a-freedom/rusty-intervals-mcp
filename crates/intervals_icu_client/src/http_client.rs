@@ -781,6 +781,18 @@ impl crate::IntervalsClient for ReqwestIntervalsClient {
         self.fetch_athlete_activity(activity_id).await
     }
 
+    async fn mark_event_done(&self, event_id: i32) -> Result<serde_json::Value> {
+        let url = self.api_url(&[
+            "athlete",
+            &self.athlete_id,
+            "events",
+            &event_id.to_string(),
+            "mark-done",
+        ]);
+        self.execute_json(self.request(reqwest::Method::POST, &url))
+            .await
+    }
+
     async fn get_event_details(&self, event_id: &str) -> Result<serde_json::Value> {
         self.fetch_event_details(event_id).await
     }
