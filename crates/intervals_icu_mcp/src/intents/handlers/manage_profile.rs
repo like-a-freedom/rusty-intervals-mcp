@@ -79,7 +79,16 @@ impl ManageProfileHandler {
     pub(crate) fn validate_before_write(input: &Value) -> Result<(), IntentError> {
         let input = crate::intents::schema::decode_input::<ManageProfileInput>(input.clone())?;
         if input["action"] == "update_wellness" {
-            return wellness::validate(&input).map(|_| ());
+            wellness::validate(&input)?;
+            if input["preview_id"]
+                .as_str()
+                .is_none_or(|v| v.trim().is_empty())
+            {
+                return Err(IntentError::validation(
+                    "Preview wellness with dry_run=true first and confirm with preview_id and the same key.",
+                ));
+            }
+            return Ok(());
         }
         ThresholdUpdate::parse(&input).map(|_| ())
     }
@@ -91,9 +100,9 @@ enum ManageProfileAction {
     Get,
     UpdateThresholds,
     UpdateWellness,
-    /// Active goals, availability and upcoming calendar constraints on the given date.
+    // Active goals, availability and upcoming calendar constraints on the given date.
     CoachingContext,
-    /// Inspect a retained journal entry using the original idempotency_token. Never retries it.
+    // Inspect a retained journal entry using the original idempotency_token. Never retries it.
     OperationStatus,
 }
 
@@ -106,7 +115,7 @@ enum ThresholdSourceInput {
 
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 struct ManageProfileInput {
-    /// Action: view or update
+    /// Use get for profile details, coaching_context for dated availability and operation_status for a previous write.
     action: ManageProfileAction,
     /// Sections: overview, zones, thresholds, metrics (fitness/load snapshot)
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -173,16 +182,12 @@ impl IntentHandler for ManageProfileHandler {
 
     fn input_schema(&self) -> Value {
         let mut schema = crate::intents::schema::typed_input_schema::<ManageProfileInput>();
-        if let Some(obj) = schema.as_object_mut() {
-            obj.insert(
-                "if".to_string(),
-                json!({"properties": {"action": {"const": "update_thresholds"}}}),
-            );
-            obj.insert(
-                "then".to_string(),
-                json!({"required": ["new_aet_hr", "new_lt_hr", "idempotency_token"]}),
-            );
-        }
+        schema["allOf"] = json!([
+            {"if":{"properties":{"action":{"const":"update_thresholds"}}},"then":{"required":["new_aet_hr","new_lt_hr","idempotency_token"]}},
+            {"if":{"properties":{"action":{"const":"update_wellness"}}},"then":{"required":["date","wellness","idempotency_token"]}},
+            {"if":{"properties":{"action":{"const":"operation_status"}}},"then":{"required":["idempotency_token"]}},
+            {"if":{"properties":{"action":{"const":"coaching_context"}}},"then":{"required":["date"]}}
+        ]);
         schema
     }
 

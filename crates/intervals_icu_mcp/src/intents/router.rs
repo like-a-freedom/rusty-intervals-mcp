@@ -189,7 +189,10 @@ impl IntentRouter {
             ));
         }
         let mut result = if is_mutating_journaled {
-            if let Some(token) = handler.extract_idempotency_token(&input) {
+            if let Some(token) = handler
+                .extract_idempotency_token(&input)
+                .filter(|v| !v.trim().is_empty())
+            {
                 let dry_run = handler.is_preview(&input);
 
                 if dry_run {
@@ -217,7 +220,7 @@ impl IntentRouter {
                         let tenant_scope = serde_json::json!([base_url, athlete_id]).to_string();
                         let scoped_token = scoped_operation_token(base_url, athlete_id, &token);
                         let mut replayed = true;
-                        let mut output = self
+                        let result = self
                             .idempotency
                             .execute_for_owner_with_legacy(
                                 &scoped_token,
@@ -240,16 +243,18 @@ impl IntentRouter {
                                         .await
                                 },
                             )
-                            .await?;
-                        output
-                            .metadata
-                            .extra
-                            .insert("operation_id".into(), Value::from(scoped_token));
-                        output
-                            .metadata
-                            .extra
-                            .insert("replayed".into(), Value::from(replayed));
-                        Ok(output)
+                            .await;
+                        result.map(|mut output| {
+                            output
+                                .metadata
+                                .extra
+                                .insert("operation_id".into(), Value::from(scoped_token));
+                            output
+                                .metadata
+                                .extra
+                                .insert("replayed".into(), Value::from(replayed));
+                            output
+                        })
                     }
                 }
             } else {
@@ -1013,7 +1018,7 @@ mod tests {
 
         let corrected = json!({
             "action": "create",
-            "target_date": "2030-01-01",
+            "target_date": "2030-01-01", "new_type": "Run",
             "idempotency_token": "same-token"
         });
         assert!(

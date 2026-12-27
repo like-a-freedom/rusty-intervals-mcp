@@ -53,7 +53,21 @@ fn test_input_schema_structure() {
     let action = props.get("action").unwrap();
     let action_enum = action.get("enum").unwrap().as_array().unwrap();
     assert!(action_enum.contains(&json!("get")));
-    assert!(action_enum.contains(&json!("update_thresholds")));
+    for action in [
+        "update_thresholds",
+        "update_wellness",
+        "operation_status",
+        "coaching_context",
+    ] {
+        assert!(action_enum.contains(&json!(action)));
+        assert!(
+            schema["allOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|rule| rule["if"]["properties"]["action"]["const"] == action)
+        );
+    }
 }
 
 #[test]

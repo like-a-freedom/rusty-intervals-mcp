@@ -382,12 +382,18 @@ impl ManageGearHandler {
             .as_array()
             .ok_or_else(|| IntentError::api("Invalid gear list format".to_string()))?;
 
-        let target_gear = gear_array.iter().find(|g| {
+        let mut matching = gear_array.iter().filter(|g| {
             g.get("name")
                 .and_then(|n| n.as_str())
                 .is_some_and(|n| n.to_lowercase() == gear_name.to_lowercase())
         });
 
+        let target_gear = matching.next();
+        if matching.next().is_some() {
+            return Err(IntentError::validation(
+                "Multiple gear items match this name. List the gear and use a unique name before retiring any item.",
+            ));
+        }
         if let Some(gear) = target_gear {
             let gear_id = gear
                 .get("id")

@@ -27,7 +27,11 @@ pub(super) fn validate(input: &Value) -> Result<(&str, &Map<String, Value>), Int
     let date = input["date"]
         .as_str()
         .ok_or_else(|| IntentError::validation("Use the athlete's local date (YYYY-MM-DD)"))?;
-    crate::content::date::parse_date(date, "date")?;
+    if date.len() != 10 || chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err() {
+        return Err(IntentError::validation(
+            "Use the athlete's local date (YYYY-MM-DD)",
+        ));
+    }
     let fields = input["wellness"]
         .as_object()
         .filter(|v| !v.is_empty())

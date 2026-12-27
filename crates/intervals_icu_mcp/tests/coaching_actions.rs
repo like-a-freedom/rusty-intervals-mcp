@@ -222,3 +222,56 @@ async fn coaching_context_respects_expiry_and_treats_calendar_text_as_data() {
             .all(|r| r.method.as_str() == "GET")
     );
 }
+
+#[tokio::test]
+async fn validation_rejects_ambiguous_gear_and_invalid_write_keys_without_dispatch() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id":"a","name":"Bike"},{"id":"b","name":"BIKE"}
+        ])))
+        .mount(&server)
+        .await;
+    let r = router(&server);
+    for (name, args, reason) in [
+        (
+            "manage_gear",
+            json!({"action":"retire","gear_name":"Bike","idempotency_token":"ambiguous"}),
+            "multiple",
+        ),
+        (
+            "manage_gear",
+            json!({"action":"retire","gear_name":"Bike","idempotency_token":" "}),
+            "token",
+        ),
+        (
+            "manage_profile",
+            json!({"action":"update_wellness","date":"today","wellness":{"fatigue":3},"idempotency_token":"invalid-day","dry_run":true}),
+            "YYYY-MM-DD",
+        ),
+        (
+            "manage_profile",
+            json!({"action":"update_wellness","date":"2026-03-03","wellness":{"fatigue":3},"idempotency_token":"needs-preview"}),
+            "preview_id",
+        ),
+    ] {
+        let error = r.route(name, args, Some("i111")).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .to_lowercase()
+                .contains(&reason.to_lowercase()),
+            "{error}"
+        );
+    }
+    let status = r
+        .route(
+            "manage_profile",
+            json!({"action":"operation_status","idempotency_token":"needs-preview"}),
+            Some("i111"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status.metadata.extra["state"], "unavailable");
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
