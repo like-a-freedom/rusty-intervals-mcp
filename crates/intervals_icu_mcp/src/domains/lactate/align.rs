@@ -448,7 +448,11 @@ fn sample_stream_window(
                 count += 1;
             }
         }
-        (count > 0).then(|| sum / count as f64)
+        if count == 0 {
+            None
+        } else {
+            Some(sum / count as f64)
+        }
     };
 
     let hr_bpm = mean_for("heartrate").map(|v| v.round() as u32);

@@ -254,7 +254,11 @@ pub(crate) fn period_facts(
             execution_confirmed: false,
         });
     }
-    adherence.ratio = (adherence.due > 0).then(|| adherence.linked as f64 / adherence.due as f64);
+    adherence.ratio = if adherence.due == 0 {
+        None
+    } else {
+        Some(adherence.linked as f64 / adherence.due as f64)
+    };
     let mut unknowns = vec![
         "athlete_timezone".into(),
         "key_work_execution_confirmation".into(),
