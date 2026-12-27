@@ -4,7 +4,7 @@ Resolve one recording by ID or by local date. Check sport, start and athlete fee
 
 Preview with `dry_run: true` and one `idempotency_token`. Check the selected ID and changes. After approval pass the same inputs and key with `dry_run: false` and the returned `preview_id`. If stale, review a fresh preview under a new key. In consultation mode stop after preview.
 
-If the activity update succeeded but a comment is uncertain, check the activity and comments separately. Inspect `manage_profile` with `action: "operation_status"` and the original key. Never send the combined change again to repair a missing comment.
+If the activity update succeeded but a comment is uncertain, check the activity and comments separately. Inspect `manage_profile` with `action: "operation_status"` and the original key. Use returned `read_checks` when available. An accepted activity update still needs readback. A failed comment read leaves delivery unknown. Never send the combined change again to repair a missing comment.
 
 ## Blood lactate
 

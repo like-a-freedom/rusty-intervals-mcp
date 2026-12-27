@@ -7,7 +7,7 @@ class Approval(unittest.TestCase):
     def setUp(self):
         self.sent = []
         self.previews = []
-        self.host = CoachingHost(self.send, self.previews.append)
+        self.host = CoachingHost(self.send, self.previews.append, athlete="i123")
         self.args = dict(action="update_thresholds", sport_type="Ride", new_aet_hr=155,
                          new_lt_hr=175, apply_to_activities=False, idempotency_token="one")
 
@@ -55,3 +55,20 @@ class Approval(unittest.TestCase):
                            ("modify_training", {"action": "delete"}), ("unknown", {})]:
             self.assertTrue(self.host.call(name, args)["isError"])
         self.assertEqual(len(self.sent), 2)
+
+    def test_review_includes_athlete_and_key_instruction_gaps(self):
+        def preview(name, args):
+            return {"structuredContent": {"metadata": {
+                "status": "preview", "preview_id": "id", "changes": [{"description": None}],
+                "facts": {"missing_instructions": ["2026-03-16"]}}}}
+        host = CoachingHost(preview, self.previews.append, athlete="i123")
+        host.call("plan_training", {"dry_run": True})
+        card, = self.previews
+        self.assertEqual(card["athlete"], "i123")
+        self.assertEqual(card["missing_instructions"], ["2026-03-16"])
+
+    def test_missing_structured_preview_cannot_grant_access(self):
+        host = CoachingHost(lambda *_: {"structuredContent": None}, self.previews.append, athlete="i123")
+        host.call("manage_profile", dict(self.args, dry_run=True))
+        self.assertFalse(host.accept("anything"))
+        self.assertFalse(self.previews)

@@ -17,7 +17,8 @@ def blocked(message):
 
 
 class CoachingHost:
-    def __init__(self, send, show):
+    def __init__(self, send, show, *, athlete):
+        self.athlete = athlete
         self.send = send
         self.show = show
         self.decline()
@@ -46,11 +47,12 @@ class CoachingHost:
         self.decline()
         if dry is True:
             result = self.send(name, args)
-            meta = result.get("structuredContent", {}).get("metadata", {})
+            meta = (result.get("structuredContent") or {}).get("metadata") or {}
             if (not result.get("isError") and meta.get("status") == "preview"
                     and meta.get("preview_id") and meta.get("changes")):
                 self.pending = (meta["preview_id"], identity)
-                self.show(dict(tool=name, preview_id=meta["preview_id"],
+                self.show(dict(tool=name, athlete=self.athlete, preview_id=meta["preview_id"],
+                               missing_instructions=meta.get("facts", {}).get("missing_instructions", []),
                                changes=deepcopy(meta["changes"]), warnings=meta.get("warnings", [])))
             return result
         if not approved:

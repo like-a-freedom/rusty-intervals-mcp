@@ -208,7 +208,7 @@ impl IntentHandler for PlanTrainingHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Plans training from explicit sessions or a generic running template. Put every instruction including recoveries in steps_text before preview. Use plain text or timed Workout Builder steps. Mark key_session. Start dry_run=true with an idempotency_token. Show the exact dated draft and stop for athlete approval. Apply identical arguments with preview_id and dry_run=false only after consent. Read the current assignment via analyze_training with include_plan_context."
+        "Plans training from explicit sessions or a generic periodized running template. Put every instruction including recoveries in steps_text before preview. Use plain text or timed Workout Builder steps. Mark key_session. Start dry_run=true with an idempotency_token. Show the exact dated draft and stop for athlete approval. Apply identical arguments with preview_id and dry_run=false only after consent. Read the current assignment via analyze_training with include_plan_context."
     }
 
     fn input_schema(&self) -> Value {

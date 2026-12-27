@@ -19,6 +19,8 @@ Use a clear purpose in each name and specify units for numeric targets. For a li
 
 Show weekly seconds as hours and minutes, rest dates, key-session spacing, changes from recent volume and unknowns. Review partial weeks and confirm any full rest week. Validate actual progressions against the coach's method. A generic template needs this review too. Keep existing protected sessions. When blocked adjust the proposed sessions and preview again.
 
+Render the calendar draft from `metadata.changes`, including each description. Check `missing_instructions`. Put coaching instructions in `steps_text` before preview. For timed steps, match the full duration including recoveries. If a repair drops instructions, show that change and obtain new approval.
+
 Wait for the athlete to approve the actual draft. Repeat the same arguments and token with `dry_run: false` and `metadata.preview_id` as `preview_id`. It lasts 15 minutes within one server process. With `stale_preview` no writes were sent. Start a fresh preview under a new token and request approval again.
 
 Compare returned IDs, local starts, sports, durations and descriptions. Calendar verification covers the stated fields. Inspect parsed steps where available before claiming device-ready targets. On a lost response check `manage_profile` action `operation_status` with the original token and reconcile the live events. Never repeat an uncertain create. For later changes select the remaining calendar event IDs with `modify_training` and preserve manual edits.
