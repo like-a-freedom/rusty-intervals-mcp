@@ -152,10 +152,22 @@ impl AnnotateActivityHandler {
     }
 
     pub(crate) fn validate_before_write(input: &Value) -> Result<(), IntentError> {
-        if input.get("mark_done_event_id").is_some() {
-            return manual::validate(input).map(|_| ());
+        let needs_preview = if input.get("mark_done_event_id").is_some() {
+            manual::validate(input)?;
+            true
+        } else {
+            let parsed = decode_and_validate_input(input)?;
+            parsed.date.is_some() || parsed.icu_rpe.is_some() || parsed.feel.is_some()
+        };
+        if needs_preview
+            && input["preview_id"]
+                .as_str()
+                .is_none_or(|id| id.trim().is_empty())
+        {
+            return Err(IntentError::validation(
+                "Preview the selected activity with dry_run=true first. After approval pass the returned preview_id with the same arguments and key.",
+            ));
         }
-        let _ = decode_and_validate_input(input)?;
         Ok(())
     }
 }

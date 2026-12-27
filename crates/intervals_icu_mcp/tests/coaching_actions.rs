@@ -275,3 +275,31 @@ async fn validation_rejects_ambiguous_gear_and_invalid_write_keys_without_dispat
     assert_eq!(status.metadata.extra["state"], "unavailable");
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn missing_annotation_previews_are_rejected_before_fetch_or_reservation() {
+    let server = MockServer::start().await;
+    let r = router(&server);
+    for mut args in [
+        json!({"activity_id":"iA1","feel":2}),
+        json!({"date":"2026-03-04","note":"felt tired"}),
+        json!({"mark_done_event_id":42}),
+    ] {
+        args["idempotency_token"] = json!("not-reserved");
+        let err = r
+            .route("annotate_activity", args, Some("i111"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("preview_id"), "{err}");
+    }
+    let status = r
+        .route(
+            "manage_profile",
+            json!({"action":"operation_status","idempotency_token":"not-reserved"}),
+            Some("i111"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status.metadata.extra["state"], "unavailable");
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
