@@ -246,11 +246,22 @@ impl IntentHandler for PlanTrainingHandler {
         calendar.sort_by(|left, right| left.id.cmp(&right.id));
         let snapshot = serde_json::json!({"calendar": calendar, "draft": draft, "library_sources":library_sources});
         let dry_run = input.get("dry_run").and_then(Value::as_bool) == Some(true);
-        if let Some(conflicts) =
-            schedule::detect_schedule_conflicts(&context, &draft, input.get("sessions").is_some(), inputs.start_date, inputs.end_date)
-        {
-            let mut output = report::render_conflict_output(&conflicts);
-            output.metadata.extra.insert("conflicts".into(), serde_json::json!(conflicts.existing_events.iter().map(|event|serde_json::json!({"id":event.id,"category":event.category,"local_start":event.start_date_local,"name":event.name})).collect::<Vec<_>>()));
+        let race_anchors =
+            schedule::collect_race_anchors(&context, inputs.start_date, inputs.end_date);
+        let conflicts = schedule::detect_schedule_conflicts(
+            &context,
+            &draft,
+            input.get("sessions").is_some(),
+            inputs.start_date,
+            inputs.end_date,
+        );
+        if !conflicts.is_empty() {
+            let mut output = report::render_conflict_output(&conflicts, &race_anchors);
+            let targets = conflicts.iter().map(|event|serde_json::json!({"id":event.id,"category":event.category,"local_start":event.start_date_local,"name":event.name})).collect::<Vec<_>>();
+            output
+                .metadata
+                .extra
+                .insert("conflicts".into(), serde_json::Value::Array(targets));
             output
                 .metadata
                 .extra
@@ -269,8 +280,6 @@ impl IntentHandler for PlanTrainingHandler {
             return Ok(output);
         }
 
-        let race_anchors =
-            schedule::collect_race_anchors(&context, inputs.start_date, inputs.end_date);
         let (phases, structure) =
             report::build_periodization(inputs.weeks, inputs.focus, inputs.max_hours);
         let target_race = input.get("target_race").and_then(|race| race.as_str());

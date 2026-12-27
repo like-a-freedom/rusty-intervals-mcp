@@ -1,5 +1,5 @@
 use super::context::PlanningContext;
-use super::schedule::{RaceAnchor, ScheduleConflicts};
+use super::schedule::RaceAnchor;
 use super::{PlanInputs, TrainingFocus};
 use crate::intents::{ContentBlock, IntentOutput, OutputMetadata};
 
@@ -23,37 +23,29 @@ pub(super) struct PlanReport<'a> {
 }
 
 /// Render the response used when existing calendar state blocks a plan.
-pub(super) fn render_conflict_output(conflicts: &ScheduleConflicts) -> IntentOutput {
-    let mut content = Vec::new();
-
-    if !conflicts.existing_events.is_empty() {
-        content.push(ContentBlock::markdown(
-            "# Conflict Detected\nExisting events overlap with the planned period. \
-             Keep the existing events and revise the proposed dates."
-                .to_string(),
-        ));
-        let mut conflict_rows = vec![vec!["Date".into(), "Name".into(), "Category".into()]];
-        for event in &conflicts.existing_events {
-            conflict_rows.push(vec![
+pub(super) fn render_conflict_output(
+    conflicts: &[intervals_icu_client::Event],
+    anchors: &[RaceAnchor],
+) -> IntentOutput {
+    let mut content = vec![ContentBlock::markdown(
+        "# Conflict Detected\nKeep the existing events and revise the proposed dates.",
+    )];
+    content.extend(render_race_anchor_section(anchors));
+    let rows = conflicts
+        .iter()
+        .map(|event| {
+            vec![
+                event.id.as_deref().unwrap_or("unknown").to_string(),
                 event.start_date_local.clone(),
                 event.name.clone(),
                 format!("{:?}", event.category),
-            ]);
-        }
-        content.push(ContentBlock::table(
-            conflict_rows[0].clone(),
-            conflict_rows[1..].to_vec(),
-        ));
-    }
-
-    if !conflicts.upcoming_workouts.is_empty() {
-        content.push(ContentBlock::markdown(format!(
-            "# Existing Plan Detected\n{} workouts already scheduled in this period. \
-             Keep the existing plan and inspect occupied dates.",
-            conflicts.upcoming_workouts.len()
-        )));
-    }
-
+            ]
+        })
+        .collect();
+    content.push(ContentBlock::table(
+        vec!["ID".into(), "Date".into(), "Name".into(), "Category".into()],
+        rows,
+    ));
     IntentOutput::new(content)
         .with_suggestions(vec![
             "Events or workouts found in planning period.".into(),

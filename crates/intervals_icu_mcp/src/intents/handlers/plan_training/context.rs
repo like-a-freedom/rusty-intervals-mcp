@@ -18,7 +18,6 @@ pub(super) struct PlanningContext {
     pub(super) fitness_metrics: Option<FitnessMetrics>,
     pub(super) wellness_snapshot: WellnessSnapshot,
     pub(super) past_events: Vec<Event>,
-    pub(super) upcoming: Option<Value>,
     pub(super) historical_volume: Option<HistoricalVolume>,
 }
 
@@ -70,7 +69,6 @@ pub(super) async fn load_planning_context(
                 "Calendar range could not be verified; no workouts were created: {error}"
             ))
         })?;
-    let upcoming = None;
 
     let historical_volume = if inputs.adaptive {
         load_historical_volume(client).await
@@ -84,7 +82,6 @@ pub(super) async fn load_planning_context(
         fitness_metrics,
         wellness_snapshot,
         past_events,
-        upcoming,
         historical_volume,
     })
 }
