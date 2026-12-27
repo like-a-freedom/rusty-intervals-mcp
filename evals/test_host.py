@@ -72,3 +72,18 @@ class Approval(unittest.TestCase):
         host.call("manage_profile", dict(self.args, dry_run=True))
         self.assertFalse(host.accept("anything"))
         self.assertFalse(self.previews)
+
+    def test_short_apply_requires_exact_receipt_token_and_separate_consent(self):
+        args = dict(sessions=[{"name":"Test"}], idempotency_token="one", dry_run=True)
+        short = dict(action="apply", preview_id="one.signed", idempotency_token="one")
+        self.host.call("plan_training", args)
+        self.assertTrue(self.host.call("plan_training", short)["isError"])
+        for override in [dict(idempotency_token="another"), dict(sessions=[]), dict(preview_id="other")]:
+            self.host.call("plan_training", args)
+            self.host.accept("one.signed")
+            self.assertTrue(self.host.call("plan_training", dict(short, **override))["isError"])
+        self.host.call("plan_training", args)
+        self.host.accept("one.signed")
+        self.assertFalse(self.host.call("plan_training", short).get("isError"))
+        self.assertEqual(self.sent[-1], ("plan_training", short))
+        self.assertTrue(self.host.call("plan_training", short)["isError"])

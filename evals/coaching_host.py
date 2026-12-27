@@ -44,6 +44,13 @@ class CoachingHost:
         receipt = params.pop("preview_id", None)
         identity = (name, json.dumps(params, sort_keys=True, allow_nan=False))
         approved = self.accepted and self.pending == (receipt, identity)
+        if name == "plan_training" and action == "apply":
+            approved = (self.accepted and self.pending and self.pending[0] == receipt
+                        and self.pending[1][0] == name and dry is False and
+                        params == {"action": "apply", "idempotency_token":
+                                   json.loads(self.pending[1][1]).get("idempotency_token")})
+            self.decline()
+            return self.send(name, args) if approved else blocked("No matching approved plan. No write sent.")
         self.decline()
         if dry is True:
             result = self.send(name, args)
