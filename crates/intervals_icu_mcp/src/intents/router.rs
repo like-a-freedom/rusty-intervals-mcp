@@ -211,6 +211,8 @@ impl IntentRouter {
         ]);
         let input = if name == "plan_training" && input["action"] == "apply" {
             self.drafts.resolve(&binding, &input)?
+        } else if name == "plan_training" {
+            super::handlers::PlanTrainingHandler::with_session_day(input)
         } else {
             input
         };

@@ -34,6 +34,22 @@ impl PlanTrainingHandler {
         Self
     }
 
+    /// Only a single dated session determines its own unambiguous window.
+    pub(crate) fn with_session_day(mut input: Value) -> Value {
+        if input.get("period_start").is_none()
+            && input.get("period_end").is_none()
+            && let Some([session]) = input["sessions"].as_array().map(Vec::as_slice)
+            && let Some(day) = session["local_start"]
+                .as_str()
+                .and_then(|v| v.get(..10))
+                .map(str::to_owned)
+        {
+            input["period_start"] = serde_json::json!(day);
+            input["period_end"] = serde_json::json!(day);
+        }
+        input
+    }
+
     pub(crate) fn validate_before_write(input: &Value) -> Result<(), IntentError> {
         if input
             .get("preview_id")
@@ -157,7 +173,7 @@ enum PlanFocusInput {
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct PlanTrainingInput {
-    /// Exact sessions or omit for template.
+    /// One session can omit both dates. Blocks require both.
     #[serde(skip_serializing_if = "Option::is_none")]
     sessions: Option<Vec<draft::PlannedSession>>,
     /// Duplicate as table.
@@ -217,7 +233,10 @@ impl IntentHandler for PlanTrainingHandler {
         schema["required"] = serde_json::json!(["idempotency_token"]);
         schema["if"] = serde_json::json!({"required":["action"]});
         schema["then"] = serde_json::json!({"required":["preview_id"],"maxProperties":4,"properties":{"dry_run":{"const":false}}});
-        schema["else"] = serde_json::json!({"required":["period_start","period_end"]});
+        schema["else"] = serde_json::json!({"anyOf":[
+            {"required":["period_start","period_end"]},
+            {"required":["sessions"],"properties":{"sessions":{"minItems":1,"maxItems":1},"period_start":false,"period_end":false}}
+        ]});
         schema
     }
 

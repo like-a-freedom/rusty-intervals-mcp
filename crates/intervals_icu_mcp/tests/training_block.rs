@@ -373,3 +373,44 @@ async fn readback_compares_order_duration_and_ftp_instead_of_trusting_saved_text
         );
     }
 }
+
+#[tokio::test]
+async fn single_session_preview_can_derive_its_day_without_guessing_block_boundaries() {
+    let (_api, router) = fixture(json!([])).await;
+    let mut args = plan();
+    args["sessions"].as_array_mut().unwrap().truncate(1);
+    let explicit = router
+        .route(
+            "plan_training",
+            {
+                let mut dated = args.clone();
+                dated["period_start"] = json!("2027-02-02");
+                dated["period_end"] = json!("2027-02-02");
+                dated
+            },
+            Some("i111"),
+        )
+        .await
+        .unwrap();
+    args.as_object_mut().unwrap().remove("period_start");
+    args.as_object_mut().unwrap().remove("period_end");
+    let inferred = router
+        .route("plan_training", args.clone(), Some("i111"))
+        .await
+        .unwrap();
+    assert_eq!(
+        explicit.metadata.extra["changes"],
+        inferred.metadata.extra["changes"]
+    );
+    assert_eq!(
+        explicit.metadata.extra["facts"],
+        inferred.metadata.extra["facts"]
+    );
+    args["sessions"] = plan()["sessions"].clone();
+    assert!(
+        router
+            .route("plan_training", args, Some("i111"))
+            .await
+            .is_err()
+    );
+}
