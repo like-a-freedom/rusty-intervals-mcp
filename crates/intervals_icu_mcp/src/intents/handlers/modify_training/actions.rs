@@ -169,8 +169,22 @@ impl super::ModifyTrainingHandler {
                 "Duration must be positive; new_duration and new_duration_s must agree when both are supplied.",
             ));
         }
+        let builder_duration = new_description
+            .as_deref()
+            .map(|description| validate_workout_description(description, None).total_step_seconds)
+            .filter(|seconds| *seconds > 0)
+            .map(i64::from);
+        if exact_duration
+            .or(duration)
+            .zip(builder_duration)
+            .is_some_and(|(requested, steps)| requested != steps)
+        {
+            return Err(IntentError::validation(
+                "The requested duration differs from Workout Builder steps. Make the duration and steps agree before creating the workout.",
+            ));
+        }
         validate_and_prepare_event(intervals_icu_client::Event {
-            moving_time: exact_duration.or(duration),
+            moving_time: exact_duration.or(duration).or(builder_duration),
             id: None,
             start_date_local: new_date.to_string(),
             name: new_name.to_string(),
@@ -208,15 +222,9 @@ impl super::ModifyTrainingHandler {
             .get("new_name")
             .and_then(Value::as_str)
             .unwrap_or("New Workout");
-        let new_duration = input
-            .get("new_duration")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .or_else(|| {
-                new_event
-                    .moving_time
-                    .map(|seconds| format_duration_short(seconds as u32))
-            })
+        let new_duration = new_event
+            .moving_time
+            .map(|seconds| format!("{seconds} seconds"))
             .unwrap_or_else(|| "unspecified".into());
 
         let mut content = Vec::new();

@@ -8,7 +8,7 @@ Call with `dry_run: true` and an `idempotency_token`. After the user authorizes 
 
 Use `shift_days` to move selected IDs together while preserving local times and spacing. Exclude protected races, rest days and manually edited sessions from the selected IDs. Inspect destination conflicts. Use `new_date` for an exact new local start. Set `new_type` explicitly when creating a Workout. Non-workout categories include Sick, Injured, Holiday, Note and RaceA/B/C. Unknown categories are rejected.
 
-Use `new_duration_s` for exact seconds, or `new_duration` in H:MM. If both are supplied, they must agree. Keep Workout Builder targets and units in `new_description`.
+Use `new_duration_s` for exact seconds, or `new_duration` in H:MM. If both are supplied, they must agree. Keep Workout Builder targets and units in `new_description`. Creation can derive duration from unambiguous timed steps. A supplied duration must match those steps.
 
 To place a library workout, use `action: create`, `library_workout_id` and `new_date`. The server copies its current sport, duration, name and description. Optional new fields override copied values. The template remains unchanged. Review the source fingerprint and use preview/apply. If the template changes, preview again.
 

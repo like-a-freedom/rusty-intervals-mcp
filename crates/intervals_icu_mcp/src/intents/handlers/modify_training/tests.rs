@@ -1,6 +1,35 @@
 use super::*;
 
 #[tokio::test]
+async fn oversized_creation_duration_is_rejected_without_panicking() {
+    let result = ModifyTrainingHandler::new()
+        .execute(
+            json!({"action":"create","new_date":"2027-02-02",
+        "new_type":"Ride","new_duration":"9223372036854775807:00","dry_run":true,
+        "idempotency_token":"oversized-duration"}),
+            Arc::new(MockIntervalsClient::builder()),
+            None,
+        )
+        .await;
+    assert!(matches!(result, Err(IntentError::ValidationError(_))));
+}
+
+#[tokio::test]
+async fn create_preview_infers_duration_from_unambiguous_builder_steps() {
+    let output = ModifyTrainingHandler::new()
+        .execute(
+            json!({"action":"create","new_date":"2027-02-02T18:00:00",
+        "new_name":"Ride","new_type":"Ride","new_description":"- 45m Z2","dry_run":true,
+        "idempotency_token":"builder-duration"}),
+            Arc::new(MockIntervalsClient::builder()),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.metadata.extra["changes"][0]["moving_time"], 2700);
+}
+
+#[tokio::test]
 async fn readback_rejects_a_different_id_and_never_exposes_unrequested_fields() {
     let mut client = MockIntervalsClient::builder();
     client.event_readback_override = Some(
@@ -1662,7 +1691,7 @@ async fn test_create_training_dry_run_clean_description_no_warnings() {
 }
 
 #[tokio::test]
-async fn test_create_training_dry_run_with_duration_mismatch_warning() {
+async fn test_create_training_rejects_duration_mismatch_before_writing() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![]));
 
@@ -1679,19 +1708,12 @@ async fn test_create_training_dry_run_with_duration_mismatch_warning() {
     });
 
     let result = handler.execute_confirmed(input, client, None).await;
-    assert!(result.is_ok());
-    let output = result.unwrap();
-    let content_str = content_text(&output.content);
+    let error = result.unwrap_err().to_string();
     assert!(
-        content_str.contains("duration_mismatch"),
-        "expected duration_mismatch warning, got: {}",
-        content_str
+        error.contains("duration") && error.contains("steps"),
+        "{error}"
     );
 }
-
-// ========================================================================
-// Execute() Path Tests - delete_training action
-// ========================================================================
 
 #[tokio::test]
 async fn test_delete_training_dry_run_single() {

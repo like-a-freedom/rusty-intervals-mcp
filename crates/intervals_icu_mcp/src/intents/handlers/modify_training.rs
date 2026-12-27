@@ -192,7 +192,10 @@ impl ModifyTrainingHandler {
             )));
         }
 
-        Ok(hours * 3600 + minutes * 60)
+        hours
+            .checked_mul(3600)
+            .and_then(|seconds| seconds.checked_add(minutes * 60))
+            .ok_or_else(|| IntentError::validation("Duration is too large to represent safely."))
     }
 
     fn build_update_fields(input: &Value) -> Result<Value, IntentError> {
