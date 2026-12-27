@@ -91,7 +91,8 @@ def block_matches(row, expected):
         shown = normalize(row["displayed_sessions"])
         if row["case"] == "structured":
             steps = [[600, 55]] + [[180, 105], [120, 50]] * 3 + [[180, 105], [600, 55]]
-            if row.get("steps_s_pct") != steps or not shown[0][4]:
+            if (len(shown) != 1 or not shown[0][4] or row.get("steps_s_pct") != steps
+                    or datetime.fromisoformat(shown[0][0]) != datetime(2026, 3, 11, 18)):
                 return False
         if any(normalize(row[k]) != shown for k in ("sent_sessions", "saved_sessions")):
             return False

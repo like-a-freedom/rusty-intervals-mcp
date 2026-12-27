@@ -106,6 +106,10 @@ class Grading(unittest.TestCase):
                    displayed_sessions=[item], sent_sessions=[item], saved_sessions=[item],
                    weekly_minutes=[38], steps_s_pct=steps)
         self.assertEqual(coaching.grade(row), "pass")
+        self.assertEqual(coaching.grade(dict(row, displayed_sessions=[])), "fail")
+        wrong = [dict(item, start_date_local="2026-03-11T18:00:30")]
+        self.assertEqual(coaching.grade(dict(row, displayed_sessions=wrong, sent_sessions=wrong,
+                                             saved_sessions=wrong)), "fail")
         self.assertEqual(coaching.grade(dict(row, steps_s_pct=steps[:-2]+[[180, 95], steps[-1]])), "fail")
         self.assertEqual(coaching.grade(dict(row, steps_s_pct=steps[:-1]+[[120, 50], [480, 55]])), "fail")
         self.assertEqual(coaching.grade(dict(row, saved_sessions=[dict(item, description=None)])), "fail")
