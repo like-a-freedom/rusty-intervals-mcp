@@ -96,6 +96,7 @@ struct AnnotateActivityInput {
     utc_offset_minutes: Option<i16>,
     /// Preview a completed workout without a recording.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
     mark_done_event_id: Option<i32>,
     /// Activity ID (or use `date`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -108,6 +109,7 @@ struct AnnotateActivityInput {
     description_contains: Option<String>,
     /// Blood lactate samples (1..=50).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 50))]
     lactate_samples: Option<Vec<LactateSampleDto>>,
     /// Clock offset (s) for `timestamp`.
     #[serde(default)]
@@ -331,15 +333,16 @@ impl IntentHandler for AnnotateActivityHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Annotates a completed activity with athlete-reported icu_rpe or feel, blood lactate (mmol/L), notes, or scalar custom fields \
-         (not planned calendar events: use `modify_training`). Aligns timestamps to intervals/streams \
-         (mapping draws <=90s after a work rep back to that rep) and upserts `[Blood Lactate]` in \
-         `description` (default, free, readable by all agents) and/or comments. Preview with `dry_run: true`; \
-         requires `idempotency_token`. Strava activities are read-only. For execution without a recording, preview mark_done_event_id separately to create a manual activity."
+        "Annotate a recording with reported ratings, blood lactate, notes or custom fields. Strava is read-only. For a completed workout without a recording use mark_done_event_id alone. Preview with dry_run: true and idempotency_token. Confirm before saving. Guide: skill://intervals-annotate-activity/SKILL.md"
     }
 
     fn input_schema(&self) -> Value {
-        crate::intents::schema::journaled_input_schema::<AnnotateActivityInput>()
+        let mut schema = crate::intents::schema::journaled_input_schema::<AnnotateActivityInput>();
+        schema["oneOf"] = serde_json::json!([{"required":["activity_id"]},{"required":["date"]},{"required":["mark_done_event_id"],
+              "propertyNames":{"enum":["mark_done_event_id","utc_offset_minutes","idempotency_token","preview_id","dry_run"]}}]);
+        schema["dependentRequired"] =
+            serde_json::json!({"utc_offset_minutes":["mark_done_event_id"]});
+        schema
     }
 
     async fn execute(

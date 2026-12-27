@@ -46,7 +46,7 @@ struct ManageGearInput {
     /// New gear name (for add)
     #[serde(skip_serializing_if = "Option::is_none")]
     new_gear_name: Option<String>,
-    /// New gear type (for add)
+    /// shoes (default), bike, watch, trainer, wetsuit or generic equipment.
     #[serde(skip_serializing_if = "Option::is_none")]
     new_gear_type: Option<String>,
     /// Idempotency token (required for add/retire)
@@ -69,12 +69,16 @@ impl IntentHandler for ManageGearHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Manages athlete gear (view, add, retire) to track shoe mileage, bikes, and wear. \
-         Requires `idempotency_token` for `add` and `retire`."
+        "Manages athlete gear. Use list to view inventory. Before add or retire confirm the exact item and use idempotency_token. No dry_run. Guide: skill://intervals-manage-gear/SKILL.md"
     }
 
     fn input_schema(&self) -> Value {
-        crate::intents::schema::typed_input_schema::<ManageGearInput>()
+        let mut schema = crate::intents::schema::typed_input_schema::<ManageGearInput>();
+        schema["allOf"] = json!([
+            {"if":{"properties":{"action":{"const":"add"}}},"then":{"required":["new_gear_name","idempotency_token"]}},
+            {"if":{"properties":{"action":{"const":"retire"}}},"then":{"required":["gear_name","idempotency_token"]}}
+        ]);
+        schema
     }
 
     async fn execute(

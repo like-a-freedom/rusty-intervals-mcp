@@ -113,8 +113,7 @@ pub struct RawQueryTelemetry {
 pub fn query_raw_data_tool() -> Tool {
     Tool::new(
         "query_raw_data",
-        "Run a read-only GET. Use operation_status read_checks directly. Otherwise use discover_raw_data. Returns redacted JSON.\n\n\
-         Use ONLY for data missing from curated coaching tools; never supports writes or binary/file downloads. Pass `fields` on wide schemas (Activity, Wellness) and `limit`/`offset` on lists to stay under 48 KB.",
+        "Read redacted GET JSON only. Use operation_status read_checks directly or discover_raw_data first. Limit fields and page lists below 48 KB. Guide: skill://intervals-raw-data/SKILL.md",
         std::sync::Arc::new(serde_json::Map::new()),
     )
     .with_title("Query Raw Intervals.icu Data")

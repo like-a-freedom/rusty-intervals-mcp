@@ -133,11 +133,7 @@ impl IntentHandler for TrackProgressHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Review CTL training-load plateaus over one trailing 4-24 week window and rank coaching hypotheses from CTL, \
-         ACWR/monotony/strain, HRV, TID drift, and a Fitness Snapshot.\n\n\
-         Use to review training-load growth and identified comparable-effort observations. Stable CTL alone does not establish a performance plateau. Do NOT use for YoY \
-         or two non-contiguous periods (`compare_periods`), single workouts (`analyze_training`), \
-         recovery (`assess_recovery`), or planning (`plan_training`)."
+        "Review CTL and comparable efforts over one trailing window of 4-24 weeks. Stable load alone does not establish a performance plateau. Do NOT use for YoY comparisons (compare_periods). Guide: skill://intervals-track-progress/SKILL.md"
     }
 
     fn input_schema(&self) -> Value {

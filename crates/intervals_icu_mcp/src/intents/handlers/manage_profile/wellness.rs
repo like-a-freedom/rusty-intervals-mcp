@@ -6,20 +6,36 @@ use serde_json::Map;
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct WellnessPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 4))]
+    /// Reported fatigue.
     fatigue: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 4))]
+    /// Reported muscle soreness.
     soreness: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 4))]
+    /// Reported mood.
     mood: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 4))]
+    /// Reported stress.
     stress: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 4))]
+    /// Reported motivation.
     motivation: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 4))]
+    /// Subjective sleep quality.
     sleep_quality: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 86400))]
+    /// Sleep duration in seconds.
     sleep_secs: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Athlete report, up to 2000 bytes.
+    #[schemars(length(min = 1, max = 2000))]
     comments: Option<String>,
 }
 

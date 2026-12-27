@@ -123,6 +123,7 @@ struct ManageProfileInput {
     /// Add 4 weeks by sport, recovery, thresholds and bookings to coaching_context.
     #[serde(skip_serializing_if = "Option::is_none")]
     planning: Option<bool>,
+    /// Read, inspect an operation or update athlete data.
     action: ManageProfileAction,
     /// overview, zones, thresholds, metrics
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -234,6 +235,7 @@ impl IntentHandler for ManageProfileHandler {
 
     fn input_schema(&self) -> Value {
         let mut schema = crate::intents::schema::typed_input_schema::<ManageProfileInput>();
+        schema["properties"]["wellness"]["minProperties"] = json!(1);
         schema["allOf"] = json!([
             {"if":{"properties":{"action":{"const":"update_thresholds"}}},"then":{"required":["new_aet_hr","new_lt_hr","apply_to_activities","idempotency_token"]}},
             {"if":{"properties":{"action":{"const":"update_wellness"}}},"then":{"required":["date","wellness","idempotency_token"]}},

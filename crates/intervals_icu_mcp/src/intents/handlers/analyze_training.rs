@@ -39,16 +39,7 @@ impl IntentHandler for AnalyzeTrainingHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Analyzes training for a single workout or a period. For reps start with single + date or activity_id + intervals. Includes stream gaps. Metrics: power anchors (eFTP, W', pMax), ESPE, WDRM, \
-         decoupling (ISDM), Z2 HR stability, terrain, nutrition, blood lactate readback, calendar events, \
-         and Fitness Snapshot (CTL/ATL/TSB/ramp). Period adds TID, NDLI, heat, power-curve deltas, \
-         ACWR/monotony/strain, and `include_sessions`.\n\n\
-         Not for planning (`plan_training`), readiness (`assess_recovery`), race debrief (`analyze_race`), \
-         or activity annotations (`annotate_activity`).\n\n\
-         Single: `target_type=\"single\"` + `date` or `activity_id` (`compare_with_plan`, `stream_start_s`/\
-         `stream_end_s`). Period: `target_type=\"period\"` + `period_start=\"2025-04-01\"`, \
-         `period_end=\"2025-06-30\"` (Do not use start_date/end_date; `include_plan_context`, \
-         `library_folder_id`). `analysis_type`: `summary`, `detailed`, `intervals`, `streams`; period-only `coach_review` returns compact calendar and weekly facts. Interval evidence: skill://intervals-analyze-training/references/session.md"
+        "Analyzes training for a single workout (date or activity_id, intervals for reps and gaps) or period (period_start=\"2025-04-01\", period_end=\"2025-06-30\"). Do not use start_date/end_date. Use coach_review for calendar events and weekly facts. Request include_sessions for detail. Reps: skill://intervals-analyze-training/references/session.md"
     }
 
     fn input_schema(&self) -> Value {
@@ -103,13 +94,13 @@ impl IntentHandler for AnalyzeTrainingHandler {
                 },
                 "description_contains": {
                     "type": "string",
-                    "description": "Filter activities by name/description (case-insensitive substring match). Works with target_type: single only. Examples: 'long run', 'tempo', 'intervals', 'threshold'"
+                    "description": "Single workout name or description substring, ignoring case."
                 },
                 "analysis_type": {
                     "type": "string",
                     "enum": ["summary", "detailed", "intervals", "streams", "coach_review"],
                     "default": "summary",
-                    "description": "Analysis depth for single workouts: summary (basic metrics), detailed (+execution, quality findings, recorded strength and submaximal test evidence if present), intervals (+structured interval breakdown with HR/power/pace per rep), streams (+raw stream min/max/points insights). For period analysis: always returns trend, load management, NDLI. Add streams for daily load series or intervals for interval session listing."
+                    "description": "Single: detailed for execution, intervals for reps, streams for samples. Period: coach_review for weekly facts, intervals for sessions, streams for daily load."
                 },
                 "stream_start_s": {
                     "type": "number",
@@ -133,7 +124,7 @@ impl IntentHandler for AnalyzeTrainingHandler {
                 },
                 "include_sessions": {
                     "type": "boolean",
-                    "description": "Include a compact table of activities in the period (date, id, name, type, duration, distance, load, avg HR). Capped at 60 rows; defaults to true when analysis_type is 'detailed', false for 'summary'."
+                    "description": "Up to 60 activities. Defaults on for detailed period reports."
                 },
                 "metrics": {
                     "type": "array",
@@ -150,7 +141,10 @@ impl IntentHandler for AnalyzeTrainingHandler {
                         }
                     },
                     "then": {
-                        "properties": {"include_plan_context": false, "library_folder_id": false},
+                        "properties": {
+                            "include_plan_context": false, "library_folder_id": false,
+                            "sport": false, "analysis_type":{"not":{"const":"coach_review"}}
+                        },
                         "oneOf": [
                             { "required": ["date"], "properties": {"activity_id": false} },
                             { "required": ["activity_id"], "properties": {"date": false, "description_contains": false} }

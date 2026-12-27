@@ -270,6 +270,7 @@ impl IntervalsMcpHandler {
             }
         }
 
+        public_tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         public_tools
     }
 

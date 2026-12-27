@@ -284,9 +284,11 @@ enum ModifyTrainingAction {
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ModifyTrainingInput {
+    /// Create, edit or remove calendar events.
     action: ModifyTrainingAction,
     /// Copy this library workout into the calendar. The original template is never edited.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
     library_workout_id: Option<i64>,
     /// Exact calendar event IDs. Cannot be combined with date or text selectors.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -301,6 +303,7 @@ struct ModifyTrainingInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     target_date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Filter the selected date by description.
     target_description_contains: Option<String>,
     /// Range start for batch operations
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -309,10 +312,13 @@ struct ModifyTrainingInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     target_date_to: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Destination local date or date-time.
     new_date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Calendar title.
     new_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Replacement notes or workout steps.
     new_description: Option<String>,
     /// New duration (e.g., '1:30')
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -350,14 +356,17 @@ impl IntentHandler for ModifyTrainingHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Modifies or creates calendar training events (modify, create, delete workouts, races, sick/injury \
-         days, notes, plan markers). Set `new_category` (`Workout`) and `new_type` (e.g. `Run`); \
-         `target_date` aliases `new_date`. For completed activities, use `annotate_activity`.\n\n\
-         Preview with `dry_run: true`. Requires `idempotency_token`. Batch edits: skill://intervals-modify-training/references/calendar.md"
+        "Modifies or creates calendar training events (create, modify, delete). For create, target_date aliases new_date. Use new_type for workouts. Preview with dry_run: true and idempotency_token. After approval reuse preview_id. For recordings use annotate_activity. Batch edits: skill://intervals-modify-training/references/calendar.md"
     }
 
     fn input_schema(&self) -> Value {
-        crate::intents::schema::journaled_input_schema::<ModifyTrainingInput>()
+        let mut schema = crate::intents::schema::journaled_input_schema::<ModifyTrainingInput>();
+        schema["if"] = serde_json::json!({
+            "properties":{"dry_run":{"const":false}},
+            "anyOf":[{"properties":{"action":{"enum":["modify","delete"]}}},{"required":["library_workout_id"]}]
+        });
+        schema["then"] = serde_json::json!({"required":["preview_id"]});
+        schema
     }
 
     async fn execute(

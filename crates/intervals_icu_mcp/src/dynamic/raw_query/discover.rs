@@ -100,9 +100,7 @@ pub struct DiscoverRawDataOutput {
 pub fn discover_raw_data_tool() -> Tool {
     Tool::new(
         "discover_raw_data",
-        "Search read-only (GET) Intervals.icu operations or inspect one operation's parameters and response fields.\n\n\
-         Use ONLY when the curated coaching tools lack the needed read data (e.g. power/pace/HR curves, weather, routes, library, custom items, raw activity/interval search, chats, or unrendered fields). Never use for writes or standard coaching analytics.\n\n\
-         Modes: pass `query` and/or `tag` to search; pass `operation_id` to inspect before calling `query_raw_data`.",
+        "Search unmapped read-only GET data by query or tag. Inspect operation_id for parameters and fields before query_raw_data. Guide: skill://intervals-raw-data/SKILL.md",
         std::sync::Arc::new(serde_json::Map::new()),
     )
     .with_title("Discover Raw Intervals.icu Data")

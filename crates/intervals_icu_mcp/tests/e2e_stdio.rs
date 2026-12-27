@@ -941,6 +941,71 @@ async fn e2e_stdio_lists_tools_and_calls_profile() {
     assert_eq!(actual_names, expected_names);
     assert_eq!(tools.tools.len(), expected_tool_names.len());
 
+    let names = tools
+        .tools
+        .iter()
+        .map(|t| t.name.as_ref())
+        .collect::<Vec<_>>();
+    assert!(
+        names.is_sorted(),
+        "tools/list must be stable across processes: {names:?}"
+    );
+
+    let schema = |name: &str| {
+        &tools
+            .tools
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap()
+            .input_schema
+    };
+    let single = &schema("analyze_training")["allOf"][0]["then"]["properties"];
+    assert_eq!(single["sport"], false);
+    assert_eq!(single["analysis_type"]["not"]["const"], "coach_review");
+    let edits = schema("modify_training");
+    assert_eq!(edits["then"]["required"], json!(["preview_id"]));
+    assert_eq!(edits["properties"]["library_workout_id"]["minimum"], 1);
+    let wellness = &schema("manage_profile")["properties"]["wellness"];
+    assert_eq!(wellness["minProperties"], 1);
+    for field in [
+        "fatigue",
+        "soreness",
+        "mood",
+        "stress",
+        "motivation",
+        "sleepQuality",
+    ] {
+        assert_eq!(wellness["properties"][field]["minimum"], 1);
+        assert_eq!(wellness["properties"][field]["maximum"], 4);
+    }
+    assert_eq!(wellness["properties"]["sleepSecs"]["maximum"], 86400);
+    let gear = schema("manage_gear");
+    for (action, name) in [("add", "new_gear_name"), ("retire", "gear_name")] {
+        assert!(
+            gear["allOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|rule| rule["if"]["properties"]["action"]["const"] == action
+                    && rule["then"]["required"] == json!([name, "idempotency_token"]))
+        );
+    }
+    let annotation = schema("annotate_activity");
+    assert_eq!(annotation["properties"]["lactate_samples"]["maxItems"], 50);
+    assert_eq!(annotation["properties"]["mark_done_event_id"]["minimum"], 1);
+    assert_eq!(annotation["oneOf"].as_array().unwrap().len(), 3);
+    let plan = schema("plan_training");
+    assert_eq!(
+        plan["then"]["propertyNames"]["enum"],
+        json!(["action", "idempotency_token", "preview_id", "dry_run"])
+    );
+    assert_eq!(plan["properties"]["max_hours_per_week"]["maximum"], 168);
+    assert_eq!(plan["properties"]["sessions"]["minItems"], 1);
+    assert_eq!(
+        plan["properties"]["sessions"]["items"]["properties"]["duration_s"]["minimum"],
+        1
+    );
+
     // Every public tool must carry complete input/output schemas, human-readable title, and annotations.
     for tool in &tools.tools {
         let title = tool
@@ -962,6 +1027,48 @@ async fn e2e_stdio_lists_tools_and_calls_profile() {
             .annotations
             .as_ref()
             .unwrap_or_else(|| panic!("{} should expose tool annotations", tool.name));
+        let (read_only, destructive, idempotent) = match tool.name.as_ref() {
+            "plan_training" => (false, false, false), // creates only
+            "manage_gear" | "manage_profile" | "modify_training" | "annotate_activity" => {
+                (false, true, false)
+            }
+            _ => (true, false, true),
+        };
+        assert_eq!(
+            (
+                annotations.read_only_hint,
+                annotations.destructive_hint,
+                annotations.idempotent_hint,
+                annotations.open_world_hint
+            ),
+            (
+                Some(read_only),
+                Some(destructive),
+                Some(idempotent),
+                Some(true)
+            ),
+            "{}",
+            tool.name
+        );
+        let description = tool.description.as_deref().unwrap();
+        let uri = description
+            .split_whitespace()
+            .find(|word| word.starts_with("skill://"))
+            .unwrap_or_else(|| panic!("{} needs a pointer to its guide", tool.name));
+        let skill = if tool.name.ends_with("_raw_data") {
+            "raw-data".to_owned()
+        } else {
+            tool.name.replace('_', "-")
+        };
+        assert!(uri.starts_with(&format!("skill://intervals-{skill}/")));
+        let guide = service
+            .read_resource(ReadResourceRequestParams::new(uri))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&guide.contents[..],[ResourceContents::TextResourceContents { text,.. }] if !text.trim().is_empty())
+        );
+        assert_parameter_guidance(&tool.name, &tool.input_schema["properties"]);
         if tool.name == "plan_training" {
             assert_eq!(
                 annotations.idempotent_hint,
@@ -1334,6 +1441,23 @@ async fn stdio_discovers_activity_streams_as_templates() {
     assert_eq!(payload["profile"]["id"], "i111");
     assert_eq!(payload["fitness"]["ctl"], 42);
     service.cancel().await.unwrap();
+}
+
+fn assert_parameter_guidance(path: &str, properties: &serde_json::Value) {
+    for (name, field) in properties.as_object().unwrap() {
+        let path = format!("{path}.{name}");
+        assert!(
+            field["description"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty()),
+            "{path} needs guidance"
+        );
+        for nested in [&field["properties"], &field["items"]["properties"]] {
+            if nested.is_object() {
+                assert_parameter_guidance(&path, nested);
+            }
+        }
+    }
 }
 
 fn invalid_input(result: rmcp::model::CallToolResult) -> String {

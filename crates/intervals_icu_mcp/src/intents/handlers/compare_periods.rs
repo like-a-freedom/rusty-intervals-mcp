@@ -63,9 +63,7 @@ impl IntentHandler for ComparePeriodsHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Compare two training periods (volume, time, distance, elevation, count, TSS, pace, HR, intensity, zones, ETVS). \
-         Periods are auto-ordered by start date; Δ reports (later - earlier) / earlier and labels follow each period into the table.\n\n\
-         Use for explicit two-period or YoY comparisons. Do NOT use for trailing plateau checks (`track_progress`)."
+        "Compare two training periods or YoY by sport. Labels follow chronological order. Changes use the earlier period as baseline. For rolling trends use track_progress. Guide: skill://intervals-compare-periods/SKILL.md"
     }
 
     fn input_schema(&self) -> Value {

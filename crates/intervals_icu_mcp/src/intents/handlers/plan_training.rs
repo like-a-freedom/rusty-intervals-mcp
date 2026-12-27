@@ -190,8 +190,10 @@ struct PlanTrainingInput {
     /// Inclusive end, up to 366 calendar days per block.
     period_end: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Running template emphasis.
     focus: Option<PlanFocusInput>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Race label for the template report.
     target_race: Option<String>,
     /// Maximum draft hours per ISO week
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -201,6 +203,7 @@ struct PlanTrainingInput {
     adaptive: bool,
     #[serde(default)]
     #[schemars(required)]
+    /// Reuse for the approved preview.
     idempotency_token: String,
 }
 
@@ -229,10 +232,13 @@ impl IntentHandler for PlanTrainingHandler {
 
     fn input_schema(&self) -> Value {
         let mut schema = crate::intents::schema::journaled_input_schema::<PlanTrainingInput>();
-        schema["properties"]["action"] = serde_json::json!({"const":"apply","type":"string"});
+        schema["properties"]["action"] = serde_json::json!({"const":"apply","type":"string","description":"Only for metadata.apply."});
+        schema["properties"]["sessions"]["minItems"] = serde_json::json!(1);
+        schema["properties"]["max_hours_per_week"]["exclusiveMinimum"] = serde_json::json!(0);
+        schema["properties"]["max_hours_per_week"]["maximum"] = serde_json::json!(168);
         schema["required"] = serde_json::json!(["idempotency_token"]);
         schema["if"] = serde_json::json!({"required":["action"]});
-        schema["then"] = serde_json::json!({"required":["preview_id"],"maxProperties":4,"properties":{"dry_run":{"const":false}}});
+        schema["then"] = serde_json::json!({"required":["preview_id"],"maxProperties":4,"propertyNames":{"enum":["action","idempotency_token","preview_id","dry_run"]},"properties":{"dry_run":{"const":false}}});
         schema["else"] = serde_json::json!({"anyOf":[
             {"required":["period_start","period_end"]},
             {"required":["sessions"],"properties":{"sessions":{"minItems":1,"maxItems":1},"period_start":false,"period_end":false}}

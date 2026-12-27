@@ -18,9 +18,11 @@ pub(super) struct PlannedSession {
     #[serde(skip_serializing_if = "Option::is_none")]
     sport: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Workout title.
     name: Option<String>,
     /// Planned duration in seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 604800))]
     duration_s: Option<i64>,
     /// Copy an existing library workout, with its current content bound to the preview.
     #[serde(skip_serializing_if = "Option::is_none")]
