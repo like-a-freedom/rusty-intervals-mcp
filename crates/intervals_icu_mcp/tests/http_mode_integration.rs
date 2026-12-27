@@ -1300,7 +1300,7 @@ async fn mutation_tools_call_reports_sanitized_progress_and_blocks_replay() {
     assert_eq!(
         response["result"]["structuredContent"],
         json!({
-            "error": "upstream_error",
+            "content":[], "error": "upstream_error",
             "message": "API request failed. Check the request and upstream availability.",
             "retryable": false
         }),
@@ -2049,6 +2049,59 @@ async fn dual_era_2026_07_28_discover_cache_hints_and_resource_errors() {
             "{method_name}: {json}"
         );
         assert_eq!(json["result"]["ttlMs"], 300_000, "{method_name}: {json}");
+    }
+
+    // A valid envelope with bad tool arguments is recoverable by the agent.
+    for (id, method, name, version, status, code) in [
+        (21, "tools/call", "plan_training", "2026-07-28", 200, None),
+        (
+            22,
+            "tools/call",
+            "manage_profile",
+            "2026-07-28",
+            400,
+            Some(-32020),
+        ),
+        (
+            23,
+            "missing/method",
+            "plan_training",
+            "2026-07-28",
+            404,
+            Some(-32601),
+        ),
+        (
+            24,
+            "tools/call",
+            "plan_training",
+            "2099-12-31",
+            400,
+            Some(-32022),
+        ),
+    ] {
+        let mut meta = modern_meta.clone();
+        meta["io.modelcontextprotocol/protocolVersion"] = serde_json::json!(version);
+        let response = http
+            .post(&url)
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", version)
+            .header("Mcp-Method", method)
+            .header("Mcp-Name", name)
+            .json(&serde_json::json!({"jsonrpc":"2.0","id":id,"method":method,
+                "params":{"name":"plan_training","arguments":{},"_meta":meta}}))
+            .send()
+            .await
+            .unwrap();
+        let http_status = response.status().as_u16();
+        let rpc = parse_rpc(&response.text().await.unwrap());
+        assert_eq!(http_status, status, "{id} {rpc}");
+        if let Some(code) = code {
+            assert_eq!(rpc["error"]["code"], code, "{id} {rpc}");
+        } else {
+            assert_eq!(rpc["result"]["resultType"], "complete", "{rpc}");
+            assert_eq!(rpc["result"]["isError"], true, "{rpc}");
+            assert_eq!(rpc["result"]["structuredContent"]["error"], "invalid_input");
+        }
     }
 
     // 3. Missing resource under 2026-07-28 translates RESOURCE_NOT_FOUND -> -32602

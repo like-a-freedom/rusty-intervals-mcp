@@ -745,8 +745,14 @@ async fn stream_window_preserves_shared_timestamps_for_both_upstream_shapes() {
             "target_type 'single'",
         ),
     ] {
-        let error = call(bounds).await.unwrap_err();
-        assert!(error.to_string().contains(correction), "{error}");
+        let result = call(bounds).await.unwrap();
+        assert_eq!(result.is_error, Some(true));
+        let error = result.structured_content.unwrap();
+        assert_eq!(error["error"], "invalid_input");
+        assert!(
+            error["message"].as_str().unwrap().contains(correction),
+            "{error}"
+        );
     }
 
     let _mount = Mock::given(method("GET"))

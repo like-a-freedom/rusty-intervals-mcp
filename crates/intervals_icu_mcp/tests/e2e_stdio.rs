@@ -245,8 +245,8 @@ async fn stdio_reads_only_the_requested_folder_and_reports_legacy_source() {
                     .with_arguments(invalid.as_object().unwrap().clone()),
             )
             .await
-            .unwrap_err();
-        assert!(error.to_string().contains("only for period analysis"));
+            .unwrap();
+        assert!(invalid_input(error).contains("only for period analysis"));
         assert_eq!(
             upstream.received_requests().await.unwrap().len(),
             before_invalid
@@ -1178,6 +1178,23 @@ async fn e2e_stdio_discovers_and_queries_raw_data_with_redaction() {
     let transport = TokioChildProcess::new(stdio_command(&db, &upstream.uri(), "ath777")).unwrap();
     let service = ().serve(transport).await.unwrap();
 
+    for (name, args) in [
+        ("discover_raw_data", json!({"limit":0})),
+        ("query_raw_data", json!({"operation_id":""})),
+    ] {
+        let error = service
+            .call_tool(
+                CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(error.is_error, Some(true));
+        assert_eq!(error.structured_content.unwrap()["error"], "invalid_input");
+        let catalog = service.list_all_tools().await.unwrap();
+        let tool = catalog.iter().find(|t| t.name == name).unwrap();
+        let schema = tool.output_schema.as_ref().unwrap();
+        assert_eq!(schema["anyOf"][1]["required"], json!(["error"]));
+    }
     let discovered = service
         .call_tool(
             CallToolRequestParams::new("discover_raw_data").with_arguments(
@@ -1317,6 +1334,13 @@ async fn stdio_discovers_activity_streams_as_templates() {
     assert_eq!(payload["profile"]["id"], "i111");
     assert_eq!(payload["fitness"]["ctl"], 42);
     service.cancel().await.unwrap();
+}
+
+fn invalid_input(result: rmcp::model::CallToolResult) -> String {
+    assert_eq!(result.is_error, Some(true));
+    let payload = result.structured_content.unwrap();
+    assert_eq!(payload["error"], "invalid_input");
+    payload["message"].as_str().unwrap().to_owned()
 }
 
 struct WorkoutMcp {
@@ -1711,13 +1735,7 @@ async fn stdio_replays_threshold_only_and_blocks_an_unavailable_history_apply() 
     });
     let mut invalid = input.clone();
     invalid["new_aet_hr"] = json!(0);
-    assert!(
-        call(invalid)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("positive integer")
-    );
+    assert!(invalid_input(call(invalid).await.unwrap()).contains("positive integer"));
     let mut preview = input.clone();
     preview["dry_run"] = json!(true);
     let preview = call(preview).await.unwrap().structured_content.unwrap();
@@ -1990,18 +2008,19 @@ async fn stdio_discovers_candidates_compares_the_selected_workout_and_reads_its_
             "^[A-Za-z0-9._~-]+$"
         );
         assert!(
-            mcp.call(json!({
-                "target_type":"single","activity_id":"i123,i124","analysis_type":"intervals"
-            }))
-            .await
-            .unwrap_err()
-            .to_string()
+            invalid_input(
+                mcp.call(json!({
+                    "target_type":"single","activity_id":"i123,i124","analysis_type":"intervals"
+                }))
+                .await
+                .unwrap()
+            )
             .contains("one recorded activity ID")
         );
         assert!(
-            mcp.call(json!({
+            invalid_input(mcp.call(json!({
                 "target_type":"single","activity_id":selected,"analysis_type":"intervals","date":"2026-12-10"
-            })).await.unwrap_err().to_string().contains("Use activity_id alone")
+            })).await.unwrap()).contains("Use activity_id alone")
         );
         let analysis = mcp
             .call(json!({
@@ -2240,8 +2259,8 @@ async fn stdio_distinguishes_missing_and_sampled_window_evidence() {
     assert_eq!(window["status"], "empty");
     assert_eq!(window["rows"], json!([]));
 
-    let invalid = mcp.call(window_args(100, 99)).await.unwrap_err();
-    assert!(invalid.to_string().contains("greater than"));
+    let invalid = mcp.call(window_args(100, 99)).await.unwrap();
+    assert!(invalid_input(invalid).contains("greater than"));
 
     let compact = mcp
         .call(json!({
@@ -2952,12 +2971,24 @@ async fn e2e_stdio_surfaces_upstream_api_errors_as_structured_is_error_and_suppo
     assert_eq!(structured["retryable"], true);
     assert!(!structured.to_string().contains("rate-limit-secret"));
 
-    // 2. Validation errors remain JSON-RPC Err (-32602)
+    assert!(structured["content"].is_array());
+    // Known tool with invalid arguments is a tool execution error.
     let validation_err = service
         .call_tool(CallToolRequestParams::new("analyze_training"))
         .await
-        .expect_err("missing target_type must remain JSON-RPC error");
-    assert!(validation_err.to_string().contains("target_type"));
+        .expect("an agent must be able to repair missing target_type");
+    assert_eq!(validation_err.is_error, Some(true));
+    let failure = validation_err.structured_content.unwrap();
+    assert_eq!(failure["error"], "invalid_input");
+    assert!(failure["message"].as_str().unwrap().contains("target_type"));
+    assert!(failure["content"].is_array());
+    assert!(
+        validation_err.content[0]
+            .as_text()
+            .unwrap()
+            .text
+            .contains("target_type")
+    );
 
     service.cancel().await.unwrap();
 
@@ -3003,6 +3034,11 @@ async fn e2e_stdio_surfaces_upstream_api_errors_as_structured_is_error_and_suppo
     assert!(fb_result.structured_content.is_some());
     assert_eq!(fb_result.content.len(), 1);
     assert!(fb_result.content[0].as_text().is_some());
+    let text = &fb_result.content[0].as_text().unwrap().text;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(text).unwrap(),
+        fb_result.structured_content.unwrap()
+    );
     fb_service.cancel().await.unwrap();
 }
 

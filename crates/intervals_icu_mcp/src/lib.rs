@@ -252,8 +252,22 @@ impl IntervalsMcpHandler {
         }
 
         if read_only_query_enabled() {
-            public_tools.push(dynamic::raw_query::discover_raw_data_tool());
-            public_tools.push(dynamic::raw_query::query_raw_data_tool());
+            for mut tool in [
+                dynamic::raw_query::discover_raw_data_tool(),
+                dynamic::raw_query::query_raw_data_tool(),
+            ] {
+                // Keep definitions at the schema root so local $refs still resolve.
+                if let Some(schema) = tool.output_schema.as_mut() {
+                    let root = Arc::make_mut(schema);
+                    if let Some(required) = root.remove("required") {
+                        root.insert(
+                            "anyOf".into(),
+                            serde_json::json!([{"required":required},{"required":["error"]}]),
+                        );
+                    }
+                }
+                public_tools.push(tool);
+            }
         }
 
         public_tools
@@ -525,7 +539,7 @@ impl IntervalsMcpHandler {
                             error = ?err,
                             "raw query tool failed"
                         );
-                        Err(err)
+                        raw_execution_error(err)
                     }
                 }
             }
@@ -610,7 +624,7 @@ impl IntervalsMcpHandler {
                             error = ?err,
                             "raw query tool failed"
                         );
-                        Err(err)
+                        raw_execution_error(err)
                     }
                 }
             }
@@ -620,6 +634,18 @@ impl IntervalsMcpHandler {
             )),
         }
     }
+}
+
+fn raw_execution_error(err: ErrorData) -> Result<CallToolResponse, ErrorData> {
+    if err.code == rmcp::model::ErrorCode::INVALID_PARAMS {
+        return Ok(
+            rmcp::model::CallToolResult::structured_error(serde_json::json!({
+                "error":"invalid_input","message":err.message,"retryable":false
+            }))
+            .into(),
+        );
+    }
+    Err(err)
 }
 
 /// Latency at which a tool call is reported as `warn "tool call slow"`
@@ -1350,8 +1376,7 @@ fn dynamic_dispatch_enabled() -> bool {
     )
 }
 
-/// Check whether the read-only raw OpenAPI query seam (`discover_raw_data` &
-/// `query_raw_data`) is enabled. Default: `true`; `"0"` or `"false"` disables.
+/// Opt in to duplicate structured results as serialized JSON for text-only clients.
 fn include_text_fallback_enabled() -> bool {
     std::env::var("MCP_INCLUDE_TEXT_FALLBACK").is_ok_and(|value| {
         matches!(
@@ -1361,6 +1386,7 @@ fn include_text_fallback_enabled() -> bool {
     })
 }
 
+/// Both raw read tools are enabled by default.
 fn read_only_query_enabled() -> bool {
     !matches!(
         std::env::var("MCP_READ_ONLY_QUERY_ENABLED")

@@ -312,8 +312,8 @@ For `update_thresholds` choose a unique `sport_type` or `sport_settings_id`. Sen
 - **Every public tool carries MCP `title` and `ToolAnnotations`** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) so hosts can gate writes accurately.
 - **`plan_training` advertises `idempotentHint: false`**: its 24-hour token replay protection does not guarantee idempotence after that window.
 - **Successful intent results use structured MCP output** via `structuredContent` (set `MCP_INCLUDE_TEXT_FALLBACK=true` for legacy clients that only inspect `content[]`).
-- **Upstream runtime failures return `CallToolResult` with `isError: true` and sanitized structured guidance**, while validation, idempotency, and protocol errors remain JSON-RPC errors.
-- **Intent tool calls avoid duplicating the same payload into text `content`**, reducing token waste.
+- **Check `isError` before using a tool result.** Invalid arguments to a known tool, idempotency conflicts and upstream API failures carry structured guidance. Unknown tools, malformed requests and unexpected server faults use JSON-RPC errors. Check the operation status before repeating a write with an uncertain outcome.
+- [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#structured-content) recommends a JSON text copy for older clients. We omit it by default for successful intents to save context. With the fallback enabled, the text parses to the same value as `structuredContent`.
 - **Error and partial states are guidance-driven**, so the model is told what to do next.
 
 ## Architecture at a glance
@@ -809,7 +809,7 @@ back to the typed client.
 | `INTERVALS_ICU_SPEC_REFRESH_SECS` | `300` | Refresh cadence for the cached OpenAPI runtime |
 | `MCP_READ_ONLY` | `false` | Permit consultation and supported previews only |
 | `MCP_READ_ONLY_QUERY_ENABLED` | `true` | Expose the two raw GET tools and their skill alongside the ten intents. Set to `0` or `false` to disable |
-| `MCP_INCLUDE_TEXT_FALLBACK` | `false` | Set to `true`/`1` to also emit a compact text `content` block alongside `structuredContent` for legacy MCP clients |
+| `MCP_INCLUDE_TEXT_FALLBACK` | `false` | Set to `true`/`1` to also emit the complete serialized JSON in a text `content` block alongside `structuredContent` for legacy MCP clients |
 | `INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED` | unset | When set to `1`/`true`, wraps the typed upstream client in `DynamicClientAdapter` so mapped `IntervalsClient` methods can dispatch through the live OpenAPI runtime. See ADR-0001. Default off — no behaviour change. |
 | `RUST_LOG` | `info` | Log level filter (standard `RUST_LOG` directives); noisy internals pinned to `warn` |
 | `RUST_LOG_FORMAT` | text | Set to `json` for structured one-JSON-object-per-line records; anything else gives dense single-line text with UTC millisecond timestamps |

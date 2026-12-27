@@ -354,7 +354,7 @@ pub fn intent_output_to_call_tool_result(
 }
 
 /// Convert IntentOutput to MCP CallToolResult, optionally populating a single
-/// compact text block in `content` for legacy MCP clients that ignore
+/// serialized JSON text block in `content` for legacy MCP clients that ignore
 /// `structuredContent`.
 pub fn intent_output_to_call_tool_result_with_fallback(
     output: &IntentOutput,
@@ -362,68 +362,35 @@ pub fn intent_output_to_call_tool_result_with_fallback(
 ) -> Result<rmcp::model::CallToolResult, serde_json::Error> {
     use rmcp::model::{CallToolResult, ContentBlock as McpContent};
 
+    let payload = serde_json::to_value(output)?;
     let content = if include_text_fallback {
-        let summary = render_text_fallback(output);
-        if summary.is_empty() {
-            Vec::new()
-        } else {
-            vec![McpContent::text(summary)]
-        }
+        vec![McpContent::text(serde_json::to_string(&payload)?)]
     } else {
-        Vec::new()
+        vec![]
     };
-
     let mut result = CallToolResult::success(content);
-    result.structured_content = Some(serde_json::to_value(output)?);
+    result.structured_content = Some(payload);
     Ok(result)
 }
 
-fn render_text_fallback(output: &IntentOutput) -> String {
-    let mut parts = Vec::new();
-    for block in &output.content {
-        match block {
-            ContentBlock::Text { text } if !text.trim().is_empty() => {
-                parts.push(text.trim().to_string());
-            }
-            ContentBlock::Markdown { markdown } if !markdown.trim().is_empty() => {
-                parts.push(markdown.trim().to_string());
-            }
-            ContentBlock::Table { headers, rows } if !headers.is_empty() => {
-                let mut lines = vec![headers.join(" | ")];
-                for row in rows {
-                    lines.push(row.join(" | "));
-                }
-                parts.push(lines.join("\n"));
-            }
-            _ => {}
-        }
-    }
-    for key in [
-        "status",
-        "preview_id",
-        "expires_at_unix",
-        "verification",
-        "warnings",
-        "coverage",
-        "replayed",
-        "changes",
-    ] {
-        if let Some(value) = output.metadata.extra.get(key) {
-            parts.push(format!("{key}: {value}"));
-        }
-    }
-    parts.extend(output.note.iter().chain(&output.next_actions).cloned());
-    parts.join("\n\n")
-}
-
-/// Convert upstream `IntentError::ApiClientError` into a sanitized
-/// `CallToolResult` with `isError: true` and `structuredContent`.
-///
-/// Protocol, validation, idempotency, cancellation, and internal errors return
-/// `None` so the transport layer maps them to JSON-RPC `ErrorData`.
+/// Return actionable tool failures to the model. Protocol failures and
+/// unexpected server faults still use JSON-RPC error responses.
 pub fn intent_error_to_call_tool_result(
     error: &IntentError,
 ) -> Option<rmcp::model::CallToolResult> {
+    match error {
+        IntentError::ValidationError(message) => {
+            return Some(rmcp::model::CallToolResult::structured_error(json!({
+                "content":[],"error":"invalid_input","message":message,"retryable":false
+            })));
+        }
+        IntentError::IdempotencyConflict(_) => {
+            return Some(rmcp::model::CallToolResult::structured_error(json!({
+                "content":[],"error":"idempotency_conflict","message":"This request has already been processed. Check operation_status before further writes.","retryable":false
+            })));
+        }
+        _ => {}
+    }
     if let IntentError::PartialAnnotation {
         activity_id,
         operation_id,
@@ -431,7 +398,7 @@ pub fn intent_error_to_call_tool_result(
     } = error
     {
         return Some(rmcp::model::CallToolResult::structured_error(json!({
-            "error":"partial_annotation","operation_id":operation_id,"activity_id":activity_id,
+            "content":[],"error":"partial_annotation","operation_id":operation_id,"activity_id":activity_id,
             "steps":{"activity":"accepted","comment":"unknown"},"retryable":false,
             "message":"Inspect the activity and its messages separately. Do not repeat the activity update or retry the comment automatically."
         })));
@@ -441,7 +408,7 @@ pub fn intent_error_to_call_tool_result(
     };
     let (code, message, retryable) = upstream_error_details(msg);
     Some(rmcp::model::CallToolResult::structured_error(json!({
-        "error": code,
+        "content":[], "error": code,
         "message": message,
         "retryable": retryable
     })))
@@ -1443,7 +1410,7 @@ mod tests {
     }
 
     #[test]
-    fn intent_error_to_call_tool_result_converts_api_client_errors_only() {
+    fn tool_errors_are_distinct_from_protocol_errors() {
         let rate_err = IntentError::api("Failed: API error: status 429, message: secret-detail");
         let result = intent_error_to_call_tool_result(&rate_err)
             .expect("ApiClientError must convert to structured_error CallToolResult");
@@ -1463,14 +1430,21 @@ mod tests {
         assert_eq!(structured["retryable"], false);
         assert!(!structured.to_string().contains("internal-secret"));
 
-        // Non-upstream errors remain JSON-RPC ErrorData (return None).
+        // Only execution failures have tool results.
         assert!(
             intent_error_to_call_tool_result(&IntentError::UnknownIntent("x".into())).is_none()
         );
-        assert!(intent_error_to_call_tool_result(&IntentError::validation("bad")).is_none());
+        assert_eq!(
+            intent_error_to_call_tool_result(&IntentError::validation("bad"))
+                .unwrap()
+                .is_error,
+            Some(true)
+        );
         assert!(
             intent_error_to_call_tool_result(&IntentError::IdempotencyConflict("dup".into()))
-                .is_none()
+                .unwrap()
+                .is_error
+                == Some(true)
         );
         assert!(intent_error_to_call_tool_result(&IntentError::cancelled("stop")).is_none());
         assert!(intent_error_to_call_tool_result(&IntentError::internal("oops")).is_none());

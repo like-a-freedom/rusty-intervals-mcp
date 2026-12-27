@@ -258,6 +258,8 @@ pub async fn execute_query_raw_data(
 
     if raw_result.is_error == Some(true) {
         let mut err_val = extract_result_value(&raw_result);
+        // The dynamic adapter returns a status/content_type/body object.
+        err_val["error"] = Value::from("upstream_error");
         let redacted = redact_sensitive_fields(&mut err_val);
         let mut bytes = serde_json::to_vec(&err_val).map(|v| v.len()).unwrap_or(0);
         if bytes > MAX_RAW_RESPONSE_BYTES {
@@ -702,6 +704,32 @@ mod tests {
                 .contains(&serde_json::json!("id"))
         );
         assert!(sc["guidance"].as_str().unwrap().contains("fields"));
+    }
+
+    #[tokio::test]
+    async fn raw_http_failure_keeps_status_and_matches_error_schema() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/athlete/i999"))
+            .respond_with(
+                ResponseTemplate::new(403)
+                    .set_body_json(serde_json::json!({"api_key":"private-value"})),
+            )
+            .mount(&server)
+            .await;
+        let (runtime, registry) = test_runtime_and_registry(&server.uri());
+        let args =
+            serde_json::from_value(serde_json::json!({"operation_id":"getAthlete"})).unwrap();
+        let (resp, _) =
+            execute_query_raw_data(&runtime, None, &registry, SpecSource::Live, Some(args))
+                .await
+                .unwrap();
+        let result = into_result(resp);
+        assert_eq!(result.is_error, Some(true));
+        let payload = result.structured_content.unwrap();
+        assert_eq!(payload["status"], 403);
+        assert!(!payload.to_string().contains("private-value"));
+        assert_eq!(payload["error"], "upstream_error");
     }
 
     #[test]
