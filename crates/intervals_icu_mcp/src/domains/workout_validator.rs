@@ -256,6 +256,9 @@ fn parse_workout_sections(description: &str) -> Vec<WorkoutSection> {
         }
     }
 
+    // A standalone note is a section header without steps. Only a following
+    // workout section can replace the last recovery in a repeated block.
+    sections.retain(|section| !section.steps.is_empty());
     sections
 }
 
@@ -1176,6 +1179,19 @@ Cooldown
     }
 
     #[test]
+    fn coach_notes_after_repeats_preserve_the_last_recovery() {
+        let workout = "3x\n- 5m 90%\n- 2m 50%\n\nКомментарий тренера. Держи ровное усилие.";
+        assert_eq!(
+            validate_workout_description(workout, Some(1260)).total_step_seconds,
+            1260
+        );
+        assert_eq!(
+            ftp_steps(workout),
+            Some([(300, 90.0), (120, 50.0)].repeat(3))
+        );
+    }
+
+    #[test]
     fn sum_with_repeats_trailing_kept_when_no_subsequent_section() {
         // Repeat block at end of workout: trailing step is kept
         let desc = "\
@@ -1212,9 +1228,7 @@ Cooldown
 
     #[test]
     fn sum_with_repeats_empty_section_between() {
-        // An empty header section between the repeat block and Cooldown should
-        // still count as a "subsequent section" (its repeat_count defaults to 1),
-        // so the trailing-step drop still fires.
+        // A note before a real cooldown must not hide that transition.
         let desc = "\
 Warmup
 - 10m 50%
