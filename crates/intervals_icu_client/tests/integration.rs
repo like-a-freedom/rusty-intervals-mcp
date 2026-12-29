@@ -384,6 +384,7 @@ async fn create_event_validates_date_and_posts() {
     )
     .expect("new");
     let ev = intervals_icu_client::Event {
+        indoor: None,
         moving_time: None,
         id: None,
         start_date_local: "2025-12-15".into(),
@@ -397,6 +398,7 @@ async fn create_event_validates_date_and_posts() {
 
     // invalid date should error
     let bad = intervals_icu_client::Event {
+        indoor: None,
         moving_time: None,
         id: None,
         start_date_local: "15-12-2025".into(),
@@ -439,6 +441,7 @@ async fn create_event_accepts_iso_and_preserves_time() {
     .expect("new");
 
     let ev2 = intervals_icu_client::Event {
+        indoor: None,
         moving_time: None,
         id: None,
         start_date_local: "2026-01-19T06:30:00".into(),
@@ -481,6 +484,7 @@ async fn create_event_accepts_date_and_sets_midnight() {
     .expect("new");
 
     let ev = intervals_icu_client::Event {
+        indoor: None,
         moving_time: None,
         id: None,
         start_date_local: "2026-01-19".into(),
@@ -1113,6 +1117,7 @@ async fn bulk_create_events_propagates_error_body() {
     .expect("new");
 
     let ev = intervals_icu_client::Event {
+        indoor: None,
         moving_time: None,
         id: None,
         name: "Test Workout".into(),
@@ -1350,6 +1355,7 @@ async fn create_event_handles_non_success() {
     )
     .expect("new");
     let event = intervals_icu_client::Event {
+        indoor: None,
         moving_time: None,
         id: None,
         start_date_local: "2025-12-15".into(),

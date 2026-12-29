@@ -1,5 +1,4 @@
 use crate::content::ExecutionContext;
-use crate::domains::workout_validator::{format_duration_short, validate_workout_description};
 use crate::intents::{ContentBlock, IntentError, IntentOutput, OutputMetadata};
 use intervals_icu_client::{Event, IntervalsClient};
 use serde_json::Value;
@@ -195,6 +194,8 @@ pub(super) async fn modify_training_with_context(
                 .map_err(|_| IntentError::internal("Could not encode the changed event."))?;
             if let (Some(target), Some(fields)) = (value.as_object_mut(), update_fields.as_object())
             {
+                // Only verify the optional indoor flag when this edit sets it.
+                target.remove("indoor");
                 target.extend(fields.clone());
             }
             Ok(value)
@@ -313,36 +314,8 @@ fn render_preview(
         ));
     }
 
-    if let Some(block) = render_workout_validation(input) {
-        content.push(block);
-    }
+    content.extend(super::render_workout_validation(input));
     content
-}
-
-fn render_workout_validation(input: &Value) -> Option<ContentBlock> {
-    let description = input.get("new_description").and_then(Value::as_str)?;
-    let expected_seconds = input
-        .get("new_duration")
-        .and_then(Value::as_str)
-        .and_then(|duration| ModifyTrainingHandler::parse_duration_to_seconds(duration).ok())
-        .map(|seconds| seconds as u32);
-    let validation = validate_workout_description(description, expected_seconds);
-    if validation.warnings.is_empty() {
-        return None;
-    }
-
-    let mut warning_lines = vec!["⚠️ **Workout Builder Warnings:**".to_string()];
-    for warning in &validation.warnings {
-        warning_lines.push(format!("- **{}:** {}", warning.category, warning.message));
-    }
-    if validation.total_step_seconds > 0 {
-        warning_lines.push(format!(
-            "\nSteps: {}, total duration: {}",
-            validation.step_count,
-            format_duration_short(validation.total_step_seconds)
-        ));
-    }
-    Some(ContentBlock::markdown(warning_lines.join("\n")))
 }
 
 async fn apply_updates(

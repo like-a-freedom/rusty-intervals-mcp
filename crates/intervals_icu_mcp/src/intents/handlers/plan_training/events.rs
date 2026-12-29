@@ -76,6 +76,7 @@ pub(super) fn generate_events(
             }
             let (name, description) = &workout_names[index % workout_names.len()];
             events.push(Event {
+                indoor: None,
                 moving_time: None,
                 id: None,
                 start_date_local: current.format("%Y-%m-%d").to_string(),

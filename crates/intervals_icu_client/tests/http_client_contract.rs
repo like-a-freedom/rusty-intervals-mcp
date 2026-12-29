@@ -773,3 +773,168 @@ async fn activity_projection_preserves_the_calendar_link_in_one_request() {
         .unwrap();
     assert_eq!(rows[0]["paired_event_id"], 41);
 }
+
+#[tokio::test]
+async fn workout_library_exposes_nested_workouts_with_their_indoor_setting() {
+    let server = common::setup_mock().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/ath/folders"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+                "id":7,"name":"Cycling","type":"FOLDER","children":[{
+                    "id":222,"name":"Indoor endurance","type":"Ride","indoor":true,
+                    "moving_time":2700,"description":"- 45m Z2"
+                }]
+            }])),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let library = common::setup_client(&server)
+        .get_workout_library()
+        .await
+        .unwrap();
+    let workout = library
+        .iter()
+        .find(|item| item.id == 222)
+        .expect("nested workout is selectable");
+    let value = serde_json::to_value(workout).unwrap();
+    assert_eq!(value["indoor"], true);
+    assert_eq!(value["folder_id"], 7);
+    assert_eq!(value["type"], "Ride");
+    assert_eq!(value["duration_seconds"], 2700.0);
+}
+
+#[tokio::test]
+async fn scoped_workout_sport_distinguishes_sports_from_legacy_kind_markers() {
+    let server = common::setup_mock().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/ath/folders/7/workouts"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {"id":222,"name":"Outdoor ride","type":"Ride","indoor":false,"folder_id":7},
+            {"id":223,"name":"Legacy run","type":"WORKOUT","sport_type":"Run","folder_id":7},
+            {"id":224,"name":"No sport supplied","type":"workout","folder_id":7}
+        ])))
+        .mount(&server)
+        .await;
+    let workouts = common::setup_client(&server)
+        .get_scoped_folder_workouts(7)
+        .await
+        .unwrap();
+    assert_eq!(workouts[0].sport_type(), Some("Ride"));
+    assert_eq!(workouts[0].indoor, Some(false));
+    assert_eq!(workouts[1].sport_type(), Some("Run"));
+    assert_eq!(workouts[1].indoor, None);
+    assert_eq!(workouts[2].sport_type(), None);
+}
+
+#[tokio::test]
+async fn workout_library_preserves_flat_rows_and_refuses_malformed_children() {
+    for (response, valid) in [
+        (
+            serde_json::json!([
+                {"id":7,"name":"Cycling","type":"FOLDER"},
+                {"id":222,"name":"Legacy ride","type":"WORKOUT","sport_type":"Ride","indoor":false,"folder_id":7},
+                {"id":223,"name":"Unspecified setting","type":"Run"}
+            ]),
+            true,
+        ),
+        (
+            serde_json::json!([{"id":7,"name":"Cycling","type":"FOLDER","children":[
+                {"id":222,"type":"Ride","indoor":true}
+            ]}]),
+            false,
+        ),
+    ] {
+        let server = common::setup_mock().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/athlete/ath/folders"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response))
+            .mount(&server)
+            .await;
+        let result = common::setup_client(&server).get_workout_library().await;
+        if valid {
+            let rows = result.unwrap();
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0].sport_type(), None);
+            assert_eq!(rows[1].sport_type(), Some("Ride"));
+            assert_eq!(rows[1].indoor, Some(false));
+            assert_eq!(rows[2].sport_type(), Some("Run"));
+            assert!(
+                serde_json::to_value(&rows[2])
+                    .unwrap()
+                    .get("indoor")
+                    .is_none()
+            );
+        } else {
+            assert!(result.is_err(), "incomplete template must not be copied");
+        }
+    }
+}
+
+#[tokio::test]
+async fn legacy_folder_fallback_retains_nested_workout_indoor_and_sport() {
+    let server = common::setup_mock().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/ath/folders/7/workouts"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/ath/folders"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+                "id":7,"name":"Cycling","type":"FOLDER","children":[
+                    {"id":222,"name":"Indoor ride","type":"Ride","indoor":true}
+                ]
+            }])),
+        )
+        .mount(&server)
+        .await;
+    let listing = common::setup_client(&server)
+        .get_folder_workout_listing(7)
+        .await
+        .unwrap();
+    assert_eq!(
+        listing.source,
+        intervals_icu_client::domains::workout::FolderWorkoutSource::LegacyLibrary
+    );
+    assert_eq!(listing.workouts.len(), 1);
+    assert_eq!(listing.workouts[0].sport_type(), Some("Ride"));
+    assert_eq!(listing.workouts[0].indoor, Some(true));
+}
+
+#[tokio::test]
+async fn workout_selection_distinguishes_containers_with_the_same_numeric_id() {
+    let server = common::setup_mock().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/ath/folders"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+                "id":7,"name":"Cycling","children":[
+                    {"id":7,"name":"Ride template","type":"Ride","indoor":true},
+                    {"id":10,"name":"Subfolder","children":[
+                        {"id":11,"name":"Empty child","children":[]},
+                        {"id":12,"name":"Run","type":"Run"}
+                    ]}
+                ]
+            },{"id":8,"name":"Empty folder","children":[]},{"id":9,"name":"Plan","type":"PLAN"}])),
+        )
+        .mount(&server)
+        .await;
+    let rows = common::setup_client(&server)
+        .get_workout_library()
+        .await
+        .unwrap();
+    let workout = rows
+        .iter()
+        .find(|row| row.id == 7 && !row.is_container())
+        .unwrap();
+    assert_eq!(workout.name, "Ride template");
+    assert_eq!(workout.sport_type(), Some("Ride"));
+    assert_eq!(rows.iter().filter(|row| row.is_container()).count(), 5);
+    assert!(
+        rows.iter()
+            .any(|row| row.id == 12 && row.folder_id == Some(10))
+    );
+}

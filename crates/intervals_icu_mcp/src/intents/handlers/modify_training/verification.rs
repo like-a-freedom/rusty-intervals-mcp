@@ -117,6 +117,7 @@ pub(crate) async fn verify_writes(
                     "name",
                     "category",
                     "type",
+                    "indoor",
                     "moving_time",
                     "description",
                 ] {

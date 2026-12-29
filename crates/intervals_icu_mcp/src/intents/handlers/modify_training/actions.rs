@@ -5,12 +5,13 @@
 //!
 //! Every method is a `pub(super)` member of [`super::ModifyTrainingHandler`];
 //! they call back into the helpers defined in the parent module
-//! (notably `find_matching_events`, `fetch_events_*`,
-//! `event_matches_description`, and `parse_duration_to_seconds`).
+//! for calendar selection and to the events domain for preparation.
 
 use crate::content::ExecutionContext;
 use crate::content::date::{parse_date, validate_date_range};
-use crate::domains::events::{validate_and_prepare_event, validation_error_to_string};
+use crate::domains::events::preparation::{
+    parse_duration_to_seconds, prepare_create_event, resolve_library_template,
+};
 use crate::domains::workout_validator::{format_duration_short, validate_workout_description};
 use crate::intents::{ContentBlock, IntentError, IntentOutput, OutputMetadata};
 use intervals_icu_client::IntervalsClient;
@@ -20,6 +21,32 @@ use std::collections::HashSet;
 use super::TargetScope;
 
 mod modify;
+
+fn render_workout_validation(input: &Value) -> Option<ContentBlock> {
+    let description = input.get("new_description").and_then(Value::as_str)?;
+    let expected_seconds = input
+        .get("new_duration")
+        .and_then(Value::as_str)
+        .and_then(|duration| parse_duration_to_seconds(duration).ok())
+        .map(|seconds| seconds as u32);
+    let validation = validate_workout_description(description, expected_seconds);
+    if validation.warnings.is_empty() {
+        return None;
+    }
+
+    let mut warning_lines = vec!["⚠️ **Workout Builder Warnings:**".to_string()];
+    for warning in &validation.warnings {
+        warning_lines.push(format!("- **{}:** {}", warning.category, warning.message));
+    }
+    if validation.total_step_seconds > 0 {
+        warning_lines.push(format!(
+            "\nSteps: {}, total duration: {}",
+            validation.step_count,
+            format_duration_short(validation.total_step_seconds)
+        ));
+    }
+    Some(ContentBlock::markdown(warning_lines.join("\n")))
+}
 
 impl super::ModifyTrainingHandler {
     pub(super) fn resolve_target_scope(input: &Value) -> Result<TargetScope, IntentError> {
@@ -93,112 +120,6 @@ impl super::ModifyTrainingHandler {
         modify::modify_training_with_context(self, input, client, dry_run, ctx).await
     }
 
-    pub(crate) fn prepare_create_event(
-        input: &Value,
-    ) -> Result<intervals_icu_client::Event, IntentError> {
-        let new_date = input
-            .get("new_date")
-            .or_else(|| input.get("target_date"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                IntentError::validation("Missing required field for create: new_date")
-            })?;
-        let new_name = input
-            .get("new_name")
-            .and_then(Value::as_str)
-            .unwrap_or("New Workout");
-        let category = input
-            .get("new_category")
-            .or_else(|| input.get("category"))
-            .and_then(Value::as_str)
-            .unwrap_or("Workout");
-
-        let new_description = input
-            .get("new_description")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let new_type = input
-            .get("new_type")
-            .or_else(|| input.get("type"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-
-        let event_category = match category {
-            "Workout" | "WORKOUT" => intervals_icu_client::EventCategory::Workout,
-            "RaceA" | "RACE_A" => intervals_icu_client::EventCategory::RaceA,
-            "RaceB" | "RACE_B" => intervals_icu_client::EventCategory::RaceB,
-            "RaceC" | "RACE_C" => intervals_icu_client::EventCategory::RaceC,
-            "Note" | "NOTE" => intervals_icu_client::EventCategory::Note,
-            "Plan" | "PLAN" => intervals_icu_client::EventCategory::Plan,
-            "Sick" | "SICK" => intervals_icu_client::EventCategory::Sick,
-            "Injured" | "INJURED" => intervals_icu_client::EventCategory::Injured,
-            "Holiday" | "HOLIDAY" => intervals_icu_client::EventCategory::Holiday,
-            "Target" | "TARGET" => intervals_icu_client::EventCategory::Target,
-            "SetEftp" | "SET_EFTP" => intervals_icu_client::EventCategory::SetEftp,
-            "FitnessDays" | "FITNESS_DAYS" => intervals_icu_client::EventCategory::FitnessDays,
-            "SeasonStart" | "SEASON_START" => intervals_icu_client::EventCategory::SeasonStart,
-            "SetFitness" | "SET_FITNESS" => intervals_icu_client::EventCategory::SetFitness,
-            _ => {
-                return Err(IntentError::validation(
-                    "Unknown calendar category; use a documented category.",
-                ));
-            }
-        };
-        if event_category == intervals_icu_client::EventCategory::Workout
-            && new_type
-                .as_deref()
-                .is_none_or(|sport| sport.trim().is_empty())
-        {
-            return Err(IntentError::validation(
-                "Specify new_type (Run, Ride, Swim, etc.) for a Workout; the sport cannot be inferred safely.",
-            ));
-        }
-
-        let duration = input
-            .get("new_duration")
-            .and_then(Value::as_str)
-            .map(super::ModifyTrainingHandler::parse_duration_to_seconds)
-            .transpose()?;
-        let exact_duration = input.get("new_duration_s").and_then(Value::as_i64);
-        if exact_duration.is_some_and(|seconds| seconds <= 0)
-            || duration
-                .zip(exact_duration)
-                .is_some_and(|(left, right)| left != right)
-        {
-            return Err(IntentError::validation(
-                "Duration must be positive; new_duration and new_duration_s must agree when both are supplied.",
-            ));
-        }
-        let builder_duration = new_description
-            .as_deref()
-            .map(|description| validate_workout_description(description, None).total_step_seconds)
-            .filter(|seconds| *seconds > 0)
-            .map(i64::from);
-        if let Some((requested, steps)) = exact_duration.or(duration).zip(builder_duration)
-            && requested != steps
-        {
-            let fragment: String = new_description
-                .as_deref()
-                .unwrap_or_default()
-                .chars()
-                .take(160)
-                .collect();
-            return Err(IntentError::validation(format!(
-                "The requested duration differs from Workout Builder steps. Requested {requested}s, parsed {steps}s in {fragment:?}. Correct the timed steps without dropping instructions."
-            )));
-        }
-        validate_and_prepare_event(intervals_icu_client::Event {
-            moving_time: exact_duration.or(duration).or(builder_duration),
-            id: None,
-            start_date_local: new_date.to_string(),
-            name: new_name.to_string(),
-            category: event_category,
-            description: new_description,
-            r#type: new_type,
-        })
-        .map_err(|e| IntentError::validation(validation_error_to_string(e)))
-    }
-
     pub(super) async fn create_training(
         &self,
         input: &Value,
@@ -214,9 +135,9 @@ impl super::ModifyTrainingHandler {
         } else {
             Vec::new()
         };
-        let resolved = Self::resolve_library_template(input, &library)?;
+        let resolved = resolve_library_template(input, &library)?;
         let input = &resolved;
-        let new_event = Self::prepare_create_event(input)?;
+        let new_event = prepare_create_event(input)?;
         let new_date = input
             .get("new_date")
             .or_else(|| input.get("target_date"))
@@ -242,30 +163,7 @@ impl super::ModifyTrainingHandler {
             mode, new_name, new_date, new_duration
         )));
 
-        // Workout Builder validation: run syntax checks on new_description
-        if let Some(desc) = input.get("new_description").and_then(Value::as_str) {
-            let expected_secs = input
-                .get("new_duration")
-                .and_then(Value::as_str)
-                .and_then(|d| super::ModifyTrainingHandler::parse_duration_to_seconds(d).ok())
-                .map(|s| s as u32);
-            let validation = validate_workout_description(desc, expected_secs);
-
-            if !validation.warnings.is_empty() {
-                let mut warn_lines = vec!["⚠️ **Workout Builder Warnings:**".to_string()];
-                for w in &validation.warnings {
-                    warn_lines.push(format!("- **{}:** {}", w.category, w.message));
-                }
-                if validation.total_step_seconds > 0 {
-                    warn_lines.push(format!(
-                        "\nSteps: {}, total duration: {}",
-                        validation.step_count,
-                        format_duration_short(validation.total_step_seconds)
-                    ));
-                }
-                content.push(ContentBlock::markdown(warn_lines.join("\n")));
-            }
-        }
+        content.extend(render_workout_validation(input));
 
         let suggestions = if dry_run {
             vec![
@@ -330,66 +228,6 @@ impl super::ModifyTrainingHandler {
             super::verification::attach_verification(client, &[expected], &mut output).await;
         }
         Ok(output)
-    }
-
-    pub(crate) fn resolve_library_template(
-        input: &Value,
-        library: &[intervals_icu_client::domains::workout::WorkoutItem],
-    ) -> Result<Value, IntentError> {
-        use sha2::{Digest, Sha256};
-        let Some(id) = input.get("library_workout_id") else {
-            return Ok(input.clone());
-        };
-        let id = id.as_i64().filter(|id| *id > 0).ok_or_else(|| {
-            IntentError::validation("library_workout_id must be a positive item ID.")
-        })?;
-        let template = library.iter().find(|item| item.id == id).ok_or_else(|| {
-            IntentError::validation("Library workout was not found. Select an existing workout ID.")
-        })?;
-        if template
-            .r#type
-            .as_deref()
-            .is_some_and(|kind| !kind.eq_ignore_ascii_case("workout"))
-        {
-            return Err(IntentError::validation(
-                "Select one library workout, not a folder or assigned plan.",
-            ));
-        }
-        let mut resolved = input.clone();
-        let fields = resolved
-            .as_object_mut()
-            .ok_or_else(|| IntentError::validation("Expected object input."))?;
-        fields
-            .entry("new_name")
-            .or_insert_with(|| serde_json::json!(template.name));
-        if let Some(description) = &template.description {
-            fields
-                .entry("new_description")
-                .or_insert_with(|| serde_json::json!(description));
-        }
-        if let Some(sport) = &template.sport_type {
-            fields
-                .entry("new_type")
-                .or_insert_with(|| serde_json::json!(sport));
-        }
-        if fields.get("new_duration").is_none()
-            && fields.get("new_duration_s").is_none()
-            && let Some(seconds) = template.duration_seconds.filter(|seconds| {
-                seconds.is_finite() && *seconds > 0.0 && *seconds <= i64::MAX as f64
-            })
-        {
-            fields.insert(
-                "new_duration_s".into(),
-                serde_json::json!(seconds.round() as i64),
-            );
-        }
-        let bytes = serde_json::to_vec(template)
-            .map_err(|_| IntentError::internal("Could not encode the selected library workout."))?;
-        fields.insert(
-            "_library_source".into(),
-            serde_json::json!({"id":id,"fingerprint":hex::encode(Sha256::digest(bytes))}),
-        );
-        Ok(resolved)
     }
 
     pub(super) async fn delete_training_with_context(

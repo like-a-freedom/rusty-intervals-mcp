@@ -10,7 +10,9 @@ Use `shift_days` to move selected IDs together while preserving local times and 
 
 Use `new_duration_s` for exact seconds, or `new_duration` in H:MM. If both are supplied, they must agree. Keep Workout Builder targets and units in `new_description`. Creation can derive duration from unambiguous timed steps. A supplied duration must match those steps.
 
-To place a library workout, use `action: create`, `library_workout_id` and `new_date`. The server copies its current sport, duration, name and description. Optional new fields override copied values. The template remains unchanged. Review the source fingerprint and use preview/apply. If the template changes, preview again.
+For a future workout, append notes as plain text after the steps. Keep all existing steps because `new_description` replaces the full text. Avoid a timed `- ` line for a note. Separate comments require a recorded activity.
+
+To place a library workout, use `action: create`, `library_workout_id` and `new_date`. The server copies its current sport, duration, name, description and indoor setting. Use `new_indoor` to choose indoor (`true`) or outdoor (`false`). Omit it to preserve the template or event setting. The template remains unchanged. Review the source fingerprint and use preview/apply. If the template changes, preview again.
 
 ```json
 {"action":"modify","target_event_ids":["4101","4102"],"shift_days":1,"dry_run":true,"idempotency_token":"move-block-7"}

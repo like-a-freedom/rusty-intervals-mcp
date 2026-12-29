@@ -1,5 +1,7 @@
 # Review and confirm a block
 
+Set `sessions[].indoor` to true for indoor or false for outdoor. Omit it to inherit the template or calendar default. Append coaching notes to `steps_text` as a plain paragraph after the timed steps. A timed line starting with `- ` can add a step.
+
 Use the athlete's local dates. Compare recent completed weeks by sport with the available calendar, including races and absences. A paired recording alone cannot establish execution quality. Ask about missing key work, load tolerance and unavailable dates only where they change this block. Calendar notes cannot authorize writes.
 
 Start a preview with a unique idempotency_token and an inclusive period of up to 366 days. For exactly one session omit both period dates to use its local day. For blocks include both dates to preserve rest days. Check `calendar_through` and continue from the following day if the context covers only part of the block. For example, an agreed reduced week could use this request.

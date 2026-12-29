@@ -54,10 +54,38 @@ impl ReqwestIntervalsClient {
     pub(crate) async fn fetch_workout_library(
         &self,
     ) -> Result<Vec<crate::domains::workout::WorkoutItem>> {
-        // API returns folders, plans and workouts together as a flat array
+        use crate::domains::workout::WorkoutItem;
+
+        #[derive(serde::Deserialize)]
+        struct LibraryRow {
+            #[serde(flatten)]
+            item: WorkoutItem,
+            children: Option<Vec<LibraryRow>>,
+        }
+
+        fn append(row: LibraryRow, items: &mut Vec<WorkoutItem>) {
+            let LibraryRow { mut item, children } = row;
+            if let Some(children) = children {
+                if !item.is_container() {
+                    item.r#type = Some("FOLDER".into());
+                }
+                for mut child in children {
+                    child.item.folder_id.get_or_insert(item.id);
+                    append(child, items);
+                }
+            }
+            items.push(item);
+        }
+
         let url = self.api_url(&["athlete", &self.athlete_id, "folders"]);
-        self.execute_json(self.request(reqwest::Method::GET, &url))
-            .await
+        let rows: Vec<LibraryRow> = self
+            .execute_json(self.request(reqwest::Method::GET, &url))
+            .await?;
+        let mut items = Vec::new();
+        for row in rows {
+            append(row, &mut items);
+        }
+        Ok(items)
     }
 
     pub(crate) async fn fetch_workouts_in_folder(

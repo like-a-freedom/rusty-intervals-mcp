@@ -707,6 +707,7 @@ fn test_build_calendar_event_rows_empty() {
 fn test_build_calendar_event_rows_with_events() {
     let events = [
         intervals_icu_client::Event {
+            indoor: None,
             moving_time: None,
             id: Some("e1".to_string()),
             start_date_local: "2026-03-01T10:00:00".to_string(),
@@ -716,6 +717,7 @@ fn test_build_calendar_event_rows_with_events() {
             r#type: None,
         },
         intervals_icu_client::Event {
+            indoor: None,
             moving_time: None,
             id: Some("e2".to_string()),
             start_date_local: "2026-03-02".to_string(),
@@ -1850,6 +1852,7 @@ async fn test_analyze_period_with_calendar_events() {
                 ..Default::default()
             }])
             .with_events(vec![Event {
+                indoor: None,
                 moving_time: None,
                 id: Some("e1".to_string()),
                 start_date_local: "2026-03-05".to_string(),

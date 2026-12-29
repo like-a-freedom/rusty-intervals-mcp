@@ -3,6 +3,7 @@ use super::*;
 #[tokio::test]
 async fn block_preview_never_places_a_workout_on_a_protected_race_date() {
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        indoor: None,
         id: Some("900".into()),
         start_date_local: "2027-02-02T09:00:00".into(),
         name: "Priority race".into(),
@@ -20,10 +21,39 @@ async fn block_preview_never_places_a_workout_on_a_protected_race_date() {
 }
 
 #[tokio::test]
+async fn indoor_session_preserves_coach_notes_and_recovery_through_apply() {
+    let client = Arc::new(MockIntervalsClient::builder());
+    let handler = PlanTrainingHandler::new();
+    let steps = "3x\n- 5m 90%\n- 2m 50%\n\nКомментарий тренера. Держи ровное усилие.";
+    let mut request = json!({
+        "period_start":"2027-02-01","period_end":"2027-02-07","adaptive":false,
+        "dry_run":true,"idempotency_token":"indoor-notes",
+        "sessions":[{"local_start":"2027-02-02T18:00:00","name":"Indoor ride",
+            "sport":"Ride","duration_s":1260,"steps_text":steps,"indoor":true}]
+    });
+    let preview = handler
+        .execute(request.clone(), client.clone(), None)
+        .await
+        .unwrap();
+    let event = &preview.metadata.extra["changes"][0];
+    assert_eq!(event["indoor"], true);
+    assert_eq!(event["description"], steps);
+    assert_eq!(event["moving_time"], 1260);
+    request["dry_run"] = json!(false);
+    request["preview_id"] = preview.metadata.extra["preview_id"].clone();
+    let applied = handler.execute(request, client, None).await.unwrap();
+    assert_eq!(applied.metadata.extra["status"], "verified");
+    assert_eq!(
+        applied.metadata.extra["events"][0]["actual"]["indoor"],
+        true
+    );
+}
+
+#[tokio::test]
 async fn agreed_block_can_place_a_versioned_library_workout() {
     let mut client = MockIntervalsClient::builder();
     client.workout_library = serde_json::from_value(json!([{"id":27,"name":"Endurance ride",
-        "type":"workout","sport_type":"Ride","description":"- 45m Z2","moving_time":2700}]))
+        "type":"workout","sport_type":"Ride","indoor":false,"description":"- 45m Z2","moving_time":2700}]))
     .unwrap();
     let output = PlanTrainingHandler::new()
         .execute(
@@ -39,6 +69,7 @@ async fn agreed_block_can_place_a_versioned_library_workout() {
         .unwrap();
     assert_eq!(output.metadata.extra["changes"][0]["moving_time"], 2700);
     assert_eq!(output.metadata.extra["library_sources"][0]["id"], 27);
+    assert_eq!(output.metadata.extra["changes"][0]["indoor"], false);
 }
 
 #[tokio::test]
@@ -813,6 +844,7 @@ fn test_generated_events_valid_dates_after_validation() {
 #[test]
 fn test_validate_and_prepare_event_rejects_unknown_category_in_generated() {
     let ev = intervals_icu_client::Event {
+        indoor: None,
         moving_time: None,
         id: None,
         start_date_local: "2026-03-02".into(),
@@ -890,6 +922,7 @@ async fn test_execute_basic_success() {
 #[tokio::test]
 async fn test_execute_partial_week_bulk_payload_stays_within_inclusive_period() {
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        indoor: None,
         moving_time: None,
         id: None,
         start_date_local: "2026-03-07".into(),
@@ -990,6 +1023,7 @@ async fn test_router_previews_a_block_and_rejects_invalid_preview_types() {
 async fn test_execute_with_existing_conflicts() {
     let handler = PlanTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        indoor: None,
         moving_time: None,
         id: None,
         start_date_local: "2026-03-15".into(),
@@ -1040,6 +1074,7 @@ async fn test_execute_conflict_detects_iso_datetime_event_dates() {
     // silently skip the conflict.
     let handler = PlanTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        indoor: None,
         moving_time: None,
         id: None,
         start_date_local: "2026-03-15T10:00:00".into(),
@@ -1089,6 +1124,7 @@ async fn test_execute_with_both_conflicts() {
     let client = Arc::new(
         MockIntervalsClient::builder()
             .with_events(vec![Event {
+                indoor: None,
                 moving_time: None,
                 id: None,
                 start_date_local: "2026-03-15".into(),
@@ -1120,6 +1156,7 @@ async fn test_execute_with_both_conflicts() {
 async fn test_execute_with_race_anchors() {
     let handler = PlanTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        indoor: None,
         moving_time: None,
         id: None,
         start_date_local: "2026-03-15".into(),
@@ -1147,6 +1184,7 @@ async fn test_execute_race_anchors_accept_iso_datetime_event_dates() {
     // date-only parsing dropped them from the period filter.
     let handler = PlanTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        indoor: None,
         moving_time: None,
         id: None,
         start_date_local: "2026-03-15T09:00:00".into(),
@@ -1664,6 +1702,7 @@ async fn bulk_create_response_with_duplicate_ids_is_unknown_and_not_retried() {
 #[tokio::test]
 async fn oversized_bulk_response_is_unknown_and_not_retried() {
     let extra_event = Event {
+        indoor: None,
         moving_time: None,
         id: Some("unexpected-extra-event".into()),
         start_date_local: "2026-03-28".into(),

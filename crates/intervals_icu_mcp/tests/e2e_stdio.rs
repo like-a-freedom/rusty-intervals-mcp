@@ -132,7 +132,7 @@ async fn stdio_reads_only_the_requested_folder_and_reports_legacy_source() {
             (
                 42,
                 ResponseTemplate::new(200).set_body_json(json!([
-                    {"id":101,"name":"Tempo","type":"Run","folder_id":42,"moving_time":2400},
+                    {"id":101,"name":"Tempo","type":"Run","folder_id":42,"moving_time":2400,"indoor":false},
                     {"id":202,"name":"Not in this folder","type":"Run","folder_id":43}
                 ])),
             ),
@@ -226,6 +226,7 @@ async fn stdio_reads_only_the_requested_folder_and_reports_legacy_source() {
                 assert_eq!(folder["truncated"], folder_id == 49);
                 if folder_id == 42 {
                     assert_eq!(folder["workouts"][0]["sport_type"], "Run");
+                    assert_eq!(folder["workouts"][0]["indoor"], false);
                     assert_eq!(folder["workouts"][0]["duration_s"].as_f64(), Some(2400.0));
                 }
                 if folder_id == 49 {

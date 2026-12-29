@@ -53,6 +53,7 @@ async fn readback_rejects_a_different_id_and_never_exposes_unrequested_fields() 
 #[tokio::test]
 async fn approved_exact_deletion_is_verified_by_readback() {
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        indoor: None,
         id: Some("4101".into()),
         start_date_local: "2027-02-02T18:00:00".into(),
         name: "Ride".into(),
@@ -84,6 +85,7 @@ async fn approved_exact_deletion_is_verified_by_readback() {
 #[tokio::test]
 async fn destination_calendar_conflict_blocks_a_shift() {
     let make = |id: &str, date: &str, category| Event {
+        indoor: None,
         id: Some(id.into()),
         start_date_local: date.into(),
         name: "Session".into(),
@@ -115,6 +117,7 @@ async fn destination_calendar_conflict_blocks_a_shift() {
 #[tokio::test]
 async fn shifting_exact_event_ids_preserves_spacing_and_leaves_other_events_untouched() {
     let make = |id: &str, date: &str, category| Event {
+        indoor: None,
         id: Some(id.into()),
         start_date_local: date.into(),
         name: "Session".into(),
@@ -157,6 +160,7 @@ async fn shifting_exact_event_ids_preserves_spacing_and_leaves_other_events_unto
 #[tokio::test]
 async fn approved_exact_edit_returns_verified_saved_fields() {
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        indoor: None,
         id: Some("4101".into()),
         start_date_local: "2027-02-02T18:00:00".into(),
         name: "Ride".into(),
@@ -181,6 +185,149 @@ async fn approved_exact_edit_returns_verified_saved_fields() {
         Some(&json!("verified"))
     );
     assert_eq!(client.get_event("4101").await.unwrap().name, "Agreed ride");
+}
+
+#[tokio::test]
+async fn rename_does_not_require_readback_of_an_omitted_indoor_flag() {
+    let mut event = json!({"id":"4101","name":"Ride","type":"Ride","category":"WORKOUT",
+        "start_date_local":"2027-02-02T18:00:00","indoor":true});
+    let mut client = MockIntervalsClient::builder()
+        .with_events(vec![serde_json::from_value(event.clone()).unwrap()]);
+    event["name"] = json!("Renamed");
+    event.as_object_mut().unwrap().remove("indoor");
+    client.event_readback_override = Some(event);
+    let output = ModifyTrainingHandler::new()
+        .execute_confirmed(
+            json!({
+                "action":"modify","target_event_ids":["4101"],"new_name":"Renamed",
+                "idempotency_token":"rename-only"
+            }),
+            Arc::new(client),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.metadata.extra["status"], "verified");
+    assert!(
+        output.metadata.extra["events"][0]["actual"]
+            .get("indoor")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn indoor_readback_mismatch_is_not_verified() {
+    let mut client = MockIntervalsClient::builder();
+    client.event_readback_override = Some(json!({
+        "id":"50000","name":"Ride","category":"WORKOUT","type":"Ride",
+        "start_date_local":"2027-02-02T18:00:00","indoor":false
+    }));
+    let output = ModifyTrainingHandler::new()
+        .execute(
+            json!({
+                "action":"create","new_date":"2027-02-02T18:00:00","new_name":"Ride",
+                "new_type":"Ride","new_indoor":true,"idempotency_token":"indoor-mismatch"
+            }),
+            Arc::new(client),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.metadata.extra["status"], "unverified");
+    assert_eq!(
+        output.metadata.extra["mismatches"][0]["fields"],
+        json!(["indoor"])
+    );
+    assert_eq!(
+        output.metadata.extra["events"][0]["actual"]["indoor"],
+        false
+    );
+}
+
+#[tokio::test]
+async fn indoor_only_edit_can_explicitly_switch_to_outdoor() {
+    let event: Event = serde_json::from_value(json!({
+        "id":"4101","name":"Ride","category":"WORKOUT","type":"Ride",
+        "start_date_local":"2027-02-02T18:00:00","indoor":true,
+        "description":"- 45m Z2","moving_time":2700
+    }))
+    .unwrap();
+    let client = Arc::new(MockIntervalsClient::builder().with_events(vec![event]));
+    let output = ModifyTrainingHandler::new()
+        .execute_confirmed(
+            json!({
+                "action":"modify","target_event_ids":["4101"],"new_indoor":false,
+                "idempotency_token":"outdoor-edit"
+            }),
+            client.clone(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.metadata.extra["status"], "verified");
+    assert_eq!(
+        output.metadata.extra["events"][0]["actual"]["indoor"],
+        false
+    );
+    let event = client.get_event("4101").await.unwrap();
+    assert_eq!(event.indoor, Some(false));
+    assert_eq!(event.description.as_deref(), Some("- 45m Z2"));
+}
+
+#[tokio::test]
+async fn duplicate_library_workout_ids_are_ambiguous() {
+    let mut client = MockIntervalsClient::builder();
+    client.workout_library = serde_json::from_value(json!([
+        {"id":27,"name":"Inside","type":"Ride","indoor":true},
+        {"id":27,"name":"Outside","type":"Ride","indoor":false}
+    ]))
+    .unwrap();
+    let output = ModifyTrainingHandler::new()
+        .execute(
+            json!({
+                "action":"create","new_date":"2027-02-02","library_workout_id":27,
+                "dry_run":true,"idempotency_token":"ambiguous-library"
+            }),
+            Arc::new(client),
+            None,
+        )
+        .await;
+    std::assert_matches!(output, Err(IntentError::ValidationError(reason)) if reason.contains("unique workout"));
+}
+
+#[tokio::test]
+async fn indoor_template_is_bound_to_preview_even_when_overridden() {
+    let library = |indoor: bool| {
+        let mut client = MockIntervalsClient::builder();
+        client.workout_library = serde_json::from_value(json!([
+            {"id":27,"name":"Folder","type":"FOLDER"},
+            {"id":27,"name":"Ride","type":"Ride","indoor":indoor,"moving_time":2700}
+        ]))
+        .unwrap();
+        Arc::new(client)
+    };
+    let handler = ModifyTrainingHandler::new();
+    let mut request = json!({"action":"create","new_date":"2027-02-02T18:00:00",
+        "library_workout_id":27,"dry_run":true,"idempotency_token":"library-setting"});
+    let preview = handler
+        .execute(request.clone(), library(true), None)
+        .await
+        .unwrap();
+    assert_eq!(preview.metadata.extra["changes"][0]["indoor"], true);
+    request["new_indoor"] = json!(false);
+    let preview = handler
+        .execute(request.clone(), library(true), None)
+        .await
+        .unwrap();
+    assert_eq!(preview.metadata.extra["changes"][0]["indoor"], false);
+    request["dry_run"] = json!(false);
+    request["preview_id"] = preview.metadata.extra["preview_id"].clone();
+    let result = handler
+        .execute(request, library(false), None)
+        .await
+        .unwrap();
+    assert_eq!(result.metadata.extra["status"], "stale_preview");
+    assert_eq!(result.metadata.events_created, Some(0));
 }
 
 #[tokio::test]
@@ -259,6 +406,7 @@ async fn workout_creation_requires_an_explicit_sport() {
 #[tokio::test]
 async fn delete_preview_cannot_expand_to_a_new_matching_event() {
     let event = Event {
+        indoor: None,
         id: Some("4100".into()),
         start_date_local: "2026-02-02T18:00:00".into(),
         name: "Ride".into(),
@@ -301,6 +449,7 @@ async fn delete_preview_cannot_expand_to_a_new_matching_event() {
 #[tokio::test]
 async fn modified_selection_after_preview_sends_no_writes() {
     let event = Event {
+        indoor: None,
         id: Some("4101".into()),
         start_date_local: "2027-02-02T18:00:00".into(),
         name: "Easy ride".into(),
@@ -342,6 +491,7 @@ async fn modified_selection_after_preview_sends_no_writes() {
 #[tokio::test]
 async fn modify_preview_selects_one_exact_event_id() {
     let client = MockIntervalsClient::builder().with_events(vec![Event {
+        indoor: None,
         id: Some("4101".into()),
         start_date_local: "2027-02-02T18:00:00".into(),
         name: "Easy ride".into(),
@@ -539,6 +689,7 @@ fn test_resolve_target_scope_requires_both_range_bounds() {
 fn test_dedupe_events_keeps_unique_id_and_fallback_keys() {
     let deduped = dedupe_and_sort_events(vec![
         Event {
+            indoor: None,
             moving_time: None,
             id: Some("event-1".to_string()),
             start_date_local: "2026-03-01".to_string(),
@@ -548,6 +699,7 @@ fn test_dedupe_events_keeps_unique_id_and_fallback_keys() {
             r#type: Some("Run".to_string()),
         },
         Event {
+            indoor: None,
             moving_time: None,
             id: Some("event-1".to_string()),
             start_date_local: "2026-03-01".to_string(),
@@ -557,6 +709,7 @@ fn test_dedupe_events_keeps_unique_id_and_fallback_keys() {
             r#type: Some("Run".to_string()),
         },
         Event {
+            indoor: None,
             moving_time: None,
             id: None,
             start_date_local: "2026-03-02".to_string(),
@@ -566,6 +719,7 @@ fn test_dedupe_events_keeps_unique_id_and_fallback_keys() {
             r#type: Some("Gym".to_string()),
         },
         Event {
+            indoor: None,
             moving_time: None,
             id: None,
             start_date_local: "2026-03-02".to_string(),
@@ -575,6 +729,7 @@ fn test_dedupe_events_keeps_unique_id_and_fallback_keys() {
             r#type: Some("Gym".to_string()),
         },
         Event {
+            indoor: None,
             moving_time: None,
             id: None,
             start_date_local: "2026-03-03".to_string(),
@@ -644,27 +799,15 @@ fn test_target_scope_range_variant() {
 
 #[test]
 fn test_parse_duration_to_seconds_valid() {
-    assert_eq!(
-        ModifyTrainingHandler::parse_duration_to_seconds("1:00").unwrap(),
-        3600
-    );
-    assert_eq!(
-        ModifyTrainingHandler::parse_duration_to_seconds("0:30").unwrap(),
-        1800
-    );
-    assert_eq!(
-        ModifyTrainingHandler::parse_duration_to_seconds("2:30").unwrap(),
-        9000
-    );
-    assert_eq!(
-        ModifyTrainingHandler::parse_duration_to_seconds("1:30").unwrap(),
-        5400
-    );
+    assert_eq!(parse_duration_to_seconds("1:00").unwrap(), 3600);
+    assert_eq!(parse_duration_to_seconds("0:30").unwrap(), 1800);
+    assert_eq!(parse_duration_to_seconds("2:30").unwrap(), 9000);
+    assert_eq!(parse_duration_to_seconds("1:30").unwrap(), 5400);
 }
 
 #[test]
 fn test_parse_duration_to_seconds_invalid_format() {
-    let result = ModifyTrainingHandler::parse_duration_to_seconds("1:00:00");
+    let result = parse_duration_to_seconds("1:00:00");
     assert!(result.is_err());
     assert!(
         result
@@ -676,7 +819,7 @@ fn test_parse_duration_to_seconds_invalid_format() {
 
 #[test]
 fn test_parse_duration_to_seconds_invalid_hours() {
-    let result = ModifyTrainingHandler::parse_duration_to_seconds("abc:00");
+    let result = parse_duration_to_seconds("abc:00");
     assert!(result.is_err());
     assert!(
         result
@@ -688,7 +831,7 @@ fn test_parse_duration_to_seconds_invalid_hours() {
 
 #[test]
 fn test_parse_duration_to_seconds_invalid_minutes() {
-    let result = ModifyTrainingHandler::parse_duration_to_seconds("1:abc");
+    let result = parse_duration_to_seconds("1:abc");
     assert!(result.is_err());
     assert!(
         result
@@ -700,7 +843,7 @@ fn test_parse_duration_to_seconds_invalid_minutes() {
 
 #[test]
 fn test_parse_duration_to_seconds_negative_hours() {
-    let result = ModifyTrainingHandler::parse_duration_to_seconds("-1:00");
+    let result = parse_duration_to_seconds("-1:00");
     assert!(result.is_err());
     assert!(
         result
@@ -712,7 +855,7 @@ fn test_parse_duration_to_seconds_negative_hours() {
 
 #[test]
 fn test_parse_duration_to_seconds_invalid_minutes_range() {
-    let result = ModifyTrainingHandler::parse_duration_to_seconds("1:60");
+    let result = parse_duration_to_seconds("1:60");
     assert!(result.is_err());
     assert!(
         result
@@ -1045,6 +1188,7 @@ fn test_resolve_target_scope_invalid_single_date() {
 #[test]
 fn test_event_matches_description_by_name() {
     let event = Event {
+        indoor: None,
         moving_time: None,
         id: Some("e1".to_string()),
         start_date_local: "2026-03-01".to_string(),
@@ -1071,6 +1215,7 @@ fn test_event_matches_description_by_name() {
 #[test]
 fn test_event_matches_description_by_description() {
     let event = Event {
+        indoor: None,
         moving_time: None,
         id: Some("e1".to_string()),
         start_date_local: "2026-03-01".to_string(),
@@ -1095,6 +1240,7 @@ fn test_event_matches_description_by_description() {
 #[test]
 fn test_event_matches_description_case_insensitive() {
     let event = Event {
+        indoor: None,
         moving_time: None,
         id: Some("e1".to_string()),
         start_date_local: "2026-03-01".to_string(),
@@ -1143,6 +1289,7 @@ fn test_dedupe_events_empty_list() {
 fn test_dedupe_events_all_unique() {
     let events = vec![
         Event {
+            indoor: None,
             moving_time: None,
             id: Some("e1".to_string()),
             start_date_local: "2026-03-01".to_string(),
@@ -1152,6 +1299,7 @@ fn test_dedupe_events_all_unique() {
             r#type: None,
         },
         Event {
+            indoor: None,
             moving_time: None,
             id: Some("e2".to_string()),
             start_date_local: "2026-03-02".to_string(),
@@ -1169,6 +1317,7 @@ fn test_dedupe_events_all_unique() {
 fn test_dedupe_events_fallback_key_uses_date_name_category() {
     let events = vec![
         Event {
+            indoor: None,
             moving_time: None,
             id: None,
             start_date_local: "2026-03-01".to_string(),
@@ -1178,6 +1327,7 @@ fn test_dedupe_events_fallback_key_uses_date_name_category() {
             r#type: None,
         },
         Event {
+            indoor: None,
             moving_time: None,
             id: None,
             start_date_local: "2026-03-01".to_string(),
@@ -1204,6 +1354,7 @@ use std::sync::Arc;
 async fn test_modify_training_update_action_dry_run() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        indoor: None,
         moving_time: None,
         id: Some("event-123".to_string()),
         start_date_local: "2026-03-01".to_string(),
@@ -1233,6 +1384,7 @@ async fn test_modify_training_update_action_dry_run() {
 async fn test_modify_training_update_action_apply() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        indoor: None,
         moving_time: None,
         id: Some("event-123".to_string()),
         start_date_local: "2026-03-01".to_string(),
@@ -1262,6 +1414,7 @@ async fn test_modify_training_update_action_apply() {
 async fn missing_id_in_later_match_prevents_all_updates() {
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
         Event {
+            indoor: None,
             moving_time: None,
             id: Some("event-1".into()),
             start_date_local: "2026-03-01".into(),
@@ -1271,6 +1424,7 @@ async fn missing_id_in_later_match_prevents_all_updates() {
             r#type: None,
         },
         Event {
+            indoor: None,
             moving_time: None,
             id: None,
             start_date_local: "2026-03-01".into(),
@@ -1306,6 +1460,7 @@ async fn blank_id_in_later_match_prevents_all_updates() {
     for invalid_id in ["", "   "] {
         let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
             Event {
+                indoor: None,
                 moving_time: None,
                 id: Some("event-1".into()),
                 start_date_local: "2026-03-01".into(),
@@ -1315,6 +1470,7 @@ async fn blank_id_in_later_match_prevents_all_updates() {
                 r#type: None,
             },
             Event {
+                indoor: None,
                 moving_time: None,
                 id: Some(invalid_id.into()),
                 start_date_local: "2026-03-01".into(),
@@ -1374,6 +1530,7 @@ async fn test_modify_training_with_description_filter() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
         Event {
+            indoor: None,
             moving_time: None,
             id: Some("event-123".to_string()),
             start_date_local: "2026-03-01".to_string(),
@@ -1383,6 +1540,7 @@ async fn test_modify_training_with_description_filter() {
             r#type: None,
         },
         Event {
+            indoor: None,
             moving_time: None,
             id: Some("event-124".to_string()),
             start_date_local: "2026-03-01".to_string(),
@@ -1412,6 +1570,7 @@ async fn test_modify_training_with_description_filter() {
 async fn test_modify_training_description_filter_no_match() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        indoor: None,
         moving_time: None,
         id: Some("event-123".to_string()),
         start_date_local: "2026-03-01".to_string(),
@@ -1442,6 +1601,7 @@ async fn test_modify_training_update_error() {
     let client = Arc::new(
         MockIntervalsClient::builder()
             .with_events(vec![Event {
+                indoor: None,
                 moving_time: None,
                 id: Some("event-123".to_string()),
                 start_date_local: "2026-03-01".to_string(),
@@ -1470,6 +1630,7 @@ async fn test_modify_training_range_scope() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
         Event {
+            indoor: None,
             moving_time: None,
             id: Some("event-123".to_string()),
             start_date_local: "2026-03-01".to_string(),
@@ -1479,6 +1640,7 @@ async fn test_modify_training_range_scope() {
             r#type: None,
         },
         Event {
+            indoor: None,
             moving_time: None,
             id: Some("event-124".to_string()),
             start_date_local: "2026-03-02".to_string(),
@@ -1719,6 +1881,7 @@ async fn test_create_training_rejects_duration_mismatch_before_writing() {
 async fn test_delete_training_dry_run_single() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        indoor: None,
         moving_time: None,
         id: Some("event-123".to_string()),
         start_date_local: "2026-03-01".to_string(),
@@ -1747,6 +1910,7 @@ async fn test_delete_training_dry_run_single() {
 async fn test_delete_training_apply_single() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        indoor: None,
         moving_time: None,
         id: Some("event-123".to_string()),
         start_date_local: "2026-03-01".to_string(),
@@ -1776,6 +1940,7 @@ async fn test_delete_training_dry_run_multiple() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
         Event {
+            indoor: None,
             moving_time: None,
             id: Some("event-123".to_string()),
             start_date_local: "2026-03-01".to_string(),
@@ -1785,6 +1950,7 @@ async fn test_delete_training_dry_run_multiple() {
             r#type: None,
         },
         Event {
+            indoor: None,
             moving_time: None,
             id: Some("event-124".to_string()),
             start_date_local: "2026-03-01".to_string(),
@@ -1814,6 +1980,7 @@ async fn test_delete_training_with_description_filter() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
         Event {
+            indoor: None,
             moving_time: None,
             id: Some("event-123".to_string()),
             start_date_local: "2026-03-01".to_string(),
@@ -1823,6 +1990,7 @@ async fn test_delete_training_with_description_filter() {
             r#type: None,
         },
         Event {
+            indoor: None,
             moving_time: None,
             id: Some("event-124".to_string()),
             start_date_local: "2026-03-01".to_string(),
@@ -1958,6 +2126,7 @@ async fn partial_modify_reports_progress_and_retry_does_not_restart_batch() {
         MockIntervalsClient::builder()
             .with_events(vec![
                 Event {
+                    indoor: None,
                     moving_time: None,
                     id: Some("event-1".into()),
                     start_date_local: "2026-03-01".into(),
@@ -1967,6 +2136,7 @@ async fn partial_modify_reports_progress_and_retry_does_not_restart_batch() {
                     r#type: None,
                 },
                 Event {
+                    indoor: None,
                     moving_time: None,
                     id: Some("event-2".into()),
                     start_date_local: "2026-03-01".into(),
@@ -1976,6 +2146,7 @@ async fn partial_modify_reports_progress_and_retry_does_not_restart_batch() {
                     r#type: None,
                 },
                 Event {
+                    indoor: None,
                     moving_time: None,
                     id: Some("event-3".into()),
                     start_date_local: "2026-03-01".into(),

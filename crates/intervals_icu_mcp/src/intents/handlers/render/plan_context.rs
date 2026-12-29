@@ -47,6 +47,8 @@ struct LibraryWorkoutPreview<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     sport_type: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    indoor: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     duration_s: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     distance_m: Option<f64>,
@@ -80,11 +82,8 @@ pub(in crate::intents::handlers) fn append_folder(
                 .map(|w| LibraryWorkoutPreview {
                     id: w.id,
                     name: w.name.chars().take(160).collect(),
-                    sport_type: w.sport_type.as_deref().or_else(|| {
-                        w.r#type
-                            .as_deref()
-                            .filter(|kind| !kind.eq_ignore_ascii_case("workout"))
-                    }),
+                    sport_type: w.sport_type(),
+                    indoor: w.indoor,
                     duration_s: w.duration_seconds.filter(|v| v.is_finite() && *v >= 0.0),
                     distance_m: w.distance_meters.filter(|v| v.is_finite() && *v >= 0.0),
                 })

@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- Set indoor or outdoor workouts with optional `plan_training.sessions[].indoor` and `modify_training.new_indoor`. Existing MCP calls can omit the flag to preserve the event or inherit the template setting. Rust callers constructing `Event` or `WorkoutItem` literals must add `indoor: None` or supply `Some(true)` or `Some(false)`.
+
+### Fixed
+- Keep the last recovery when a repeated workout ends with plain coaching notes. Copy workouts from nested library folders and check the indoor setting against the preview and saved calendar.
+
 ## [5.2.0] - 2026-12-27
 
 ### Added

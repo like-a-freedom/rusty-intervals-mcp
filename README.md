@@ -284,12 +284,16 @@ Use the athlete's local time and duration in seconds. Each block covers up to 36
   "period_start": "2027-02-01", "period_end": "2027-02-07",
   "max_hours_per_week": 3, "idempotency_token": "example-block-01", "dry_run": true,
   "sessions": [
-    {"local_start":"2027-02-02T08:00:00","sport":"Ride","name":"Easy spin","duration_s":2700}
+    {"local_start":"2027-02-02T08:00:00","sport":"Ride","name":"Easy spin","duration_s":2700,"indoor":true}
   ]
 }
 ```
 
 A single session can omit both period dates and use its own local day. Multi-session blocks require both dates. Omit `sessions` only for the generic template. The time limit constrains the draft. Load projections need actual load evidence. A library copy uses `library_workout_id` and keeps the original intact. For a single new workout specify `new_type`. For changes to existing events use `target_event_ids` with string IDs. Review the selected changes and follow the [confirmation sequence](#5-safer-mutation-flows).
+
+Use `sessions[].indoor` in a plan or `new_indoor` in `modify_training`. Set `true` for indoor or `false` for outdoor. Omit the field to inherit the library setting, preserve an existing event or use the calendar default for a new event. The recorded activity's `trainer` flag is independent.
+
+For a future workout, append coach notes as a plain paragraph after the timed steps in `steps_text` or `new_description`. Keep the original steps when editing because `new_description` replaces the whole description. A line starting with `- ` and a duration can become a step. Only a following timed section such as a cooldown replaces the final recovery of a repeated block. A calendar `NOTE` belongs to the day. Separate comments through `annotate_activity` require a recorded activity.
 
 For a block, request `manage_profile` with `action: "coaching_context"`, the current local `date` and `planning: true`. Check source status, missing coverage and truncation in `metadata.planning`. The four trailing weeks exclude the current day. Unlinked workouts are unconfirmed.
 

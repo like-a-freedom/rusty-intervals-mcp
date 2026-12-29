@@ -91,6 +91,7 @@ impl IntervalsClient for MutationTrackingClient {
 
     async fn get_event(&self, event_id: &str) -> Result<Event, IntervalsError> {
         Ok(Event {
+            indoor: None,
             moving_time: None,
             id: Some(event_id.to_string()),
             start_date_local: "2026-03-23".into(),

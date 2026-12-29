@@ -1,8 +1,8 @@
 use super::{PlanInputs, events};
 use crate::content::date::parse_date;
+use crate::domains::events::preparation::{prepare_create_event, resolve_library_template};
 use crate::domains::events::{validate_and_prepare_event, validation_error_to_string};
 use crate::domains::workout_validator::validate_workout_syntax;
-use crate::intents::handlers::ModifyTrainingHandler;
 use crate::intents::{ContentBlock, IntentError};
 use chrono::Datelike;
 use intervals_icu_client::{Event, IntervalsClient};
@@ -17,6 +17,9 @@ pub(super) struct PlannedSession {
     /// Explicit sport, for example Ride, Run, Swim or WeightTraining.
     #[serde(skip_serializing_if = "Option::is_none")]
     sport: Option<String>,
+    /// Set indoor or outdoor explicitly. Omit to keep the library or calendar default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    indoor: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     /// Workout title.
     name: Option<String>,
@@ -28,7 +31,7 @@ pub(super) struct PlannedSession {
     #[serde(skip_serializing_if = "Option::is_none")]
     library_workout_id: Option<i64>,
     /// Use "- 5m Z2" lines for timed steps. A 3x header repeats the section.
-    /// Before a cooldown the final recovery is omitted. Include units on targets.
+    /// Before a cooldown the final recovery is omitted. Append coach notes as plain text.
     #[serde(skip_serializing_if = "Option::is_none")]
     steps_text: Option<String>,
     /// Coach estimate in training-load points, for review only.
@@ -111,6 +114,9 @@ pub(super) async fn build_draft(
                 ));
             }
             let mut request = json!({"new_date":session.local_start});
+            if let Some(indoor) = session.indoor {
+                request["new_indoor"] = json!(indoor);
+            }
             if let Some(name) = session.name {
                 request["new_name"] = json!(name);
             }
@@ -126,17 +132,16 @@ pub(super) async fn build_draft(
             if let Some(id) = session.library_workout_id {
                 request["library_workout_id"] = json!(id);
             }
-            let resolved = ModifyTrainingHandler::resolve_library_template(&request, &library)?;
+            let resolved = resolve_library_template(&request, &library)?;
             if let Some(source) = resolved.get("_library_source") {
                 sources.push(source.clone());
             }
-            let event =
-                ModifyTrainingHandler::prepare_create_event(&resolved).map_err(|error| {
-                    IntentError::validation(format!(
-                        "sessions[{index}] ({}): {error}",
-                        session.local_start
-                    ))
-                })?;
+            let event = prepare_create_event(&resolved).map_err(|error| {
+                IntentError::validation(format!(
+                    "sessions[{index}] ({}): {error}",
+                    session.local_start
+                ))
+            })?;
             if event
                 .moving_time
                 .is_none_or(|seconds| seconds <= 0 || seconds > 604800)

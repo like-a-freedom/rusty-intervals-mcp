@@ -21,13 +21,13 @@ where
 
 /// A workout item (folder entry, plan, or individual workout) from the library.
 ///
-/// The `/athlete/{id}/folders` endpoint returns a flat array of these items.
+/// Library responses contain folders with workout children, or legacy flat rows.
 /// Items can represent folders, plans, or individual workouts depending on `type`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkoutItem {
     pub id: i64,
     pub name: String,
-    /// Item type: `"folder"`, `"plan"`, `"workout"`, etc.
+    /// Container kind, legacy workout marker, or the workout sport such as `Ride`.
     #[serde(default)]
     pub r#type: Option<String>,
     #[serde(default)]
@@ -36,12 +36,40 @@ pub struct WorkoutItem {
     pub folder_id: Option<i64>,
     #[serde(default)]
     pub sport_type: Option<String>,
+    /// Whether this workout is intended for indoor execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indoor: Option<bool>,
     #[serde(default)]
     pub start_date_local: Option<String>,
     #[serde(default, alias = "moving_time")]
     pub duration_seconds: Option<f64>,
     #[serde(default, alias = "distance")]
     pub distance_meters: Option<f64>,
+}
+
+fn is_container_kind(kind: &str) -> bool {
+    kind.eq_ignore_ascii_case("folder") || kind.eq_ignore_ascii_case("plan")
+}
+
+impl WorkoutItem {
+    /// Whether this entry represents a folder or assigned plan rather than a workout.
+    #[must_use]
+    pub fn is_container(&self) -> bool {
+        self.r#type.as_deref().is_some_and(is_container_kind)
+    }
+
+    /// Resolve the sport from a current workout or a legacy library entry.
+    #[must_use]
+    pub fn sport_type(&self) -> Option<&str> {
+        if self.is_container() {
+            return None;
+        }
+        self.sport_type.as_deref().or_else(|| {
+            self.r#type
+                .as_deref()
+                .filter(|kind| !kind.eq_ignore_ascii_case("workout"))
+        })
+    }
 }
 
 /// Upstream source that verified membership in a workout folder.
@@ -127,9 +155,7 @@ impl FolderWorkoutListing {
             }
             if id(&row["folder_id"]) == Some(folder_id)
                 && row["children"].is_null()
-                && !row["type"].as_str().is_some_and(|kind| {
-                    kind.eq_ignore_ascii_case("folder") || kind.eq_ignore_ascii_case("plan")
-                })
+                && !row["type"].as_str().is_some_and(is_container_kind)
             {
                 append(row)?;
             }

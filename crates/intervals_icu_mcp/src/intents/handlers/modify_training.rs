@@ -1,5 +1,6 @@
 use crate::content::ExecutionContext;
 use crate::domains::events::normalize_event_start;
+use crate::domains::events::preparation::{parse_duration_to_seconds, prepare_create_event};
 use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput};
 use async_trait::async_trait;
 use chrono::NaiveDate;
@@ -65,9 +66,9 @@ impl ModifyTrainingHandler {
                     if local.get("new_type").is_none() {
                         local["new_type"] = serde_json::json!("LibraryTemplate");
                     }
-                    Self::prepare_create_event(&local)?;
+                    prepare_create_event(&local)?;
                 } else {
-                    Self::prepare_create_event(input)?;
+                    prepare_create_event(input)?;
                 }
             }
             _ => {
@@ -169,37 +170,11 @@ impl ModifyTrainingHandler {
                 .is_some_and(|description| description.to_lowercase().contains(&needle))
     }
 
-    fn parse_duration_to_seconds(duration: &str) -> Result<i64, IntentError> {
-        let parts = duration.split(':').collect::<Vec<_>>();
-        if parts.len() != 2 {
-            return Err(IntentError::validation(format!(
-                "Invalid duration format: {}. Use H:MM.",
-                duration
-            )));
-        }
-
-        let hours = parts[0].parse::<i64>().map_err(|_| {
-            IntentError::validation(format!("Invalid duration hours: {}", duration))
-        })?;
-        let minutes = parts[1].parse::<i64>().map_err(|_| {
-            IntentError::validation(format!("Invalid duration minutes: {}", duration))
-        })?;
-
-        if !(0..60).contains(&minutes) || hours < 0 {
-            return Err(IntentError::validation(format!(
-                "Invalid duration value: {}. Use H:MM.",
-                duration
-            )));
-        }
-
-        hours
-            .checked_mul(3600)
-            .and_then(|seconds| seconds.checked_add(minutes * 60))
-            .ok_or_else(|| IntentError::validation("Duration is too large to represent safely."))
-    }
-
     fn build_update_fields(input: &Value) -> Result<Value, IntentError> {
         let mut fields = serde_json::Map::new();
+        if let Some(indoor) = input.get("new_indoor").and_then(Value::as_bool) {
+            fields.insert("indoor".into(), Value::Bool(indoor));
+        }
 
         if let Some(new_date) = input.get("new_date").and_then(Value::as_str) {
             let normalized = normalize_event_start(new_date).ok_or_else(|| {
@@ -239,7 +214,7 @@ impl ModifyTrainingHandler {
         if let Some(new_duration) = input.get("new_duration").and_then(Value::as_str) {
             fields.insert(
                 "moving_time".to_string(),
-                Value::from(Self::parse_duration_to_seconds(new_duration)?),
+                Value::from(parse_duration_to_seconds(new_duration)?),
             );
         }
 
@@ -318,8 +293,11 @@ struct ModifyTrainingInput {
     /// Calendar title.
     new_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    /// Replacement notes or workout steps.
+    /// Full replacement. Keep the timed steps and append coach notes as plain text.
     new_description: Option<String>,
+    /// Set true for indoor or false for outdoor. Omit to keep the current or template setting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_indoor: Option<bool>,
     /// New duration (e.g., '1:30')
     #[serde(skip_serializing_if = "Option::is_none")]
     new_duration: Option<String>,
