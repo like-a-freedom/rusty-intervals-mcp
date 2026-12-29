@@ -154,19 +154,23 @@ impl<'a> EventDraft<'a> {
         let mixed = self
             .description
             .is_some_and(crate::domains::workout_validator::has_distance_step);
-        if let Some((requested, steps)) = exact_duration.or(duration).zip(builder_duration)
-            && requested != steps
-            && (!mixed || steps > requested)
-        {
-            let fragment: String = self
-                .description
-                .unwrap_or_default()
-                .chars()
-                .take(160)
-                .collect();
-            return Err(IntentError::validation(format!(
-                "The requested duration differs from Workout Builder steps. Requested {requested}s, parsed {steps}s in {fragment:?}. Correct the timed steps without dropping instructions."
-            )));
+        if let Some((requested, steps)) = exact_duration.or(duration).zip(builder_duration) {
+            if mixed && requested <= steps {
+                return Err(IntentError::validation(format!(
+                    "The requested {requested}s must exceed the {steps}s of timed Workout Builder steps to leave time for distance steps."
+                )));
+            }
+            if !mixed && requested != steps {
+                let fragment: String = self
+                    .description
+                    .unwrap_or_default()
+                    .chars()
+                    .take(160)
+                    .collect();
+                return Err(IntentError::validation(format!(
+                    "The requested duration differs from Workout Builder steps. Requested {requested}s, parsed {steps}s in {fragment:?}. Correct the timed steps without dropping instructions."
+                )));
+            }
         }
         validate_and_prepare_event(intervals_icu_client::Event {
             distance: self.distance_m,

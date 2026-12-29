@@ -20,7 +20,9 @@ Start a preview with a unique idempotency_token and an inclusive period of up to
 }
 ```
 
-For timed repeats, put the count on a heading and use one line per step. Every repetition includes all listed steps. A blank line or a new heading ends the block. This ride totals 28 minutes with three efforts and three recoveries.
+When mixing time and distance steps, include time for the distance steps in `duration_s`. For 45 minutes followed by 400 meters, budget more than 2700 seconds.
+
+For timed repeats, put a positive count on a heading and use one line per step. Every repetition includes all listed steps. A blank line or a new heading ends the block. This ride totals 28 minutes with three efforts and three recoveries.
 
 ```text
 Warmup

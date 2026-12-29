@@ -55,9 +55,38 @@ pub struct WorkoutValidation {
 ///
 /// Returns `None` if no duration pattern is found.
 fn parse_step_duration(line: &str) -> Option<u32> {
-    line.split_whitespace()
-        .filter_map(|word| duration_token(word.trim_end_matches([',', '.', ';'])))
+    instruction_tokens(line)
+        .filter_map(duration_token)
         .reduce(u32::saturating_add)
+}
+
+// Keep coaching cues in the saved text without counting their numbers as targets.
+fn instruction_tokens(line: &str) -> impl Iterator<Item = &str> {
+    let mut depth = 0usize;
+    line.split_inclusive(['(', ')'])
+        .filter_map(move |part| {
+            let outside = depth == 0;
+            if part.ends_with('(') {
+                depth += 1;
+            } else if part.ends_with(')') {
+                depth = depth.saturating_sub(1);
+            }
+            outside.then(|| part.trim_end_matches(['(', ')']))
+        })
+        .flat_map(str::split_whitespace)
+        .map(|word| word.trim_end_matches([',', '.', ';']))
+        .filter(|word| !word.is_empty())
+}
+
+fn has_distance_token(line: &str) -> bool {
+    instruction_tokens(line).any(|token| {
+        ["km", "mtr", "mi"].iter().any(|unit| {
+            token
+                .strip_suffix(unit)
+                .and_then(|n| n.parse::<f64>().ok())
+                .is_some_and(|n| n.is_finite() && n > 0.0)
+        })
+    })
 }
 
 // Consume a complete time token so cadence, speed and pace units never add time.
@@ -114,7 +143,7 @@ pub fn parse_workout_steps(description: &str) -> Vec<ParsedStep> {
 
         // Distance steps still need target checks, but contribute no known seconds.
         if let Some(secs) =
-            parse_step_duration(trimmed).or_else(|| has_distance_step(trimmed).then_some(0))
+            parse_step_duration(trimmed).or_else(|| has_distance_token(trimmed).then_some(0))
         {
             steps.push(ParsedStep {
                 line: idx + 1,
@@ -140,27 +169,25 @@ pub fn sum_step_durations(description: &str) -> u32 {
 struct WorkoutSection {
     repeat_count: u32,
     steps: Vec<ParsedStep>,
+    has_distance: bool,
 }
 
 /// Extract a repeat count (e.g. `3x`) from a section header line.
 fn extract_repeat_count(line: &str) -> Option<u32> {
-    let bytes = line.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
-    while i < len {
-        if bytes[i].is_ascii_digit() {
-            let num_start = i;
-            while i < len && bytes[i].is_ascii_digit() {
-                i += 1;
+    instruction_tokens(line)
+        .flat_map(|word| word.match_indices('x').map(move |(i, _)| &word[..i]))
+        .find_map(|prefix| {
+            let label = prefix.trim_end_matches(|c: char| c.is_ascii_digit());
+            let digits = &prefix[label.len()..];
+            if digits.is_empty() {
+                return None;
             }
-            if i < len && bytes[i] == b'x' {
-                return line[num_start..i].parse::<u32>().ok();
+            // Invalid counts must never become a positive repeat or a single pass.
+            if label.ends_with(['-', '−', '.', ',']) {
+                return Some(0);
             }
-        } else {
-            i += 1;
-        }
-    }
-    None
+            Some(digits.parse::<u32>().unwrap_or_default())
+        })
 }
 
 /// Parse a workout description into sections with repeat counts.
@@ -183,49 +210,47 @@ fn parse_workout_sections(description: &str) -> Vec<WorkoutSection> {
                 sections.push(WorkoutSection {
                     repeat_count,
                     steps: Vec::new(),
+                    has_distance: false,
                 });
             }
-            if let Some(section) = sections.last_mut()
-                && let Some(duration_seconds) = parse_step_duration(trimmed)
-            {
-                section.steps.push(ParsedStep {
-                    line: idx + 1,
-                    text: trimmed.to_owned(),
-                    duration_seconds,
-                });
+            if let Some(section) = sections.last_mut() {
+                if let Some(duration_seconds) = parse_step_duration(trimmed) {
+                    section.steps.push(ParsedStep {
+                        line: idx + 1,
+                        text: trimmed.to_owned(),
+                        duration_seconds,
+                    });
+                } else if has_distance_token(trimmed) {
+                    section.has_distance = true;
+                }
             }
         }
     }
     sections
 }
 
-/// A distance segment needs a separate time estimate for the plan budget.
+/// Only a distance step without its own duration needs a separate time estimate.
 pub(crate) fn has_distance_step(description: &str) -> bool {
-    description
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("- "))
-        .any(|line| {
-            line.split_whitespace().any(|token| {
-                ["km", "mtr", "mi"].iter().any(|unit| {
-                    token
-                        .strip_suffix(unit)
-                        .and_then(|n| n.parse::<f64>().ok())
-                        .is_some_and(|n| n.is_finite() && n > 0.0)
-                })
-            })
-        })
+    parse_workout_sections(description)
+        .iter()
+        .any(|section| section.has_distance)
 }
 
-/// Whether Workout Builder has a positive step to put in the guide.
+/// A guide needs a positive step and may not silently skip a whole group.
 pub(crate) fn has_workout_step(description: &str) -> bool {
-    has_distance_step(description)
-        || description.lines().map(str::trim).any(|line| {
-            line.starts_with("- ")
-                && parse_step_duration(line).is_some_and(|s| s > 0)
-                && !validate_workout_syntax(line)
-                    .iter()
-                    .any(|w| w.category == "duration_format")
-        })
+    let sections = parse_workout_sections(description);
+    if sections.iter().any(|section| section.repeat_count == 0) {
+        return false;
+    }
+    sections.iter().any(|section| {
+        section.has_distance
+            || section.steps.iter().any(|step| {
+                step.duration_seconds > 0
+                    && !validate_workout_syntax(&step.text)
+                        .iter()
+                        .any(|w| w.category == "duration_format")
+            })
+    })
 }
 
 /// Expand only timed constant FTP targets. Free text and unsupported targets
@@ -293,9 +318,11 @@ pub fn sum_step_durations_with_repeats(description: &str) -> u32 {
 pub fn validate_workout_syntax(description: &str) -> Vec<WorkoutWarning> {
     let mut warnings: Vec<WorkoutWarning> = Vec::new();
 
-    let steps = parse_workout_steps(description);
-
-    for step in &steps {
+    let mut steps = parse_workout_steps(description);
+    for step in &mut steps {
+        if step.text.contains('(') {
+            step.text = instruction_tokens(&step.text).collect::<Vec<_>>().join(" ");
+        }
         // 1. Check for `min`/`sec`/`minutes`/`seconds` (common LLM mistake)
         // Only flag "min" when preceded by a digit (matches "10min", not "minimum")
         if step.text.contains("min")

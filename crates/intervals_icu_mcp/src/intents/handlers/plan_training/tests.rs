@@ -53,6 +53,123 @@ async fn block_preview_never_places_a_workout_on_a_protected_race_date() {
     assert_eq!(output.metadata.events_created, Some(0));
 }
 
+async fn preview_45_minute_run(steps: &str) -> Result<IntentOutput, IntentError> {
+    PlanTrainingHandler::new()
+        .execute(
+            json!({
+                "period_start":"2027-02-01","period_end":"2027-02-07","adaptive":false,
+                "dry_run":true,"idempotency_token":"run-preview","max_hours_per_week":0.75,
+                "sessions":[{"local_start":"2027-02-02T18:00:00","sport":"Run",
+                    "duration_s":2700,"steps_text":steps}]
+            }),
+            Arc::new(MockIntervalsClient::builder()),
+            None,
+        )
+        .await
+}
+
+#[tokio::test]
+async fn mixed_session_must_leave_time_for_the_distance_step() {
+    let result = preview_45_minute_run("- 45m Z2\n- 400mtr Z2").await;
+    std::assert_matches!(result, Err(IntentError::ValidationError(_)));
+}
+
+#[tokio::test]
+async fn distance_mentioned_in_a_timed_step_needs_no_extra_time() {
+    let steps = "- 45m 7:15-7:00/km Pace (aim for 6km today)";
+    let preview = preview_45_minute_run(steps).await.unwrap();
+    assert_eq!(preview.metadata.extra["status"], "preview");
+    assert_eq!(preview.metadata.extra["changes"][0]["description"], steps);
+}
+
+#[tokio::test]
+async fn distance_cues_in_notes_cannot_supply_a_missing_or_zero_step() {
+    for steps in [
+        "- 0s Z2 (aim for 6km today)",
+        "- Easy (aim for 6km today)",
+        "- 0m Z2 6km",
+        "- Easy (try 45m today)",
+    ] {
+        let preview = preview_45_minute_run(steps).await.unwrap();
+        let meta = &preview.metadata.extra;
+        assert_eq!(meta["status"], "blocked", "{steps}");
+        assert!(!meta.contains_key("preview_id") && !meta.contains_key("apply"));
+    }
+}
+
+#[tokio::test]
+async fn punctuation_after_coaching_cues_cannot_hide_a_distance_step() {
+    for step in [
+        "- 400mtr Z2 (easy).",
+        "- 400mtr Z2 .",
+        "- 400mtr, Z2",
+        "- 400mtr (easy);",
+    ] {
+        let result = preview_45_minute_run(&format!("- 45m Z2\n{step}")).await;
+        std::assert_matches!(result, Err(IntentError::ValidationError(_)));
+    }
+}
+
+#[tokio::test]
+async fn repeat_after_a_label_containing_x_still_counts_every_interval() {
+    let too_long = preview_45_minute_run("VO2max:3x\n- 45m Z2").await;
+    std::assert_matches!(too_long, Err(IntentError::ValidationError(_)));
+    let valid = preview_45_minute_run("VO2max:3x\n- 15m Z2").await.unwrap();
+    assert_eq!(valid.metadata.extra["status"], "preview");
+}
+
+#[tokio::test]
+async fn only_the_repeat_marker_outside_notes_controls_the_workout() {
+    let invalid = preview_45_minute_run("Main (was 2x) -2x\n- 22m30s Z2")
+        .await
+        .unwrap();
+    assert_eq!(invalid.metadata.extra["status"], "blocked");
+    assert!(!invalid.metadata.extra.contains_key("preview_id"));
+    for steps in [
+        "Main (was 2x) 3x\n- 15m Z2",
+        "Main 3x (was 2x)\n- 15m Z2",
+        "Main (was 2x)\n- 45m Z2",
+    ] {
+        let preview = preview_45_minute_run(steps).await.unwrap();
+        assert_eq!(preview.metadata.extra["status"], "preview", "{steps}");
+    }
+}
+
+#[tokio::test]
+async fn invalid_repeat_counts_cannot_turn_into_positive_intervals() {
+    for steps in [
+        "Main -2x\n- 22m30s Z2",
+        "−2x\n- 22m30s Z2",
+        "4294967296x\n- 45m Z2",
+    ] {
+        let preview = preview_45_minute_run(steps).await.unwrap();
+        assert_eq!(preview.metadata.extra["status"], "blocked", "{steps}");
+        assert!(!preview.metadata.extra.contains_key("preview_id"));
+    }
+}
+
+#[tokio::test]
+async fn instructions_in_parentheses_do_not_invalidate_a_timed_step() {
+    let steps = "- 45m Z2 (aim for 6km in 45 minutes)";
+    let preview = preview_45_minute_run(steps).await.unwrap();
+    assert_eq!(preview.metadata.extra["status"], "preview");
+    assert_eq!(preview.metadata.extra["changes"][0]["description"], steps);
+}
+
+#[tokio::test]
+async fn zero_repeat_groups_block_approval_even_alongside_real_steps() {
+    for steps in [
+        "0x\n- 45m Z2",
+        "- 45m Z2\n\nMain Set 0x\n- 2m Z4",
+        "0x\n- 400mtr Z2",
+    ] {
+        let preview = preview_45_minute_run(steps).await.unwrap();
+        let meta = &preview.metadata.extra;
+        assert_eq!(meta["status"], "blocked", "{steps}");
+        assert!(!meta.contains_key("preview_id") && !meta.contains_key("apply"));
+    }
+}
+
 #[tokio::test]
 async fn planned_distance_survives_preview_and_bulk_create() {
     let client = Arc::new(MockIntervalsClient::builder());
