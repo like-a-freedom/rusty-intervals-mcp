@@ -2881,7 +2881,8 @@ mod tests {
 
     #[test]
     fn test_env_var_guard_restores_original() {
-        const KEY: &str = "INTERVALS_ICU_BASE_URL";
+        // Setup and the post-drop assertion run outside the shared guard.
+        const KEY: &str = "_TEST_ENV_GUARD_RESTORED_";
         let original = std::env::var(KEY).ok();
 
         unsafe {
@@ -2889,7 +2890,7 @@ mod tests {
         }
 
         {
-            let _guard = EnvVarGuard::acquire_blocking(DYNAMIC_RUNTIME_ENV_VARS);
+            let _guard = EnvVarGuard::acquire_blocking(&[KEY]);
             unsafe {
                 std::env::set_var(KEY, "http://modified.local");
             }
