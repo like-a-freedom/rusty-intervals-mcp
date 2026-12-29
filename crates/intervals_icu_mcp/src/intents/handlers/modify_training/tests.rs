@@ -521,6 +521,15 @@ async fn library_distance_is_inherited_and_source_changes_invalidate_an_override
     let stale = handler.execute(args, library(9000), None).await.unwrap();
     assert_eq!(stale.metadata.extra["status"], "stale_preview");
     assert_eq!(stale.metadata.events_created, Some(0));
+    assert_eq!(stale.metadata.extra["writes"], 0);
+    assert!(!content_text(&stale.content).contains("Created"));
+    assert!(stale.suggestions.is_empty());
+    assert!(
+        stale
+            .next_actions
+            .iter()
+            .all(|action| !action.contains("new workout"))
+    );
 }
 
 #[tokio::test]
@@ -1656,6 +1665,194 @@ async fn test_modify_training_update_action_apply() {
 }
 
 #[tokio::test]
+async fn calendar_previews_require_one_path_segment_for_each_event_id() {
+    for action in ["modify", "delete"] {
+        for id in [
+            "group/42",
+            "group\\42",
+            "42?part",
+            "42#part",
+            "%2e%2e",
+            "4\n2",
+        ] {
+            let event: Event = serde_json::from_value(json!({
+                "id":id, "start_date_local":"2027-02-02", "name":"Run", "category":"WORKOUT"
+            }))
+            .unwrap();
+            let client = Arc::new(MockIntervalsClient::builder().with_events(vec![event]));
+            for mut args in [
+                json!({"target_date":"2027-02-02"}),
+                json!({"target_event_ids":[id]}),
+            ] {
+                args["action"] = json!(action);
+                args["dry_run"] = json!(true);
+                args["idempotency_token"] = json!("invalid-id");
+                if action == "modify" {
+                    args["new_name"] = json!("Updated");
+                }
+                let selected_by_date = args.get("target_date").is_some();
+                let result = ModifyTrainingHandler::new()
+                    .execute(args, client.clone(), None)
+                    .await;
+                if action == "delete" && selected_by_date {
+                    let output = result.unwrap();
+                    assert_eq!(output.metadata.extra["status"], "blocked");
+                    assert!(!output.metadata.extra.contains_key("preview_id"));
+                } else {
+                    assert!(result.is_err(), "{action} preview accepted {id:?}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn bulk_progress_does_not_confirm_changes_before_readback() {
+    use crate::content::{CancellationSignal, ProgressReporter};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Messages(Mutex<Vec<String>>);
+    impl ProgressReporter for Messages {
+        fn report<'a>(
+            &'a self,
+            _: f64,
+            _: Option<f64>,
+            message: Option<&'a str>,
+        ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+            Box::pin(async move {
+                if let Some(message) = message {
+                    self.0.lock().unwrap().push(message.into());
+                }
+            })
+        }
+    }
+
+    let event =
+        |id| json!({"id":id,"start_date_local":"2027-02-02","name":"Run","category":"WORKOUT"});
+    let mut client = MockIntervalsClient::builder()
+        .with_events(serde_json::from_value(json!([event(41), event(42)])).unwrap());
+    client.event_readback_override = Some(event(42));
+    let client = Arc::new(client);
+    let handler = ModifyTrainingHandler::new();
+    for action in ["modify", "delete"] {
+        let mut args = json!({"action":action,"target_date":"2027-02-02","dry_run":true,"idempotency_token":"progress"});
+        if action == "modify" {
+            args["new_name"] = json!("Renamed");
+        }
+        let preview = handler
+            .execute(args.clone(), client.clone(), None)
+            .await
+            .unwrap();
+        args["dry_run"] = json!(false);
+        args["preview_id"] = preview.metadata.extra["preview_id"].clone();
+        let messages = Arc::new(Messages::default());
+        let ctx = ExecutionContext::new(CancellationSignal::new(), messages.clone());
+        let result = handler
+            .execute_with_context(args, client.clone(), None, &ctx)
+            .await
+            .unwrap();
+        assert_eq!(result.metadata.extra["status"], "unverified");
+        assert_eq!(result.metadata.extra["writes"], 2);
+        let progress = messages.0.lock().unwrap();
+        assert_eq!(progress.len(), 2);
+        assert!(
+            !progress
+                .iter()
+                .any(|message| message.starts_with("Deleted") || message.starts_with("Updated"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn delete_only_claims_success_and_suggests_replacement_after_confirmed_removal() {
+    for (matched, verified) in [(false, true), (true, false), (true, true)] {
+        let event =
+            json!({"id":"42","start_date_local":"2027-02-02", "name":"Run","category":"WORKOUT"});
+        let mut client = MockIntervalsClient::builder();
+        if matched {
+            client = client.with_events(vec![serde_json::from_value(event.clone()).unwrap()]);
+        }
+        if !verified {
+            client.event_readback_override = Some(event);
+        }
+        let output = ModifyTrainingHandler::new().execute_confirmed(
+            json!({"action":"delete","target_date":"2027-02-02","idempotency_token":"delete-outcome"}),
+            Arc::new(client), None,
+        ).await.unwrap();
+        let removed = matched && verified;
+        assert_eq!(output.metadata.extra["writes"], u32::from(matched));
+        assert_eq!(output.metadata.events_deleted, Some(u32::from(removed)));
+        assert_eq!(
+            output.metadata.extra["status"],
+            if verified { "verified" } else { "unverified" }
+        );
+        assert_eq!(
+            output.suggestions.join(" ").contains("successfully"),
+            removed
+        );
+        assert_eq!(
+            output.next_actions.join(" ").contains("replacement"),
+            removed
+        );
+        assert_eq!(content_text(&output.content).contains("Deleted"), removed);
+    }
+}
+
+#[tokio::test]
+async fn preview_rejects_an_unaddressable_calendar_selection_before_approval() {
+    let event = |id: Option<&str>, name: &str| Event {
+        id: id.map(str::to_owned),
+        start_date_local: "2026-03-01".into(),
+        name: name.into(),
+        category: EventCategory::Workout,
+        r#type: Some("Run".into()),
+        description: None,
+        moving_time: Some(1800),
+        distance: None,
+        indoor: None,
+    };
+    for (action, second_id) in [
+        ("modify", None),
+        ("modify", Some("  ")),
+        ("delete", None),
+        ("delete", Some("event-2")),
+        ("delete", Some("01")),
+        ("delete", Some("2147483648")),
+    ] {
+        let client = Arc::new(
+            MockIntervalsClient::builder()
+                .with_events(vec![event(Some("1"), "First"), event(second_id, "Second")]),
+        );
+        let observations = client.observations();
+        let mut input = json!({
+            "action": action, "target_date": "2026-03-01", "dry_run": true,
+            "idempotency_token": "invalid-targets",
+        });
+        if action == "modify" {
+            input["new_name"] = json!("Edited");
+        }
+        let result = ModifyTrainingHandler::new()
+            .execute(input, client, None)
+            .await;
+        if action == "delete" {
+            let output = result.unwrap();
+            assert_eq!(output.metadata.extra["status"], "blocked");
+            assert_eq!(output.metadata.extra["would_delete"], 2);
+            assert_eq!(output.metadata.extra["writes"], 0);
+            assert!(!output.metadata.extra.contains_key("preview_id"));
+        } else {
+            assert!(
+                result.is_err(),
+                "issued a {action} preview for {second_id:?}"
+            );
+        }
+        assert!(observations.update_event_ids.lock().unwrap().is_empty());
+        assert!(observations.deleted_event_ids.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn missing_id_in_later_match_prevents_all_updates() {
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
         Event {
@@ -2218,7 +2415,7 @@ async fn test_delete_training_dry_run_multiple() {
             distance: None,
             indoor: None,
             moving_time: None,
-            id: Some("event-123".to_string()),
+            id: Some("123".to_string()),
             start_date_local: "2026-03-01".to_string(),
             name: "Run 1".to_string(),
             category: EventCategory::Workout,
@@ -2229,7 +2426,7 @@ async fn test_delete_training_dry_run_multiple() {
             distance: None,
             indoor: None,
             moving_time: None,
-            id: Some("event-124".to_string()),
+            id: Some("124".to_string()),
             start_date_local: "2026-03-01".to_string(),
             name: "Run 2".to_string(),
             category: EventCategory::Workout,
@@ -2250,6 +2447,8 @@ async fn test_delete_training_dry_run_multiple() {
     let output = result.unwrap();
     let content_str = content_text(&output.content);
     assert!(content_str.contains("2"));
+    assert!(output.metadata.extra["preview_id"].is_string());
+    assert_eq!(output.metadata.extra["would_delete"], 2);
 }
 
 #[tokio::test]

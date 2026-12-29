@@ -1405,6 +1405,16 @@ async fn mutation_delete_preflights_all_matches_before_any_write() {
         let mut input = json!({"action":"delete","target_date":"2026-03-01",
             "dry_run":true,"idempotency_token":"delete-key"});
         let preview = mutation_tool_call(&url, &session, "modify_training", input.clone()).await;
+        let metadata = &preview["result"]["structuredContent"]["metadata"];
+        if valid {
+            assert_eq!(metadata["status"], "preview");
+            assert!(metadata["preview_id"].is_string());
+        } else {
+            assert_eq!(metadata["status"], "blocked", "{preview}");
+            assert_eq!(metadata["writes"], 0);
+            assert!(metadata.get("preview_id").is_none());
+            assert!(metadata.get("apply").is_none());
+        }
         assert_eq!(
             preview["result"]["structuredContent"]["metadata"]["would_delete"],
             if valid { 2 } else { ids.len() },
@@ -1419,8 +1429,10 @@ async fn mutation_delete_preflights_all_matches_before_any_write() {
                 .all(|request| request.method.as_str() == "GET")
         );
 
-        input["preview_id"] =
-            preview["result"]["structuredContent"]["metadata"]["preview_id"].clone();
+        input["preview_id"] = metadata
+            .get("preview_id")
+            .cloned()
+            .unwrap_or(json!("forged"));
         assert_eq!(
             preview["result"]["structuredContent"]["metadata"]["events_deleted"],
             0

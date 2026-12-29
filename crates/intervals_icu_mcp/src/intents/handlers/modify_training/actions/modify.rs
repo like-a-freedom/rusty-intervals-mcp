@@ -45,6 +45,7 @@ pub(super) async fn modify_training_with_context(
     }
 
     matching.sort_by(|left, right| left.id.cmp(&right.id));
+    let event_ids = matched_event_ids(&matching).map_err(rejected_before_dispatch)?;
     let PreparedEdits {
         per_event_fields,
         destination_calendar,
@@ -98,7 +99,7 @@ pub(super) async fn modify_training_with_context(
     }
     let content = render_preview(input, &matching, &target_label, dry_run);
     if !dry_run {
-        apply_updates(client, &matching, &per_event_fields, ctx).await?;
+        apply_updates(client, &event_ids, &per_event_fields, ctx).await?;
     }
 
     let mut suggestions = vec!["Changes ready to apply.".into()];
@@ -354,29 +355,27 @@ fn render_preview(
 
 async fn apply_updates(
     client: &dyn IntervalsClient,
-    matching: &[Event],
+    event_ids: &[&str],
     update_fields: &[Value],
     ctx: &ExecutionContext,
 ) -> Result<(), IntentError> {
-    let event_ids = matched_event_ids(matching).map_err(rejected_before_dispatch)?;
     let total = event_ids.len();
     for (index, event_id) in event_ids.iter().enumerate() {
         client
             .update_event(event_id, &update_fields[index])
             .await
             .map_err(|_| {
-                crate::intents::idempotency::record_calendar_failure(&event_ids, index);
-                IntentError::mutation_outcome_unknown(
-                    index,
-                    matching.len(),
-                    matching.len() - index - 1,
-                )
+                crate::intents::idempotency::record_calendar_failure(event_ids, index);
+                IntentError::mutation_outcome_unknown(index, total, total - index - 1)
             })?;
         if total > 1 {
             ctx.report_progress(
                 (index + 1) as f64,
                 Some(total as f64),
-                Some(&format!("Updated {}/{total} events", index + 1)),
+                Some(&format!(
+                    "Update requests accepted for {}/{total} events",
+                    index + 1
+                )),
             )
             .await;
         }
@@ -391,7 +390,7 @@ pub(super) fn matched_event_ids(events: &[Event]) -> Result<Vec<&str>, IntentErr
             event
                 .id
                 .as_deref()
-                .filter(|id| !id.is_empty() && *id == id.trim() && !matches!(*id, "." | ".."))
+                .filter(|id| super::valid_event_id(id))
                 .ok_or_else(|| {
                     IntentError::api(
                         "Matched event has a missing or invalid ID; no changes were made.",

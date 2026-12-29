@@ -13,13 +13,36 @@ use crate::domains::events::preparation::parse_duration_to_seconds;
 use crate::domains::workout_validator::{format_duration_short, validate_workout_description};
 use crate::intents::idempotency::rejected_before_dispatch;
 use crate::intents::{ContentBlock, IntentError, IntentOutput, OutputMetadata};
-use intervals_icu_client::IntervalsClient;
+use intervals_icu_client::{Event, IntervalsClient};
 use serde_json::Value;
 use std::collections::HashSet;
 
 use super::TargetScope;
 
 mod modify;
+
+// Explicit selectors and calendar results both become one upstream URL path segment.
+fn valid_event_id(id: &str) -> bool {
+    !matches!(id, "" | "." | "..")
+        && !id.contains(['/', '\\', '?', '#', '%'])
+        && !id.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn deletion_ids(events: &[Event]) -> Result<Vec<&str>, IntentError> {
+    let ids = modify::matched_event_ids(events)?;
+    if ids.len() > 1 {
+        // The bulk endpoint sends numeric IDs. Reject aliases such as `1` and `01`.
+        let mut numeric_ids = HashSet::with_capacity(ids.len());
+        for id in &ids {
+            if !id.parse::<i32>().is_ok_and(|id| numeric_ids.insert(id)) {
+                return Err(IntentError::api(
+                    "Bulk delete matched an invalid or duplicate numeric ID; no changes were made.",
+                ));
+            }
+        }
+    }
+    Ok(ids)
+}
 
 fn render_workout_validation(
     description: Option<&str>,
@@ -70,13 +93,9 @@ impl super::ModifyTrainingHandler {
             let mut unique = HashSet::new();
             if ids.is_empty()
                 || ids.len() > 500
-                || ids.iter().any(|id| {
-                    id.is_empty()
-                        || id.trim() != id
-                        || id.contains('/')
-                        || matches!(id.as_str(), "." | "..")
-                        || !unique.insert(id)
-                })
+                || ids
+                    .iter()
+                    .any(|id| !valid_event_id(id) || !unique.insert(id))
             {
                 return Err(IntentError::validation(
                     "Provide 1 to 500 distinct, valid target_event_ids.",
@@ -152,66 +171,51 @@ impl super::ModifyTrainingHandler {
             .map(|seconds| format!("{seconds} seconds"))
             .unwrap_or_else(|| "unspecified".into());
 
-        let mut content = Vec::new();
-        let mode = if dry_run {
-            "Preview (dry_run)"
-        } else {
-            "Created"
-        };
-        content.push(ContentBlock::markdown(format!(
-            "# Create Training - {}\n\nName: {}\nDate: {}\nDuration: {}",
-            mode, new_name, new_date, new_duration
-        )));
-
-        content.extend(render_workout_validation(
-            new_event.description.as_deref(),
-            parsed.new_duration.as_deref(),
-        ));
-
-        let suggestions = if dry_run {
-            vec![
-                "Review this exact change, then apply with dry_run=false and the returned preview_id, preserving other arguments and idempotency_token.".into(),
-                "Reuse the same idempotency_token only for the exact apply retry of this preview."
-                    .into(),
-            ]
-        } else {
-            vec!["Training created successfully.".into()]
-        };
-
-        let next_actions = if dry_run {
-            vec![
-                "To apply this exact create: set dry_run=false and pass preview_id with the same payload and idempotency_token".into(),
-                "To change the workout type or date: adjust new_type/new_date and use a new idempotency_token".into(),
-                "To inspect the day first: analyze_training with target_type: period".into(),
-            ]
-        } else {
-            vec![
-                "To view the new workout: analyze_training with target_type: period".into(),
-                "To modify it: modify_training with action: modify".into(),
-            ]
-        };
-
-        let mut output = IntentOutput::new(content)
-            .with_suggestions(suggestions)
-            .with_next_actions(next_actions)
+        let render = |mode: &str, events_created| {
+            let mut output = IntentOutput::markdown(format!(
+                "# Create Training - {mode}\n\nName: {new_name}\nDate: {new_date}\nDuration: {new_duration}"
+            ))
             .with_metadata(OutputMetadata {
-                events_created: Some(u32::from(!dry_run)),
+                events_created: Some(events_created),
                 extra: std::collections::HashMap::from([
                     ("changes".into(), serde_json::json!([new_event])),
                     ("would_create".into(), serde_json::json!(1)),
                 ]),
                 ..Default::default()
             });
-        if let Some(source) = &source {
+            output.content.extend(render_workout_validation(
+                new_event.description.as_deref(),
+                parsed.new_duration.as_deref(),
+            ));
+            if let Some(source) = &source {
+                output
+                    .metadata
+                    .extra
+                    .insert("library_source".into(), serde_json::json!(source));
+            }
             output
-                .metadata
-                .extra
-                .insert("library_source".into(), serde_json::json!(source));
-        }
-        if dry_run || input.get("preview_id").is_some() || input.get("library_workout_id").is_some()
-        {
-            let mut preview = output.clone();
-            preview.metadata.events_created = Some(0);
+        };
+
+        if dry_run || input.get("preview_id").is_some() || parsed.library_workout_id.is_some() {
+            let mut preview = render(
+                if dry_run {
+                    "Preview (dry_run)"
+                } else {
+                    "Proposed event"
+                },
+                0,
+            );
+            if dry_run {
+                preview.suggestions = vec![
+                    "Review this exact change, then apply with dry_run=false and the returned preview_id, preserving other arguments and idempotency_token.".into(),
+                    "Reuse the same idempotency_token only for the exact apply retry of this preview.".into(),
+                ];
+                preview.next_actions = vec![
+                    "To apply this exact create: set dry_run=false and pass preview_id with the same payload and idempotency_token".into(),
+                    "To change the workout type or date: adjust new_type/new_date and use a new idempotency_token".into(),
+                    "To inspect the day first: analyze_training with target_type: period".into(),
+                ];
+            }
             if let Some(preview) = crate::intents::preview::guard(
                 input,
                 &serde_json::json!({"event":new_event, "library_source":source}),
@@ -220,22 +224,28 @@ impl super::ModifyTrainingHandler {
                 return Ok(preview);
             }
         }
-        if !dry_run {
-            let created = client
-                .create_event(new_event.clone())
-                .await
-                .map_err(|_| IntentError::mutation_outcome_unknown(0, 1, 0))?;
-            let mut expected = serde_json::to_value(&new_event)
-                .map_err(|_| IntentError::internal("Could not encode calendar event."))?;
-            if new_event.category == intervals_icu_client::EventCategory::Plan
-                && new_event.r#type.is_none()
-            {
-                // A calendar marker must not silently become a sport-specific guide.
-                expected["type"] = Value::Null;
-            }
-            expected["id"] = serde_json::json!(created.id);
-            super::verification::attach_verification(client, &[expected], &mut output).await;
+
+        let mut expected = serde_json::to_value(&new_event).map_err(|_| {
+            rejected_before_dispatch(IntentError::internal("Could not encode calendar event."))
+        })?;
+        if new_event.category == intervals_icu_client::EventCategory::Plan
+            && new_event.r#type.is_none()
+        {
+            // A calendar marker must not silently become a sport-specific guide.
+            expected["type"] = Value::Null;
         }
+        let created = client
+            .create_event(new_event.clone())
+            .await
+            .map_err(|_| IntentError::mutation_outcome_unknown(0, 1, 0))?;
+        expected["id"] = serde_json::json!(created.id);
+        let mut output = render("Created", 1)
+            .with_suggestions(vec!["Training created successfully.".into()])
+            .with_next_actions(vec![
+                "To view the new workout: analyze_training with target_type: period".into(),
+                "To modify it: modify_training with action: modify".into(),
+            ]);
+        super::verification::attach_verification(client, &[expected], &mut output).await;
         Ok(output)
     }
 
@@ -243,7 +253,6 @@ impl super::ModifyTrainingHandler {
         &self,
         input: &Value,
         client: &dyn IntervalsClient,
-        dry_run: bool,
         ctx: &ExecutionContext,
     ) -> Result<IntentOutput, IntentError> {
         let desc_filter = input
@@ -261,7 +270,7 @@ impl super::ModifyTrainingHandler {
 
         let count = matching.len();
         matching.sort_by(|left, right| left.id.cmp(&right.id));
-        let preview = IntentOutput::markdown(format!(
+        let mut preview = IntentOutput::markdown(format!(
             "Delete Training - Preview (dry_run)\nTarget: {target_label}\nEvents to delete: {count}"
         ))
         .with_metadata(OutputMetadata {
@@ -272,94 +281,81 @@ impl super::ModifyTrainingHandler {
             ]),
             ..Default::default()
         });
+        let ids = match deletion_ids(&matching) {
+            Ok(ids) => ids,
+            Err(_) if input["dry_run"] == true => {
+                preview
+                    .metadata
+                    .extra
+                    .insert("status".into(), "blocked".into());
+                preview.metadata.extra.insert("writes".into(), 0.into());
+                preview.content.push(ContentBlock::markdown(
+                    "Deletion blocked. Check the selected event IDs and preview again. Bulk deletion requires distinct numeric IDs.",
+                ));
+                return Ok(preview);
+            }
+            Err(error) => return Err(rejected_before_dispatch(error)),
+        };
         if let Some(output) =
             crate::intents::preview::guard(input, &serde_json::json!(matching), preview)?
         {
             return Ok(output);
         }
 
-        if !dry_run {
-            if count > 1 {
-                ctx.report_progress(
-                    0.0,
-                    Some(count as f64),
-                    Some(&format!("Deleting {count} matching calendar events")),
-                )
-                .await;
-            }
-            let ids = modify::matched_event_ids(&matching).map_err(rejected_before_dispatch)?;
-            match ids.as_slice() {
-                [] => (),
-                [id] => client
-                    .delete_event(id)
-                    .await
-                    .map_err(|_| IntentError::mutation_outcome_unknown(0, 1, 0))?,
-                _ => {
-                    // The bulk endpoint sends numeric IDs; reject aliases such as `1` and `01`.
-                    let mut numeric_ids = HashSet::with_capacity(ids.len());
-                    for id in &ids {
-                        if !id.parse::<i32>().is_ok_and(|id| numeric_ids.insert(id)) {
-                            return Err(rejected_before_dispatch(IntentError::api(
-                                "Bulk delete matched an invalid or duplicate numeric ID; no changes were made.",
-                            )));
-                        }
-                    }
-                    client
-                        .bulk_delete_events(ids.into_iter().map(str::to_owned).collect())
-                        .await
-                        .map_err(|_| IntentError::mutation_outcome_unknown(0, count, 0))?;
-                }
-            }
-            if count > 1 {
-                ctx.report_progress(
-                    count as f64,
-                    Some(count as f64),
-                    Some(&format!("Deleted {count} calendar events")),
-                )
-                .await;
-            }
+        if count > 1 {
+            ctx.report_progress(
+                0.0,
+                Some(count as f64),
+                Some(&format!("Deleting {count} matching calendar events")),
+            )
+            .await;
+        }
+        match ids.as_slice() {
+            [] => (),
+            [id] => client
+                .delete_event(id)
+                .await
+                .map_err(|_| IntentError::mutation_outcome_unknown(0, 1, 0))?,
+            _ => client
+                .bulk_delete_events(ids.iter().copied().map(str::to_owned).collect())
+                .await
+                .map_err(|_| IntentError::mutation_outcome_unknown(0, count, 0))?,
+        }
+        if count > 1 {
+            ctx.report_progress(
+                count as f64,
+                Some(count as f64),
+                Some(&format!(
+                    "Deletion request accepted for {count} calendar events. Checking the calendar."
+                )),
+            )
+            .await;
         }
 
-        let mut content = Vec::new();
-        let mode = if dry_run {
-            "Preview (dry_run)"
-        } else {
+        let verification = super::verification::verify_deletions(client, &ids).await;
+        let confirmed = count > 0 && verification.events_deleted == Some(count as u32);
+        let summary = if count == 0 {
+            "No matching events. No changes were sent."
+        } else if confirmed {
             "Deleted"
-        };
-        content.push(ContentBlock::markdown(format!(
-            "# Delete Training - {}\n\nTarget: {}\nEvents to delete: {}",
-            mode, target_label, count
-        )));
-
-        let suggestions = if dry_run {
-            vec![format!(
-                "{} event(s) would be deleted. Review the IDs, then pass preview_id with dry_run=false and unchanged arguments.",
-                count
-            )]
         } else {
-            vec!["Training deleted successfully.".into()]
+            "Deletion was accepted, but absence could not be fully verified. Inspect mismatches before further changes."
         };
-
-        let next_actions = vec![
-            "To create replacement: modify_training with action: create".into(),
-            "To view calendar: analyze_training with target_type: period".into(),
-        ];
-
-        let mut output = IntentOutput::new(content)
-            .with_suggestions(suggestions)
-            .with_next_actions(next_actions)
-            .with_metadata(OutputMetadata {
-                events_deleted: Some(if dry_run { 0 } else { count as u32 }),
-                ..Default::default()
-            });
-        let ids = modify::matched_event_ids(&matching)?;
-        output
-            .metadata
-            .extra
-            .extend(super::verification::verify_deletions(client, &ids).await);
-        if output.metadata.extra.get("status").and_then(Value::as_str) == Some("unverified") {
-            output.content.insert(0,ContentBlock::markdown("Deletion was accepted, but absence could not be fully verified. Inspect mismatches before further changes."));
+        let mut output = IntentOutput::markdown(format!(
+            "# Delete Training - {summary}\n\nTarget: {target_label}\nEvents selected: {count}"
+        ))
+        .with_metadata(verification);
+        if confirmed {
+            output
+                .suggestions
+                .push("Training deleted successfully.".into());
+            output
+                .next_actions
+                .push("To create replacement: modify_training with action: create".into());
         }
+        output
+            .next_actions
+            .push("To view calendar: analyze_training with target_type: period".into());
         Ok(output)
     }
 }

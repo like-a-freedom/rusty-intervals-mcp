@@ -2,10 +2,10 @@ use intervals_icu_client::IntervalsClient;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-pub(crate) async fn verify_deletions(
+pub(super) async fn verify_deletions(
     client: &dyn IntervalsClient,
     ids: &[&str],
-) -> HashMap<String, Value> {
+) -> crate::intents::OutputMetadata {
     let mut events = Vec::new();
     let mut mismatches = Vec::new();
     for id in ids {
@@ -23,19 +23,24 @@ pub(crate) async fn verify_deletions(
             }
         }
     }
-    HashMap::from([
-        (
-            "status".into(),
-            json!(if mismatches.is_empty() {
-                "verified"
-            } else {
-                "unverified"
-            }),
-        ),
-        ("writes".into(), json!(ids.len())),
-        ("events".into(), json!(events)),
-        ("mismatches".into(), json!(mismatches)),
-    ])
+    // Every ID has one readback. Only a confirmed absence counts as a removal.
+    crate::intents::OutputMetadata {
+        events_deleted: Some((ids.len() - mismatches.len()) as u32),
+        extra: HashMap::from([
+            (
+                "status".into(),
+                json!(if mismatches.is_empty() {
+                    "verified"
+                } else {
+                    "unverified"
+                }),
+            ),
+            ("writes".into(), json!(ids.len())),
+            ("events".into(), json!(events)),
+            ("mismatches".into(), json!(mismatches)),
+        ]),
+        ..Default::default()
+    }
 }
 
 pub(crate) async fn attach_verification(

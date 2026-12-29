@@ -414,7 +414,7 @@ impl IntentHandler for ModifyTrainingHandler {
                 self.create_training(&input, client.as_ref(), &parsed).await
             }
             ModifyTrainingAction::Delete => {
-                self.delete_training_with_context(&input, client.as_ref(), parsed.dry_run, ctx)
+                self.delete_training_with_context(&input, client.as_ref(), ctx)
                     .await
             }
         }
