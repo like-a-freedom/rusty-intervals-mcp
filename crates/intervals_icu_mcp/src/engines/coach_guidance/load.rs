@@ -4,7 +4,7 @@
 //! - `acwr_overreaching` (Priority) and `acwr_watch` (Caution) for ACWR.
 //! - `high_monotony` for repetitive load pattern.
 //! - `high_fatigue_index` for accumulated fatigue outpacing recovery.
-//! - `low_durability_index` for power-curve degradation after accumulated work.
+//! - `low_durability_index` only for library callers supplying a legacy score.
 //!
 //! Volume-side alert:
 //! - `high_training_load` when weekly average hours exceeds [`super::WEEKLY_AVG_HIGH_HOURS`].

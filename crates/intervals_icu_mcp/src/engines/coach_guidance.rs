@@ -96,6 +96,7 @@ pub fn build_guidance(metrics: &CoachMetrics, alerts: &[CoachAlert]) -> CoachGui
     distribution::push_distribution_guidance(alerts, &mut guidance);
     race_readiness::push_race_readiness_guidance(alerts, &mut guidance);
     neural::push_neural_guidance(alerts, &mut guidance);
+    adaptation::push_adaptation_guidance(alerts, &mut guidance);
     push_workout_guidance(metrics, &mut guidance);
     push_next_actions(alerts, &mut guidance);
 

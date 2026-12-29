@@ -67,12 +67,14 @@ pub async fn compare_periods_with_context(
         ctx.cancel.clone(),
         std::sync::Arc::new(NoopProgressReporter),
     );
+    let observed_at = chrono::Local::now().naive_local();
     let (a_stats, b_stats) = tokio::try_join!(
         super::period::fetch_period_stats_with_context(
             client,
             a_window,
             workout_type,
             sport,
+            observed_at,
             &fetch_ctx
         ),
         super::period::fetch_period_stats_with_context(
@@ -80,6 +82,7 @@ pub async fn compare_periods_with_context(
             b_window,
             workout_type,
             sport,
+            observed_at,
             &fetch_ctx
         ),
     )?;

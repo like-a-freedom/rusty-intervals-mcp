@@ -31,6 +31,8 @@ pub(crate) struct CalendarFact {
     pub name: String,
     pub category: EventCategory,
     pub sport: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indoor: Option<bool>,
     pub duration_s: Option<i64>,
 }
 
@@ -88,8 +90,10 @@ pub(crate) fn period_facts(
     events: &[&Event],
     details: &HashMap<String, Value>,
     window: &AnalysisWindow,
-    as_of: NaiveDate,
+    observed_at: NaiveDateTime,
+    fetch_warnings: &[String],
 ) -> PeriodFacts {
+    let as_of = observed_at.date();
     let mut recorded = RecordedFacts {
         sessions: activities.len(),
         ..Default::default()
@@ -184,16 +188,15 @@ pub(crate) fn period_facts(
         planned.sessions += 1;
         planned.known_duration_seconds += event.moving_time.filter(|v| *v >= 0).unwrap_or_default();
         let date = parse_activity_date(&event.start_date_local);
-        let due = date.is_some_and(|date| {
-            date < as_of
-                || (date == as_of
-                    && NaiveDateTime::parse_from_str(&event.start_date_local, "%Y-%m-%dT%H:%M:%S")
-                        .ok()
-                        .is_some_and(|start| {
-                            start + chrono::Duration::seconds(event.moving_time.unwrap_or(0).max(0))
-                                <= chrono::Local::now().naive_local()
-                        }))
-        });
+        let due = match NaiveDateTime::parse_from_str(&event.start_date_local, "%Y-%m-%dT%H:%M:%S")
+        {
+            Ok(start) => {
+                let elapsed = observed_at.signed_duration_since(start);
+                observed_at >= start
+                    && elapsed.num_seconds() >= event.moving_time.unwrap_or(0).max(0)
+            }
+            Err(_) => date.is_some_and(|date| date < as_of),
+        };
         let linked = activities
             .iter()
             .filter(|activity| {
@@ -266,6 +269,12 @@ pub(crate) fn period_facts(
     if recorded.duration_observed < recorded.sessions {
         unknowns.push("recorded_duration".into());
     }
+    if fetch_warnings
+        .iter()
+        .any(|w| w == super::CALENDAR_UNAVAILABLE_WARNING)
+    {
+        unknowns.push("calendar_coverage".into());
+    }
     PeriodFacts {
         as_of,
         timezone: "server_local_fallback",
@@ -282,11 +291,42 @@ pub(crate) fn period_facts(
                 name: event.name.chars().take(160).collect(),
                 category: event.category.clone(),
                 sport: event.r#type.clone(),
+                indoor: event.indoor,
                 duration_s: event.moving_time,
             })
             .collect(),
         by_sport_week,
         load_coverage,
         unknowns,
+    }
+}
+
+#[test]
+fn report_cutoff_applies_to_every_event_at_its_scheduled_end() {
+    let date = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+    let window = AnalysisWindow::new(date, date);
+    let event = Event {
+        id: None,
+        name: "Ride".into(),
+        start_date_local: "2024-01-01T10:00:00".into(),
+        category: EventCategory::Workout,
+        moving_time: Some(3600),
+        r#type: Some("Ride".into()),
+        indoor: None,
+        description: None,
+    };
+    for (time, due) in [((10, 59, 59), 0), ((11, 0, 0), 2)] {
+        let cutoff = date.and_hms_opt(time.0, time.1, time.2).unwrap();
+        let report = period_facts(
+            &[],
+            &[&event, &event],
+            &HashMap::new(),
+            &window,
+            cutoff,
+            &[],
+        );
+        assert_eq!(report.as_of, date);
+        assert_eq!(report.adherence.due, due);
+        assert_eq!(report.planned.not_due, 2 - due);
     }
 }

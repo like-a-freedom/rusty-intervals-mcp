@@ -188,9 +188,9 @@ pub(crate) fn consistency_block(consistency: &ConsistencyMetrics) -> ContentBloc
 
 pub(crate) fn power_curve_block(
     deltas: &std::collections::HashMap<String, f64>,
-    rotation: f64,
+    rotation: Option<f64>,
     statuses: &std::collections::HashMap<String, String>,
-    adaptation_state: &Option<String>,
+    adaptation_state: Option<&str>,
 ) -> Option<ContentBlock> {
     if deltas.is_empty() {
         return None;
@@ -202,7 +202,9 @@ pub(crate) fn power_curve_block(
             pc_lines.push(format!("  {}: {:+.1}% ({})", d, delta, status));
         }
     }
-    pc_lines.push(format!("  Rotation Index: {:.3}", rotation));
+    if let Some(rotation) = rotation {
+        pc_lines.push(format!("  Rotation Index: {rotation:.3}"));
+    }
     if let Some(state) = adaptation_state {
         pc_lines.push(format!("  Adaptation State: {}", state));
     }

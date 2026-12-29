@@ -60,6 +60,17 @@ pub(crate) enum GradeBasis {
     DefaultNoEvidence,
 }
 
+/// Comparison of matching power durations in two adjacent windows.
+pub(crate) enum PowerComparison {
+    NotRequested,
+    Unavailable(String),
+    Compared {
+        deltas: HashMap<String, f64>,
+        rotation: Option<f64>,
+        statuses: HashMap<String, String>,
+    },
+}
+
 /// Data needed to present a period analysis.
 pub struct PeriodReport {
     pub start: String,
@@ -70,7 +81,8 @@ pub struct PeriodReport {
     pub requested: Vec<String>,
     pub fetched: crate::engines::analysis_fetch::FetchedAnalysisData,
     pub period: Vec<ActivitySummary>,
-    pub previous_period: Vec<ActivitySummary>,
+    pub(crate) power: PowerComparison,
+    pub(crate) facts: Box<crate::engines::analysis_fetch::PeriodFacts>,
     pub events: Vec<intervals_icu_client::Event>,
     pub context: crate::domains::coach::CoachContext,
     pub snapshot: crate::engines::coach_metrics::TrendSnapshot,

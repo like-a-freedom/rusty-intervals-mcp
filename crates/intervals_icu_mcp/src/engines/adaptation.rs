@@ -1,11 +1,9 @@
 // =============================================================================
-// Curve Profile Constants
+// Adaptation and Curve Profile Constants
 // =============================================================================
 //
-// Adaptation-state classification (`AdaptationState` + `classify_adaptation`)
-// was removed during the comprehensive audit refactor — it was never wired
-// into any handler or engine. `CurveProfile` / `classify_curve_profile`
-// remain in active use by `analyze_training`.
+// Adaptation classification compares two power-curve windows; curve-profile
+// classification describes the shape of one curve.
 
 /// Adaptation: Plateau threshold — all deltas below this % indicate no meaningful change.
 const ADAPTATION_PLATEAU_THRESHOLD_PCT: f64 = 1.0;
@@ -148,6 +146,13 @@ pub fn classify_adaptation(
         return AdaptationState::FatigueState;
     }
 
+    // Conflicting signals take priority over gains in a single system.
+    if (neural > ADAPTATION_MIXED_NEURAL_THRESHOLD && dur < ADAPTATION_MIXED_DUR_DECLINE)
+        || (vo2 > ADAPTATION_MIXED_VO2_THRESHOLD && thr < ADAPTATION_MIXED_THR_DECLINE)
+    {
+        return AdaptationState::MixedAdaptation;
+    }
+
     // Vo2Expansion: vo2_delta > 3%
     if vo2 > ADAPTATION_VO2_EXPANSION_THRESHOLD {
         return AdaptationState::Vo2Expansion;
@@ -162,13 +167,6 @@ pub fn classify_adaptation(
     if neural > ADAPTATION_ANAEROBIC_NEURAL_THRESHOLD && ana_1m > ADAPTATION_ANAEROBIC_1M_THRESHOLD
     {
         return AdaptationState::AnaerobicBuild;
-    }
-
-    // MixedAdaptation: conflicting signals
-    if (neural > ADAPTATION_MIXED_NEURAL_THRESHOLD && dur < ADAPTATION_MIXED_DUR_DECLINE)
-        || (vo2 > ADAPTATION_MIXED_VO2_THRESHOLD && thr < ADAPTATION_MIXED_THR_DECLINE)
-    {
-        return AdaptationState::MixedAdaptation;
     }
 
     AdaptationState::Baseline

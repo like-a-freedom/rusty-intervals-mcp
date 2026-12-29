@@ -21,9 +21,10 @@ pub(crate) fn render_period(report: PeriodReport) -> IntentOutput {
         requested,
         fetched,
         period: period_activities,
-        previous_period: previous_activities,
+        power,
+        facts,
         events,
-        context: mut period_context,
+        context: period_context,
         snapshot: period_snapshot,
         window,
         period_ids,
@@ -85,13 +86,7 @@ pub(crate) fn render_period(report: PeriodReport) -> IntentOutput {
         };
         metrics::append_core_metric_sections(&mut content, &period_context, &metric_sections);
 
-        let power_input = power::PowerCurveInput {
-            period: &period_activities,
-            previous_period: &previous_activities,
-            fetched: &fetched,
-            window: &window,
-        };
-        power::append_power_curve_section(&mut content, &mut period_context, &power_input);
+        power::append_power_curve_section(&mut content, &period_context, &power);
         power::append_cp_diagnostics_section(&mut content, &period_context);
         metrics::append_ultra_specific_sections(&mut content, &metric_sections);
 
@@ -115,27 +110,7 @@ pub(crate) fn render_period(report: PeriodReport) -> IntentOutput {
         },
     );
 
-    let mut facts = crate::engines::analysis_fetch::period_facts(
-        &period,
-        &calendar_events,
-        &fetched.activity_details,
-        &window,
-        chrono::Local::now().date_naive(),
-    );
-    if fetched
-        .fetch_warnings
-        .iter()
-        .any(|warning| warning == crate::engines::analysis_fetch::CALENDAR_UNAVAILABLE_WARNING)
-    {
-        facts.unknowns.push("calendar_coverage".into());
-    }
-    if analysis_type == "coach_review" {
-        facts.unknowns.extend([
-            "training_goal".into(),
-            "available_training_time".into(),
-            "athlete_feedback".into(),
-        ]);
-    }
+    let as_of = facts.as_of;
     let mut output = build_period_output(content, &period_context, weekly_hrs, period.len());
     output.metadata.extra.insert(
         "facts".into(),
@@ -152,10 +127,7 @@ pub(crate) fn render_period(report: PeriodReport) -> IntentOutput {
         .metadata
         .extra
         .insert("writes".into(), serde_json::json!(0));
-    if analysis_type == "coach_review"
-        && window.start_date <= chrono::Local::now().date_naive()
-        && window.end_date >= chrono::Local::now().date_naive()
-    {
+    if analysis_type == "coach_review" && (window.start_date..=window.end_date).contains(&as_of) {
         output.metadata.extra.insert(
             "next_read".into(),
             serde_json::json!({"name":"assess_recovery","arguments":{}}),

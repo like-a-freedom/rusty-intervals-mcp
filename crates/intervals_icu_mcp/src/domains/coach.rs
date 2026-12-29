@@ -240,6 +240,8 @@ pub struct LoadManagementMetrics {
     pub strain: Option<f64>,
     pub fatigue_index: Option<f64>,
     pub stress_tolerance: Option<f64>,
+    /// Optional caller-supplied value retained for compatibility. Server analyses
+    /// leave this unset because no generic durability score is computed.
     pub durability_index: Option<f64>,
 }
 

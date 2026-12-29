@@ -1,6 +1,6 @@
 //! Adaptation-state alert builder.
 
-use crate::domains::coach::{CoachAlert, CoachAlertSeverity, CoachMetrics};
+use crate::domains::coach::{CoachAlert, CoachAlertSeverity, CoachGuidance, CoachMetrics};
 use crate::engines::adaptation::AdaptationState;
 
 /// Append adaptation-state alerts into `alerts`.
@@ -42,6 +42,14 @@ pub(super) fn push_adaptation_alerts(metrics: &CoachMetrics, alerts: &mut Vec<Co
             ],
             section: "adaptation".to_string(),
         });
+    }
+}
+
+pub(super) fn push_adaptation_guidance(alerts: &[CoachAlert], guidance: &mut CoachGuidance) {
+    if super::has_alert_code(alerts, "adaptation_fatigue") {
+        guidance.suggestions.push("Power curves suggest fatigue. Check recovery and whether both periods included comparable hard efforts before adjusting load.".into());
+    } else if super::has_alert_code(alerts, "adaptation_stalled") {
+        guidance.suggestions.push("Power curves suggest a plateau. Check whether both periods included comparable hard efforts before changing training.".into());
     }
 }
 

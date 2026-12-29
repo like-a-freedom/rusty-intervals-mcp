@@ -182,3 +182,56 @@ pub fn compare_power_curves(
 
     (deltas, rotation_index, statuses, adaptation_state_str)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn comparison_state(powers: [f64; 4]) -> Option<String> {
+        let anchors = EspePowerAnchors::default();
+        let previous = derive_espe_metrics(
+            &anchors,
+            Some(1000.0),
+            Some(500.0),
+            Some(250.0),
+            Some(100.0),
+        );
+        let current = derive_espe_metrics(
+            &anchors,
+            Some(powers[0]),
+            Some(powers[1]),
+            Some(powers[2]),
+            Some(powers[3]),
+        );
+        compare_power_curves(&current, &previous).3
+    }
+
+    #[test]
+    fn comparison_mixed_vo2_gain_and_threshold_decline() {
+        assert_eq!(
+            comparison_state([1000.0, 520.0, 245.0, 100.0]).as_deref(),
+            Some("MixedAdaptation")
+        );
+    }
+
+    #[test]
+    fn comparison_mixed_short_power_gain_and_endurance_decline() {
+        assert_eq!(
+            comparison_state([1060.0, 500.0, 250.0, 97.0]).as_deref(),
+            Some("MixedAdaptation")
+        );
+    }
+
+    #[test]
+    fn comparison_preserves_fatigue_priority_and_strict_mixed_boundaries() {
+        for (powers, expected) in [
+            ([1060.0, 480.0, 240.0, 97.0], Some("FatigueState")),
+            ([1050.0, 500.0, 250.0, 97.0], None),
+            ([1060.0, 500.0, 250.0, 98.0], Some("AnaerobicBuild")),
+            ([1000.0, 515.0, 245.0, 100.0], None),
+            ([1000.0, 520.0, 247.5, 100.0], Some("Vo2Expansion")),
+        ] {
+            assert_eq!(comparison_state(powers).as_deref(), expected, "{powers:?}");
+        }
+    }
+}

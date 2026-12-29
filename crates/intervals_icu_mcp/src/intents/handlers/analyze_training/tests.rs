@@ -1841,6 +1841,48 @@ async fn test_analyze_period_no_activities() {
 }
 
 #[tokio::test]
+async fn period_calendar_facts_preserve_indoor_outdoor_and_unspecified() {
+    let events = [Some(true), Some(false), None]
+        .into_iter()
+        .enumerate()
+        .map(|(i, indoor)| Event {
+            indoor,
+            id: Some(i.to_string()),
+            start_date_local: format!("2026-03-0{}T08:00:00", i + 1),
+            category: EventCategory::Workout,
+            name: "Ride".into(),
+            r#type: Some("Ride".into()),
+            description: None,
+            moving_time: Some(3600),
+        })
+        .collect();
+    let client = Arc::new(MockIntervalsClient::builder().with_events(events));
+    for mode in ["summary", "coach_review", "detailed"] {
+        let out = AnalyzeTrainingHandler::new()
+            .execute(
+                json!({"target_type":"period",
+            "period_start":"2026-03-01","period_end":"2026-03-07","analysis_type":mode}),
+                client.clone(),
+                None,
+            )
+            .await
+            .unwrap();
+        let facts = &out.metadata.extra["facts"];
+        let calendar = &facts["calendar"];
+        assert_eq!(calendar[0]["indoor"], true, "{calendar}");
+        assert_eq!(calendar[1]["indoor"], false);
+        assert!(calendar[2].get("indoor").is_none());
+        assert_eq!(
+            facts["unknowns"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("training_goal")),
+            mode == "coach_review"
+        );
+    }
+}
+
+#[tokio::test]
 async fn test_analyze_period_with_calendar_events() {
     let handler = AnalyzeTrainingHandler::new();
     let client = Arc::new(
@@ -3234,9 +3276,8 @@ async fn analyze_period_sessions_table_caps_at_60_most_recent_with_disclosure() 
     );
 }
 
-#[tokio::test]
-async fn analyze_period_uses_real_power_curves_for_comparison() {
-    let client = Arc::new(
+fn period_with_power_curves(watts: serde_json::Value) -> Arc<MockIntervalsClient> {
+    Arc::new(
         MockIntervalsClient::builder()
             .with_activities(vec![
                 ActivitySummary {
@@ -3274,12 +3315,118 @@ async fn analyze_period_uses_real_power_curves_for_comparison() {
                     {
                         "id": "cur-ride",
                         "start_date_local": "2026-03-03T08:00:00",
-                        "watts": [520, 420, 352, 308, 252]
+                        "watts": watts
                     }
                 ]
             })),
-    );
+    )
+}
 
+#[tokio::test]
+async fn period_adaptation_does_not_compare_filtered_out_rides_by_date() {
+    let client = period_with_power_curves(json!([500, 400, 320, 280, 240]));
+    let output = AnalyzeTrainingHandler::new()
+        .execute(
+            json!({
+                "target_type":"period", "period_start":"2026-03-01", "period_end":"2026-03-07",
+                "analysis_type":"detailed", "description_contains":"Cur Ride"
+            }),
+            client,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.metadata.total_count, Some(1));
+    assert!(
+        !output.suggestions.iter().any(|s| s.contains("plateau")),
+        "{:?}",
+        output.suggestions
+    );
+    assert!(!content_text(&output.content).contains("Plateau"));
+}
+
+#[tokio::test]
+async fn period_plateau_reaches_coaching_suggestions() {
+    let client = period_with_power_curves(json!([500, 400, 320, 280, 240]));
+    let output = AnalyzeTrainingHandler::new()
+        .execute(
+            json!({"target_type":"period", "period_start":"2026-03-01",
+            "period_end":"2026-03-07", "analysis_type":"detailed"}),
+            client,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        output.suggestions.iter().any(|s| s.contains("plateau")),
+        "{:?}",
+        output.suggestions
+    );
+}
+
+#[tokio::test]
+async fn period_adaptation_needs_comparable_curves_and_never_fetches_them_for_summary() {
+    for (mode, watts, expected) in [
+        ("summary", json!([500, 400, 320, 280, 240]), None),
+        ("coach_review", json!([500, 400, 320, 280, 240]), None),
+        ("detailed", json!([500, 400, 320, 280, null]), None),
+        (
+            "detailed",
+            json!([500, 430, 320, 280, 215]),
+            Some("MixedAdaptation"),
+        ),
+        (
+            "detailed",
+            json!([500, 400, 350, 253, 240]),
+            Some("MixedAdaptation"),
+        ),
+        (
+            "detailed",
+            json!([500, 360, 280, 240, 220]),
+            Some("FatigueState"),
+        ),
+    ] {
+        let client = period_with_power_curves(watts.clone());
+        let output = AnalyzeTrainingHandler::new()
+            .execute(
+                json!({
+                    "target_type":"period","period_start":"2026-03-01",
+                    "period_end":"2026-03-07","analysis_type":mode
+                }),
+                client.clone(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            client.power_curves_calls.lock().unwrap().len(),
+            usize::from(mode == "detailed")
+        );
+        let content = content_text(&output.content);
+        if watts[4].is_null() {
+            assert!(content.contains("20m: +0.0%"));
+            assert!(!content.contains("Rotation Index"), "{content}");
+        } else if mode == "detailed" {
+            assert!(content.contains("Rotation Index"));
+        }
+        if let Some(state) = expected {
+            assert!(content.contains(state), "{mode} {watts} {content}");
+        } else {
+            assert!(!content.contains("Plateau") && !content.contains("FatigueState"));
+        }
+        let suggestions = output.suggestions.join(" ");
+        assert!(!suggestions.contains("plateau"));
+        assert_eq!(
+            suggestions.contains("Power curves suggest fatigue"),
+            expected == Some("FatigueState"),
+            "{mode} {watts} {suggestions}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn analyze_period_uses_real_power_curves_for_comparison() {
+    let client = period_with_power_curves(json!([520, 420, 352, 308, 252]));
     let output = AnalyzeTrainingHandler::new()
         .execute(
             json!({

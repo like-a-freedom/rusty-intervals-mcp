@@ -1,26 +1,26 @@
 use serde_json::Value;
 
-use super::period_load_management;
+use super::{PowerComparison, period_load_management, power};
 use crate::domains::coach::{AnalysisWindow, CoachContext};
 use crate::engines::analysis_fetch::{FetchedAnalysisData, build_daily_load_series};
 use crate::engines::coach_metrics::{
     TrendSnapshot, aggregate_period_etvs, compute_consistency_index, compute_heat_metrics_7d,
-    compute_ndli_7d, compute_wdr_7d_rollup, derive_espe_metrics, derive_trend_metrics,
-    derive_volume_metrics, enrich_anchors_from_activity, extract_sportinfo_anchors,
-    parse_api_load_snapshot,
+    compute_ndli_7d, compute_wdr_7d_rollup, derive_trend_metrics, derive_volume_metrics,
+    enrich_anchors_from_activity, extract_sportinfo_anchors, parse_api_load_snapshot,
 };
 use crate::engines::endurance_evidence::{CyclingSessionInput, compute_endurance_evidence};
 use crate::engines::fitness_context::FitnessContext;
 use crate::engines::metric_streams::parse_metric_streams;
 use crate::engines::shared::parse_activity_date;
-use intervals_icu_client::{ActivitySummary, Event};
+use intervals_icu_client::ActivitySummary;
 
 /// Inputs used to derive the coach metrics for one period.
 pub(super) struct PeriodMetricContext<'a> {
     pub(super) fetched: &'a FetchedAnalysisData,
     pub(super) period: &'a [&'a ActivitySummary],
     pub(super) period_ids: &'a [String],
-    pub(super) calendar_events: &'a [&'a Event],
+    pub(super) facts: &'a crate::engines::analysis_fetch::PeriodFacts,
+    pub(super) filtered: bool,
     pub(super) window: &'a AnalysisWindow,
     pub(super) wellness_for_end_date: Option<&'a Value>,
     pub(super) fitness_context: &'a FitnessContext,
@@ -116,7 +116,11 @@ impl PeriodMetricContext<'_> {
     }
 
     /// Populate ESPE, endurance evidence, WDRM, and ETVS metrics.
-    pub(super) fn populate_power_metrics(&self, context: &mut CoachContext) {
+    pub(super) fn populate_power_metrics(
+        &self,
+        context: &mut CoachContext,
+        previous: &[&ActivitySummary],
+    ) -> PowerComparison {
         let mut espe_anchors = extract_sportinfo_anchors(self.fetched.wellness.as_ref());
         if let Some(last_activity_id) = self.period_ids.last()
             && let Some(last_detail) = self.fetched.activity_details.get(last_activity_id)
@@ -124,7 +128,13 @@ impl PeriodMetricContext<'_> {
             enrich_anchors_from_activity(&mut espe_anchors, Some(last_detail));
         }
         let w_prime = espe_anchors.w_prime;
-        let espe_derived = derive_espe_metrics(&espe_anchors, None, None, None, None);
+        let (espe_derived, comparison) = power::compare_windows(
+            &espe_anchors,
+            self.fetched,
+            self.period,
+            previous,
+            (!self.filtered).then_some(self.window),
+        );
         context.metrics.espe_anchors = Some(espe_anchors);
         context.metrics.espe_derived = Some(espe_derived);
 
@@ -159,20 +169,14 @@ impl PeriodMetricContext<'_> {
             w_prime,
         ));
         context.metrics.etvs = aggregate_period_etvs(self.period, &self.fetched.activity_details);
+        comparison
     }
 
     /// Populate consistency, alerts, and guidance from the derived metrics.
     pub(super) fn populate_consistency_and_guidance(&self, context: &mut CoachContext) {
-        let facts = crate::engines::analysis_fetch::period_facts(
-            self.period,
-            self.calendar_events,
-            &self.fetched.activity_details,
-            self.window,
-            chrono::Local::now().date_naive(),
-        );
         context.metrics.consistency = Some(compute_consistency_index(
-            facts.adherence.linked,
-            facts.adherence.due,
+            self.facts.adherence.linked,
+            self.facts.adherence.due,
         ));
 
         context.alerts = crate::engines::coach_guidance::build_alerts(&context.metrics);

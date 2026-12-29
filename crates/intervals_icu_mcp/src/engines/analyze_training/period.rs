@@ -17,6 +17,7 @@ use crate::engines::fetch_error::FetchError;
 use intervals_icu_client::EventCategory;
 
 mod metrics;
+mod power;
 mod request;
 
 fn period_load_management(
@@ -61,6 +62,7 @@ pub(crate) async fn fetch_period_stats_with_context(
     window: crate::domains::coach::AnalysisWindow,
     workout_type: Option<&str>,
     sport: Option<&str>,
+    observed_at: chrono::NaiveDateTime,
     ctx: &ExecutionContext,
 ) -> Result<PeriodStats, IntentError> {
     if ctx.is_cancelled() {
@@ -138,20 +140,14 @@ pub(crate) async fn fetch_period_stats_with_context(
 
     let etvs = aggregate_period_etvs(&period, &activity_details);
 
-    let mut facts = crate::engines::analysis_fetch::period_facts(
+    let facts = crate::engines::analysis_fetch::period_facts(
         &period,
         &events,
         &activity_details,
         &window,
-        chrono::Local::now().date_naive(),
+        observed_at,
+        &fetched.fetch_warnings,
     );
-    if fetched
-        .fetch_warnings
-        .iter()
-        .any(|warning| warning == crate::engines::analysis_fetch::CALENDAR_UNAVAILABLE_WARNING)
-    {
-        facts.unknowns.push("calendar_coverage".into());
-    }
     let planned_count = facts.adherence.due;
     Ok(PeriodStats {
         facts: Some(facts),
@@ -239,29 +235,28 @@ pub async fn analyze_period_with_context(
         &window.end_date,
     );
 
+    let description = request.description_filter.as_deref().map(str::to_lowercase);
+    let matches_selection = |activity: &&intervals_icu_client::ActivitySummary| {
+        request.sport.as_deref().is_none_or(|sport| {
+            fetched
+                .activity_details
+                .get(&activity.id)
+                .and_then(|d| d["type"].as_str())
+                == Some(sport)
+        }) && description.as_ref().is_none_or(|needle| {
+            activity
+                .name
+                .as_ref()
+                .is_some_and(|name| name.to_lowercase().contains(needle))
+        })
+    };
     let period = period
         .into_iter()
-        .filter(|activity| {
-            request.sport.as_deref().is_none_or(|sport| {
-                fetched
-                    .activity_details
-                    .get(&activity.id)
-                    .and_then(|d| d["type"].as_str())
-                    == Some(sport)
-            })
-        })
+        .filter(matches_selection)
         .collect::<Vec<_>>();
     let previous_period = previous_period
         .into_iter()
-        .filter(|activity| {
-            request.sport.as_deref().is_none_or(|sport| {
-                fetched
-                    .activity_details
-                    .get(&activity.id)
-                    .and_then(|d| d["type"].as_str())
-                    == Some(sport)
-            })
-        })
+        .filter(matches_selection)
         .collect::<Vec<_>>();
     let calendar_events = calendar_events
         .into_iter()
@@ -272,42 +267,23 @@ pub async fn analyze_period_with_context(
                 .is_none_or(|sport| event.r#type.as_deref() == Some(sport))
         })
         .collect::<Vec<_>>();
-    let description_filter = request.description_filter.as_deref();
-    let period: Vec<_> = if let Some(description) = description_filter {
-        let description = description.to_lowercase();
-        period
-            .into_iter()
-            .filter(|activity| {
-                activity
-                    .name
-                    .as_ref()
-                    .is_some_and(|name| name.to_lowercase().contains(&description))
-            })
-            .collect()
-    } else {
-        period
-    };
-
-    if period.is_empty() && calendar_events.is_empty() {
-        let mut facts = crate::engines::analysis_fetch::period_facts(
-            &period,
-            &calendar_events,
-            &fetched.activity_details,
-            &window,
-            chrono::Local::now().date_naive(),
-        );
-        if fetched
-            .fetch_warnings
-            .iter()
-            .any(|warning| warning == crate::engines::analysis_fetch::CALENDAR_UNAVAILABLE_WARNING)
-        {
-            facts.unknowns.push("calendar_coverage".into());
-        }
+    let empty = period.is_empty() && calendar_events.is_empty();
+    let mut facts = crate::engines::analysis_fetch::period_facts(
+        &period,
+        &calendar_events,
+        &fetched.activity_details,
+        &window,
+        chrono::Local::now().naive_local(),
+        &fetched.fetch_warnings,
+    );
+    if empty || request.analysis_type == "coach_review" {
         facts.unknowns.extend([
             "training_goal".into(),
             "available_training_time".into(),
             "athlete_feedback".into(),
         ]);
+    }
+    if empty {
         return Ok(AnalyzeReport::PeriodEmpty {
             start: request.start,
             end: request.end,
@@ -325,7 +301,8 @@ pub async fn analyze_period_with_context(
         fetched: &fetched,
         period: &period,
         period_ids: &period_ids,
-        calendar_events: &calendar_events,
+        facts: &facts,
+        filtered: request.sport.is_some() || description.is_some(),
         window: &window,
         wellness_for_end_date: wellness_for_end_date.as_ref(),
         fitness_context: &fitness_context,
@@ -333,7 +310,7 @@ pub async fn analyze_period_with_context(
         previous_snapshot,
     };
     metric_context.populate_load_metrics(&mut period_context);
-    metric_context.populate_power_metrics(&mut period_context);
+    let power = metric_context.populate_power_metrics(&mut period_context, &previous_period);
     metric_context.populate_consistency_and_guidance(&mut period_context);
 
     let weekly_hrs = period_context
@@ -342,7 +319,6 @@ pub async fn analyze_period_with_context(
         .as_ref()
         .map_or_default(|volume| volume.weekly_avg_hours);
     let period = period.into_iter().cloned().collect();
-    let previous_period = previous_period.into_iter().cloned().collect();
     let events = calendar_events.into_iter().cloned().collect();
     Ok(AnalyzeReport::Period(PeriodReport {
         start: request.start,
@@ -353,7 +329,8 @@ pub async fn analyze_period_with_context(
         requested: request.requested,
         fetched,
         period,
-        previous_period,
+        power,
+        facts: Box::new(facts),
         events,
         context: period_context,
         snapshot: period_snapshot,
@@ -404,6 +381,7 @@ mod tests {
             AnalysisWindow::new(start, end),
             None,
             None,
+            end.succ_opt().unwrap().and_hms_opt(0, 0, 0).unwrap(),
             &ExecutionContext::noop(),
         )
         .await
