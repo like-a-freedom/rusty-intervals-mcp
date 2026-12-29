@@ -1,6 +1,6 @@
 use super::{PlanInputs, events};
 use crate::content::date::parse_date;
-use crate::domains::events::preparation::{prepare_create_event, resolve_library_template};
+use crate::domains::events::preparation::{EventDraft, LibrarySource};
 use crate::domains::events::{validate_and_prepare_event, validation_error_to_string};
 use crate::domains::workout_validator::validate_workout_syntax;
 use crate::intents::{ContentBlock, IntentError};
@@ -9,7 +9,7 @@ use intervals_icu_client::{Event, IntervalsClient};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PlannedSession {
     /// Athlete-local date and time, YYYY-MM-DDTHH:MM:SS.
@@ -18,7 +18,11 @@ pub(super) struct PlannedSession {
     #[serde(skip_serializing_if = "Option::is_none")]
     sport: Option<String>,
     /// Set indoor or outdoor explicitly. Omit to keep the library or calendar default.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::intents::schema::optional_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     indoor: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     /// Workout title.
@@ -66,18 +70,14 @@ fn validate_targets(steps: &str) -> Result<(), IntentError> {
 }
 
 pub(super) async fn build_draft(
-    input: &Value,
     inputs: &PlanInputs,
     client: &dyn IntervalsClient,
-) -> Result<(Vec<Event>, Vec<Value>), IntentError> {
-    let needs_library = input
-        .get("sessions")
-        .and_then(Value::as_array)
-        .is_some_and(|sessions| {
-            sessions
-                .iter()
-                .any(|session| session.get("library_workout_id").is_some())
-        });
+) -> Result<(Vec<Event>, Vec<LibrarySource>), IntentError> {
+    let needs_library = inputs.sessions.as_ref().is_some_and(|sessions| {
+        sessions
+            .iter()
+            .any(|session| session.library_workout_id.is_some())
+    });
     let library = if needs_library {
         client.get_workout_library().await.map_err(|_| {
             IntentError::api("Could not read the selected workout library; no events were created.")
@@ -86,16 +86,14 @@ pub(super) async fn build_draft(
         Vec::new()
     };
     let mut sources = Vec::new();
-    let mut draft = if let Some(sessions) = input.get("sessions") {
-        let sessions: Vec<PlannedSession> = serde_json::from_value(sessions.clone())
-            .map_err(|error| IntentError::validation(format!("Invalid sessions: {error}")))?;
+    let mut draft = if let Some(sessions) = &inputs.sessions {
         if sessions.is_empty() {
             return Err(IntentError::validation(
                 "sessions must contain at least one agreed session.",
             ));
         }
         let mut events = Vec::with_capacity(sessions.len());
-        for (index, session) in sessions.into_iter().enumerate() {
+        for (index, session) in sessions.iter().enumerate() {
             if session
                 .estimated_load
                 .is_some_and(|load| !load.is_finite() || load < 0.0)
@@ -113,30 +111,20 @@ pub(super) async fn build_draft(
                     "Use local_start YYYY-MM-DDTHH:MM:SS.",
                 ));
             }
-            let mut request = json!({"new_date":session.local_start});
-            if let Some(indoor) = session.indoor {
-                request["new_indoor"] = json!(indoor);
+            let mut draft = EventDraft {
+                local_start: &session.local_start,
+                name: session.name.as_deref(),
+                sport: session.sport.as_deref(),
+                indoor: session.indoor,
+                description: session.steps_text.as_deref(),
+                duration_s: session.duration_s,
+                duration: None,
+                category: None,
+            };
+            if let Some(source) = draft.inherit(session.library_workout_id, &library)? {
+                sources.push(source);
             }
-            if let Some(name) = session.name {
-                request["new_name"] = json!(name);
-            }
-            if let Some(sport) = session.sport {
-                request["new_type"] = json!(sport);
-            }
-            if let Some(duration) = session.duration_s {
-                request["new_duration_s"] = json!(duration);
-            }
-            if let Some(steps) = session.steps_text {
-                request["new_description"] = json!(steps);
-            }
-            if let Some(id) = session.library_workout_id {
-                request["library_workout_id"] = json!(id);
-            }
-            let resolved = resolve_library_template(&request, &library)?;
-            if let Some(source) = resolved.get("_library_source") {
-                sources.push(source.clone());
-            }
-            let event = prepare_create_event(&resolved).map_err(|error| {
+            let event = draft.prepare().map_err(|error| {
                 IntentError::validation(format!(
                     "sessions[{index}] ({}): {error}",
                     session.local_start
@@ -187,13 +175,10 @@ pub(super) async fn build_draft(
                 }
                 event
             })
-            .collect()
+            .map(validate_and_prepare_event)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| IntentError::validation(validation_error_to_string(error)))?
     };
-    draft = draft
-        .into_iter()
-        .map(validate_and_prepare_event)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| IntentError::validation(validation_error_to_string(error)))?;
     draft.retain(|event| {
         event
             .start_date_local
@@ -201,9 +186,9 @@ pub(super) async fn build_draft(
             .and_then(|date| parse_date(date, "local_start").ok())
             .is_some_and(|date| date >= inputs.start_date && date <= inputs.end_date)
     });
-    if input
-        .get("sessions")
-        .and_then(Value::as_array)
+    if inputs
+        .sessions
+        .as_ref()
         .is_some_and(|sessions| sessions.len() != draft.len())
     {
         return Err(IntentError::validation(
@@ -229,23 +214,14 @@ pub(super) async fn build_draft(
 /// Weekly totals describe this draft only. Missing load estimates stay unknown.
 pub(super) fn review(
     events: &[Event],
-    input: &Value,
     bounds: &PlanInputs,
     context: &super::context::PlanningContext,
 ) -> Result<Value, IntentError> {
-    let prescriptions: BTreeMap<_, _> = input["sessions"]
-        .as_array()
-        .into_iter()
+    let prescriptions: BTreeMap<_, _> = bounds
+        .sessions
+        .iter()
         .flatten()
-        .filter_map(|s| {
-            Some((
-                s["local_start"]
-                    .as_str()?
-                    .parse::<chrono::NaiveDateTime>()
-                    .ok()?,
-                s,
-            ))
-        })
+        .filter_map(|s| Some((s.local_start.parse::<chrono::NaiveDateTime>().ok()?, s)))
         .collect();
     let mut occupied: BTreeSet<_> = context
         .past_events
@@ -277,12 +253,12 @@ pub(super) fn review(
             .entry((week.year(), week.week()))
             .or_insert((0i64, Some(0.0)));
         entry.0 += event.moving_time.unwrap_or_default();
-        let session = prescriptions.get(&start).copied().unwrap_or(&Value::Null);
+        let session = prescriptions.get(&start);
         entry.1 = entry
             .1
-            .zip(session["estimated_load"].as_f64())
+            .zip(session.and_then(|s| s.estimated_load))
             .map(|(sum, load)| sum + load);
-        if session["key_session"] == true {
+        if session.is_some_and(|s| s.key_session == Some(true)) {
             key_starts.push(start);
             if event
                 .description
@@ -292,8 +268,8 @@ pub(super) fn review(
                 missing_instructions.push(&event.start_date_local);
             }
         }
-        if let Some(source) = session["threshold_source"]
-            .as_str()
+        if let Some(source) = session
+            .and_then(|s| s.threshold_source.as_deref())
             .filter(|s| !s.trim().is_empty())
         {
             sources.push(json!({"local_start":event.start_date_local,"source":source}));

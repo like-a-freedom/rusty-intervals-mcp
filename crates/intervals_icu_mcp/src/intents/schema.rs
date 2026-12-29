@@ -14,6 +14,15 @@
 use schemars::{JsonSchema, schema_for};
 use serde_json::{Map, Value};
 
+/// With `serde(default)`, only an omitted field is None. A supplied value must match T.
+pub(crate) fn optional_non_null<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 /// Decode the schema DTO before domain validation, retaining extension fields
 /// used by existing domain parsers and applying the DTO's defaults once.
 pub(crate) fn decode_input<T: serde::de::DeserializeOwned + serde::Serialize>(

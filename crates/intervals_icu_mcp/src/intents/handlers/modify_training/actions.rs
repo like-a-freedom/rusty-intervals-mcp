@@ -9,9 +9,7 @@
 
 use crate::content::ExecutionContext;
 use crate::content::date::{parse_date, validate_date_range};
-use crate::domains::events::preparation::{
-    parse_duration_to_seconds, prepare_create_event, resolve_library_template,
-};
+use crate::domains::events::preparation::parse_duration_to_seconds;
 use crate::domains::workout_validator::{format_duration_short, validate_workout_description};
 use crate::intents::idempotency::rejected_before_dispatch;
 use crate::intents::{ContentBlock, IntentError, IntentOutput, OutputMetadata};
@@ -23,11 +21,12 @@ use super::TargetScope;
 
 mod modify;
 
-fn render_workout_validation(input: &Value) -> Option<ContentBlock> {
-    let description = input.get("new_description").and_then(Value::as_str)?;
-    let expected_seconds = input
-        .get("new_duration")
-        .and_then(Value::as_str)
+fn render_workout_validation(
+    description: Option<&str>,
+    duration: Option<&str>,
+) -> Option<ContentBlock> {
+    let description = description?;
+    let expected_seconds = duration
         .and_then(|duration| parse_duration_to_seconds(duration).ok())
         .map(|seconds| seconds as u32);
     let validation = validate_workout_description(description, expected_seconds);
@@ -125,9 +124,10 @@ impl super::ModifyTrainingHandler {
         &self,
         input: &Value,
         client: &dyn IntervalsClient,
-        dry_run: bool,
+        parsed: &super::ModifyTrainingInput,
     ) -> Result<IntentOutput, IntentError> {
-        let library = if input.get("library_workout_id").is_some() {
+        let dry_run = parsed.dry_run;
+        let library = if parsed.library_workout_id.is_some() {
             client
                 .get_workout_library()
                 .await
@@ -140,19 +140,13 @@ impl super::ModifyTrainingHandler {
         } else {
             Vec::new()
         };
-        let resolved =
-            resolve_library_template(input, &library).map_err(rejected_before_dispatch)?;
-        let input = &resolved;
-        let new_event = prepare_create_event(input).map_err(rejected_before_dispatch)?;
-        let new_date = input
-            .get("new_date")
-            .or_else(|| input.get("target_date"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let new_name = input
-            .get("new_name")
-            .and_then(Value::as_str)
-            .unwrap_or("New Workout");
+        let mut draft = parsed.event_draft().map_err(rejected_before_dispatch)?;
+        let source = draft
+            .inherit(parsed.library_workout_id, &library)
+            .map_err(rejected_before_dispatch)?;
+        let new_date = draft.local_start;
+        let new_event = draft.prepare().map_err(rejected_before_dispatch)?;
+        let new_name = &new_event.name;
         let new_duration = new_event
             .moving_time
             .map(|seconds| format!("{seconds} seconds"))
@@ -169,7 +163,10 @@ impl super::ModifyTrainingHandler {
             mode, new_name, new_date, new_duration
         )));
 
-        content.extend(render_workout_validation(input));
+        content.extend(render_workout_validation(
+            new_event.description.as_deref(),
+            parsed.new_duration.as_deref(),
+        ));
 
         let suggestions = if dry_run {
             vec![
@@ -205,11 +202,11 @@ impl super::ModifyTrainingHandler {
                 ]),
                 ..Default::default()
             });
-        if let Some(source) = input.get("_library_source") {
+        if let Some(source) = &source {
             output
                 .metadata
                 .extra
-                .insert("library_source".into(), source.clone());
+                .insert("library_source".into(), serde_json::json!(source));
         }
         if dry_run || input.get("preview_id").is_some() || input.get("library_workout_id").is_some()
         {
@@ -217,7 +214,7 @@ impl super::ModifyTrainingHandler {
             preview.metadata.events_created = Some(0);
             if let Some(preview) = crate::intents::preview::guard(
                 input,
-                &serde_json::json!({"event":new_event}),
+                &serde_json::json!({"event":new_event, "library_source":source}),
                 preview,
             )? {
                 return Ok(preview);

@@ -344,7 +344,10 @@ fn render_preview(
         ));
     }
 
-    content.extend(super::render_workout_validation(input));
+    content.extend(super::render_workout_validation(
+        input["new_description"].as_str(),
+        input["new_duration"].as_str(),
+    ));
     content
 }
 

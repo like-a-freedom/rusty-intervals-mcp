@@ -1,6 +1,6 @@
 use crate::content::ExecutionContext;
 use crate::domains::events::normalize_event_start;
-use crate::domains::events::preparation::{parse_duration_to_seconds, prepare_create_event};
+use crate::domains::events::preparation::{EventDraft, parse_duration_to_seconds};
 use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput};
 use async_trait::async_trait;
 use chrono::NaiveDate;
@@ -31,13 +31,11 @@ impl ModifyTrainingHandler {
     }
 
     pub(crate) fn validate_before_write(input: &Value) -> Result<(), IntentError> {
-        let input = crate::intents::schema::decode_input::<ModifyTrainingInput>(input.clone())?;
-        let input = &input;
-        let action = input
-            .get("action")
-            .and_then(Value::as_str)
-            .ok_or_else(|| IntentError::validation("Missing required field: action"))?;
-        if (matches!(action, "modify" | "delete") || input.get("library_workout_id").is_some())
+        let parsed = ModifyTrainingInput::parse(input)?;
+        if (matches!(
+            parsed.action,
+            ModifyTrainingAction::Modify | ModifyTrainingAction::Delete
+        ) || input.get("library_workout_id").is_some())
             && input
                 .get("preview_id")
                 .and_then(Value::as_str)
@@ -47,35 +45,21 @@ impl ModifyTrainingHandler {
                 "Preview required before writing. Run dry_run=true, then pass preview_id with the same arguments and idempotency_token.",
             ));
         }
-        match action {
-            "modify" => {
+        match parsed.action {
+            ModifyTrainingAction::Modify => {
                 Self::resolve_target_scope(input)?;
                 Self::build_update_fields(input)?;
             }
-            "delete" => {
+            ModifyTrainingAction::Delete => {
                 Self::resolve_target_scope(input)?;
             }
-            "create" => {
-                if let Some(id) = input.get("library_workout_id") {
-                    if !id.as_i64().is_some_and(|id| id > 0) {
-                        return Err(IntentError::validation(
-                            "library_workout_id must be a positive library item ID.",
-                        ));
-                    }
-                    let mut local = input.clone();
-                    if local.get("new_type").is_none() {
-                        local["new_type"] = serde_json::json!("LibraryTemplate");
-                    }
-                    prepare_create_event(&local)?;
-                } else {
-                    prepare_create_event(input)?;
+            ModifyTrainingAction::Create => {
+                let mut draft = parsed.event_draft()?;
+                if parsed.library_workout_id.is_some() && draft.sport.is_none() {
+                    // The actual sport is resolved and checked again after the library read.
+                    draft.sport = Some("LibraryTemplate");
                 }
-            }
-            _ => {
-                return Err(IntentError::validation(format!(
-                    "Invalid action: {}. Must be 'modify', 'create', or 'delete'",
-                    action
-                )));
+                draft.prepare()?;
             }
         }
         Ok(())
@@ -286,8 +270,12 @@ struct ModifyTrainingInput {
     /// Range end for batch operations
     #[serde(skip_serializing_if = "Option::is_none")]
     target_date_to: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     /// Destination local date or date-time.
+    #[serde(
+        default,
+        deserialize_with = "crate::intents::schema::optional_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     new_date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     /// Calendar title.
@@ -296,7 +284,11 @@ struct ModifyTrainingInput {
     /// Full replacement. Keep the timed steps and append coach notes as plain text.
     new_description: Option<String>,
     /// Set true for indoor or false for outdoor. Omit to keep the current or template setting.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::intents::schema::optional_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     new_indoor: Option<bool>,
     /// New duration (e.g., '1:30')
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -317,6 +309,42 @@ struct ModifyTrainingInput {
     #[serde(default)]
     #[schemars(required)]
     idempotency_token: String,
+}
+
+impl ModifyTrainingInput {
+    fn parse(input: &Value) -> Result<Self, IntentError> {
+        let parsed: Self = serde_json::from_value(input.clone()).map_err(|error| {
+            IntentError::validation(format!("Invalid action or input: {error}"))
+        })?;
+        if input.get("library_workout_id").is_some()
+            && parsed.library_workout_id.is_none_or(|id| id <= 0)
+        {
+            return Err(IntentError::validation(
+                "library_workout_id must be a positive library item ID.",
+            ));
+        }
+        Ok(parsed)
+    }
+
+    fn event_draft(&self) -> Result<EventDraft<'_>, IntentError> {
+        let local_start = self
+            .new_date
+            .as_deref()
+            .or(self.target_date.as_deref())
+            .ok_or_else(|| {
+                IntentError::validation("Missing required field for create: new_date")
+            })?;
+        Ok(EventDraft {
+            local_start,
+            category: self.new_category.as_deref(),
+            name: self.new_name.as_deref(),
+            sport: self.new_type.as_deref(),
+            indoor: self.new_indoor,
+            description: self.new_description.as_deref(),
+            duration: self.new_duration.as_deref(),
+            duration_s: self.new_duration_s,
+        })
+    }
 }
 
 #[async_trait]
@@ -364,32 +392,19 @@ impl IntentHandler for ModifyTrainingHandler {
         _cache: Option<&IdempotencyCache>,
         ctx: &ExecutionContext,
     ) -> Result<IntentOutput, IntentError> {
-        let input = crate::intents::schema::decode_input::<ModifyTrainingInput>(input).map_err(
-            |error| IntentError::validation(format!("Invalid action or input: {error}")),
-        )?;
-        let action = input
-            .get("action")
-            .and_then(Value::as_str)
-            .ok_or_else(|| IntentError::validation("Missing required field: action"))?;
-        let dry_run = input
-            .get("dry_run")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        match action {
-            "modify" => {
-                self.modify_training_with_context(&input, client.as_ref(), dry_run, ctx)
+        let parsed = ModifyTrainingInput::parse(&input)?;
+        match parsed.action {
+            ModifyTrainingAction::Modify => {
+                self.modify_training_with_context(&input, client.as_ref(), parsed.dry_run, ctx)
                     .await
             }
-            "create" => self.create_training(&input, client.as_ref(), dry_run).await,
-            "delete" => {
-                self.delete_training_with_context(&input, client.as_ref(), dry_run, ctx)
+            ModifyTrainingAction::Create => {
+                self.create_training(&input, client.as_ref(), &parsed).await
+            }
+            ModifyTrainingAction::Delete => {
+                self.delete_training_with_context(&input, client.as_ref(), parsed.dry_run, ctx)
                     .await
             }
-            _ => Err(IntentError::validation(format!(
-                "Invalid action: {}. Must be 'modify', 'create', or 'delete'",
-                action
-            ))),
         }
     }
 

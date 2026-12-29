@@ -1,6 +1,38 @@
 use super::*;
 
 #[tokio::test]
+async fn null_sessions_cannot_select_generated_training_instead() {
+    let result = PlanTrainingHandler::new()
+        .execute(
+            json!({
+                "period_start":"2027-02-01","period_end":"2027-02-07","adaptive":false,
+                "dry_run":true,"idempotency_token":"null-sessions","sessions":null
+            }),
+            Arc::new(MockIntervalsClient::builder()),
+            None,
+        )
+        .await;
+    std::assert_matches!(result, Err(IntentError::ValidationError(_)));
+}
+
+#[tokio::test]
+async fn null_indoor_is_not_a_valid_planned_session_flag() {
+    let result = PlanTrainingHandler::new()
+        .execute(
+            json!({
+                "period_start":"2027-02-01","period_end":"2027-02-07","adaptive":false,
+                "dry_run":true,"idempotency_token":"null-indoor",
+                "sessions":[{"local_start":"2027-02-02T18:00:00","name":"Ride","sport":"Ride",
+                    "indoor":null,"duration_s":2700}]
+            }),
+            Arc::new(MockIntervalsClient::builder()),
+            None,
+        )
+        .await;
+    std::assert_matches!(result, Err(IntentError::ValidationError(_)));
+}
+
+#[tokio::test]
 async fn block_preview_never_places_a_workout_on_a_protected_race_date() {
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
         indoor: None,

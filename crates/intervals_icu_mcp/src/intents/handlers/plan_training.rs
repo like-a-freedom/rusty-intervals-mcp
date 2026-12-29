@@ -83,32 +83,19 @@ impl PlanTrainingHandler {
     /// `PlanInputs` value or an `IntentError::validation` describing the
     /// first problem found.
     fn parse_plan_inputs(input: &Value) -> Result<PlanInputs, IntentError> {
-        let input = crate::intents::schema::decode_input::<PlanTrainingInput>(input.clone())?;
-        let period_start = input
-            .get("period_start")
-            .and_then(Value::as_str)
-            .ok_or_else(|| IntentError::validation("Missing required field: period_start"))?;
-        let period_end = input
-            .get("period_end")
-            .and_then(Value::as_str)
-            .ok_or_else(|| IntentError::validation("Missing required field: period_end"))?;
-        let focus = TrainingFocus::parse(input.get("focus").and_then(Value::as_str));
-        let max_hours = input
-            .get("max_hours_per_week")
-            .and_then(Value::as_f64)
-            .unwrap_or(10.0);
+        let request: PlanTrainingInput = serde_json::from_value(input.clone())
+            .map_err(|error| IntentError::validation(error.to_string()))?;
+        if input.get("sessions").is_some() && request.sessions.is_none() {
+            return Err(IntentError::validation("sessions must be an array."));
+        }
+        let max_hours = request.max_hours_per_week.unwrap_or(10.0);
         if !max_hours.is_finite() || !(0.0..=168.0).contains(&max_hours) || max_hours == 0.0 {
             return Err(IntentError::validation(
                 "max_hours_per_week must be positive and no greater than 168.",
             ));
         }
-        let adaptive = input
-            .get("adaptive")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-
-        let start_date = parse_date(period_start, "period_start")?;
-        let end_date = parse_date(period_end, "period_end")?;
+        let start_date = parse_date(&request.period_start, "period_start")?;
+        let end_date = parse_date(&request.period_end, "period_end")?;
 
         // The draft includes every calendar date, including days without a session.
         validate_date_range(&start_date, &end_date, Some(365))?;
@@ -116,20 +103,24 @@ impl PlanTrainingHandler {
         let weeks: u32 = u32::try_from((end_date - start_date).num_days() / 7 + 1).unwrap_or(0);
 
         Ok(PlanInputs {
-            period_start: period_start.to_string(),
-            period_end: period_end.to_string(),
+            period_start: request.period_start,
+            period_end: request.period_end,
+            sessions: request.sessions,
             start_date,
             end_date,
-            focus,
+            focus: request.focus.unwrap_or(TrainingFocus::AerobicBase),
             max_hours,
-            adaptive,
+            adaptive: request.adaptive,
             weeks,
         })
     }
 }
 
 #[must_use]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
 enum TrainingFocus {
     AerobicBase,
     Intensity,
@@ -139,16 +130,6 @@ enum TrainingFocus {
 }
 
 impl TrainingFocus {
-    fn parse(value: Option<&str>) -> Self {
-        match value.unwrap_or("aerobic_base") {
-            "intensity" => Self::Intensity,
-            "specific" => Self::Specific,
-            "taper" => Self::Taper,
-            "recovery" => Self::Recovery,
-            _ => Self::AerobicBase,
-        }
-    }
-
     #[must_use]
     fn as_str(self) -> &'static str {
         match self {
@@ -159,16 +140,6 @@ impl TrainingFocus {
             Self::Recovery => "recovery",
         }
     }
-}
-
-#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum PlanFocusInput {
-    AerobicBase,
-    Intensity,
-    Specific,
-    Taper,
-    Recovery,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
@@ -192,7 +163,7 @@ struct PlanTrainingInput {
     period_end: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     /// Running template emphasis.
-    focus: Option<PlanFocusInput>,
+    focus: Option<TrainingFocus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     /// Race label for the template report.
     target_race: Option<String>,
@@ -264,18 +235,16 @@ impl IntentHandler for PlanTrainingHandler {
         _cache: Option<&IdempotencyCache>,
         ctx: &ExecutionContext,
     ) -> Result<IntentOutput, IntentError> {
-        let input = crate::intents::schema::decode_input::<PlanTrainingInput>(input)?;
         let inputs = Self::parse_plan_inputs(&input)?;
         ctx.report_progress(0.0, Some(2.0), Some("Loading athlete planning context"))
             .await;
-        let (draft, library_sources) = draft::build_draft(&input, &inputs, client.as_ref())
+        let (draft, library_sources) = draft::build_draft(&inputs, client.as_ref())
             .await
             .map_err(rejected_before_dispatch)?;
         let context = context::load_planning_context(client.as_ref(), &inputs)
             .await
             .map_err(rejected_before_dispatch)?;
-        let facts =
-            draft::review(&draft, &input, &inputs, &context).map_err(rejected_before_dispatch)?;
+        let facts = draft::review(&draft, &inputs, &context).map_err(rejected_before_dispatch)?;
         let mut calendar = context.past_events.clone();
         calendar.sort_by(|left, right| left.id.cmp(&right.id));
         let snapshot = serde_json::json!({"calendar": calendar, "draft": draft, "library_sources":library_sources});
@@ -285,7 +254,7 @@ impl IntentHandler for PlanTrainingHandler {
         let conflicts = schedule::detect_schedule_conflicts(
             &context,
             &draft,
-            input.get("sessions").is_some(),
+            inputs.sessions.is_some(),
             inputs.start_date,
             inputs.end_date,
         );
@@ -317,7 +286,7 @@ impl IntentHandler for PlanTrainingHandler {
         let (phases, structure) =
             report::build_periodization(inputs.weeks, inputs.focus, inputs.max_hours);
         let target_race = input.get("target_race").and_then(|race| race.as_str());
-        let mut content = if input.get("sessions").is_some() {
+        let mut content = if inputs.sessions.is_some() {
             vec![crate::content::ContentBlock::markdown(
                 "Training Plan: exact agreed sessions. Load forecast is unavailable without session-specific loads.",
             )]
@@ -331,7 +300,7 @@ impl IntentHandler for PlanTrainingHandler {
                 target_race,
             })
         };
-        if input["include_table"] == true || input.get("sessions").is_none() {
+        if input["include_table"] == true || inputs.sessions.is_none() {
             content.extend(draft::render_draft(&draft));
         } else if draft
             .iter()
@@ -365,7 +334,7 @@ impl IntentHandler for PlanTrainingHandler {
                 .await?;
         content.extend(created.content);
 
-        let suggestions = if input.get("sessions").is_some() {
+        let suggestions = if inputs.sessions.is_some() {
             Vec::new()
         } else {
             report::build_plan_suggestions(&inputs, &context, &phases)
@@ -376,7 +345,7 @@ impl IntentHandler for PlanTrainingHandler {
             .is_some_and(|s| s == "verified");
         let next_actions = if !verified {
             vec!["Inspect mismatches before further changes. Do not retry creation.".into()]
-        } else if input.get("sessions").is_some() {
+        } else if inputs.sessions.is_some() {
             vec![]
         } else {
             report::build_plan_next_actions(created.count)
@@ -396,7 +365,7 @@ impl IntentHandler for PlanTrainingHandler {
                 ]),
                 ..Default::default()
             });
-        if verified && input.get("sessions").is_some() && input["include_table"] != true {
+        if verified && inputs.sessions.is_some() && input["include_table"] != true {
             output.metadata.extra.remove("changes");
         }
         output.metadata.extra.extend(created.verification);
@@ -427,6 +396,7 @@ impl IntentHandler for PlanTrainingHandler {
 #[must_use]
 #[derive(Clone, Debug)]
 struct PlanInputs {
+    sessions: Option<Vec<draft::PlannedSession>>,
     period_start: String,
     period_end: String,
     start_date: chrono::NaiveDate,

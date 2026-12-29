@@ -296,6 +296,26 @@ async fn duplicate_library_workout_ids_are_ambiguous() {
 }
 
 #[tokio::test]
+async fn null_indoor_cannot_mask_the_library_setting() {
+    let mut client = MockIntervalsClient::builder();
+    client.workout_library = serde_json::from_value(json!([{
+        "id":27,"name":"Ride","type":"Ride","indoor":true,"moving_time":2700
+    }]))
+    .unwrap();
+    let result = ModifyTrainingHandler::new()
+        .execute(
+            json!({
+                "action":"create","new_date":"2027-02-02T18:00:00","library_workout_id":27,
+                "new_indoor":null,"dry_run":true,"idempotency_token":"null-indoor"
+            }),
+            Arc::new(client),
+            None,
+        )
+        .await;
+    std::assert_matches!(result, Err(IntentError::ValidationError(_)));
+}
+
+#[tokio::test]
 async fn indoor_template_is_bound_to_preview_even_when_overridden() {
     let library = |indoor: bool| {
         let mut client = MockIntervalsClient::builder();
@@ -1731,6 +1751,24 @@ async fn test_create_training_missing_date() {
     let result = handler.execute_confirmed(input, client, None).await;
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("new_date"));
+}
+
+#[tokio::test]
+async fn null_new_date_must_not_create_an_event_on_target_date() {
+    let client = Arc::new(MockIntervalsClient::builder());
+    let observations = client.observations();
+    let result = ModifyTrainingHandler::new()
+        .execute(
+            json!({
+                "action":"create","new_date":null,"target_date":"2027-02-02",
+                "new_type":"Ride","idempotency_token":"null-date"
+            }),
+            client,
+            None,
+        )
+        .await;
+    assert!(observations.persisted_events.lock().unwrap().is_empty());
+    std::assert_matches!(result, Err(IntentError::ValidationError(_)));
 }
 
 #[tokio::test]
