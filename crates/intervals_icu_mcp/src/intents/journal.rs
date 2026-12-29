@@ -59,7 +59,39 @@ pub(crate) enum Reservation {
 
 pub(super) struct OperationStatus {
     pub state: String,
-    pub partial_activity: Option<String>,
+    pub partial: Option<PartialWrite>,
+}
+
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) enum PartialWrite {
+    Annotation(String),
+    CalendarV1 {
+        accepted: Vec<String>,
+        unknown: Vec<String>,
+        not_sent: Vec<String>,
+    },
+}
+
+impl PartialWrite {
+    // Schema v3 originally stored a bare activity ID. Keep its encoding unchanged.
+    fn encode(&self) -> Result<Vec<u8>, OperationJournalError> {
+        match self {
+            Self::Annotation(id) => Ok(id.as_bytes().to_vec()),
+            Self::CalendarV1 { .. } => {
+                serde_json::to_vec(self).map_err(|_| OperationJournalError::InvalidResult)
+            }
+        }
+    }
+
+    fn decode(bytes: Vec<u8>) -> Result<Self, OperationJournalError> {
+        if bytes.starts_with(b"{") {
+            serde_json::from_slice(&bytes).map_err(|_| OperationJournalError::InvalidResult)
+        } else {
+            String::from_utf8(bytes)
+                .map(Self::Annotation)
+                .map_err(|_| OperationJournalError::InvalidResult)
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -98,18 +130,14 @@ impl OperationJournal {
         let Some((state, nonce, ciphertext)) = row else {
             return Ok(None);
         };
-        let partial_activity = match (nonce, ciphertext) {
-            (Some(n), Some(c)) if state == "unknown" => Some(
-                String::from_utf8(self.store.decrypt(&key, &n, &c)?)
-                    .map_err(|_| OperationJournalError::InvalidResult)?,
-            ),
+        let partial = match (nonce, ciphertext) {
+            (Some(n), Some(c)) if state == "unknown" => {
+                Some(PartialWrite::decode(self.store.decrypt(&key, &n, &c)?)?)
+            }
             (None, None) => None,
             _ => return Err(OperationJournalError::InvalidResult),
         };
-        Ok(Some(OperationStatus {
-            state,
-            partial_activity,
-        }))
+        Ok(Some(OperationStatus { state, partial }))
     }
 
     pub(crate) async fn reserve(
@@ -285,6 +313,29 @@ impl OperationJournal {
         }
     }
 
+    /// Discard only the caller's active reservation after a proven pre-dispatch failure.
+    pub(super) async fn release_unsent(
+        &self,
+        token: &str,
+        fingerprint: &str,
+        owner: Option<&str>,
+    ) -> Result<(), OperationJournalError> {
+        let scope_hash = digest(SCOPE_HASH_DOMAIN, token.as_bytes());
+        let fingerprint_hash = digest(FINGERPRINT_HASH_DOMAIN, fingerprint.as_bytes());
+        let owner_hash = owner.map(|value| digest(OWNER_HASH_DOMAIN, value.as_bytes()).to_vec());
+        self.store.run(move |db| {
+            let removed = db.execute(
+                "DELETE FROM idempotency_operations
+                 WHERE scope_hash = ?1 AND fingerprint_hash = ?2 AND owner_hash IS ?3 AND state = 'active'",
+                params![scope_hash.as_slice(), fingerprint_hash.as_slice(), owner_hash],
+            )?;
+            (removed == 1).ok_or(StateStoreError::InvalidTransition)
+        }).await.map_err(|error| {
+            metrics::record_operation_journal_error();
+            OperationJournalError::Store(error)
+        })
+    }
+
     pub(crate) async fn mark_unknown(
         &self,
         token: &str,
@@ -299,14 +350,16 @@ impl OperationJournal {
         token: &str,
         fingerprint: &str,
         owner: Option<&str>,
-        partial_activity: Option<&str>,
+        partial: Option<&PartialWrite>,
     ) -> Result<(), OperationJournalError> {
         let scope_hash = digest(SCOPE_HASH_DOMAIN, token.as_bytes());
         let fingerprint_hash = digest(FINGERPRINT_HASH_DOMAIN, fingerprint.as_bytes());
         let owner_hash = owner.map(|value| digest(OWNER_HASH_DOMAIN, value.as_bytes()).to_vec());
 
-        let (nonce, ciphertext) = partial_activity
-            .map(|id| self.store.encrypt(&scope_hash, id.as_bytes()))
+        let (nonce, ciphertext) = partial
+            .map(PartialWrite::encode)
+            .transpose()?
+            .map(|bytes| self.store.encrypt(&scope_hash, &bytes))
             .transpose()?
             .unzip();
         self.store
@@ -452,6 +505,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_an_exact_active_reservation_can_be_released() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = StateStore::open(directory.path().join("operations.sqlite3"), [3; 32]).unwrap();
+        let journal = OperationJournal::new(store);
+        let reserve = || journal.reserve("key", "body", Some("alice"), Some("tenant"), None);
+        reserve().await.unwrap();
+        for (fingerprint, owner) in [
+            ("other", Some("alice")),
+            ("body", None),
+            ("body", Some("bob")),
+        ] {
+            assert!(
+                journal
+                    .release_unsent("key", fingerprint, owner)
+                    .await
+                    .is_err()
+            );
+        }
+        journal
+            .release_unsent("key", "body", Some("alice"))
+            .await
+            .unwrap();
+        assert!(matches!(reserve().await, Ok(Reservation::Reserved)));
+        journal
+            .mark_unknown("key", "body", Some("alice"))
+            .await
+            .unwrap();
+        assert!(
+            journal
+                .release_unsent("key", "body", Some("alice"))
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            reserve().await,
+            Err(OperationJournalError::UnknownOutcome)
+        ));
+    }
+
+    #[tokio::test]
     async fn partial_annotation_is_private_to_the_original_owner() {
         let directory = tempfile::tempdir().unwrap();
         let store = StateStore::open(directory.path().join("operations.sqlite3"), [3; 32]).unwrap();
@@ -461,14 +554,22 @@ mod tests {
             .await
             .unwrap();
         journal
-            .record_uncertain("key", "body", Some("alice"), Some("i7001"))
+            .record_uncertain(
+                "key",
+                "body",
+                Some("alice"),
+                Some(&PartialWrite::Annotation("i7001".into())),
+            )
             .await
             .unwrap();
         for other in [None, Some("bob")] {
             assert!(journal.status("key", other).await.unwrap().is_none());
         }
         let status = journal.status("key", Some("alice")).await.unwrap().unwrap();
-        assert_eq!(status.partial_activity.as_deref(), Some("i7001"));
+        assert_eq!(
+            status.partial,
+            Some(PartialWrite::Annotation("i7001".into()))
+        );
         assert_eq!(status.state, "unknown");
         store
             .run(|db| {

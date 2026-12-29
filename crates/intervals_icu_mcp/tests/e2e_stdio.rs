@@ -473,6 +473,423 @@ async fn stdio_journals_plan_writes_before_reading_optional_assignment_context()
     service.cancel().await.unwrap();
 }
 
+fn operation_call(name: &'static str, args: serde_json::Value) -> CallToolRequestParams {
+    CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone())
+}
+
+fn operation_status_call(token: &str) -> CallToolRequestParams {
+    operation_call(
+        "manage_profile",
+        json!({"action":"operation_status","idempotency_token":token}),
+    )
+}
+
+#[tokio::test]
+async fn stdio_local_and_preview_rejections_stay_unsent_across_restart() {
+    let state = tempfile::tempdir().unwrap();
+    let db = state.path().join("previews.sqlite3");
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/sport-settings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id":12,"types":[]},{"id":13,"types":["Ride"]}
+        ])))
+        .expect(2)
+        .mount(&upstream)
+        .await;
+    let launch = || TokioChildProcess::new(stdio_command(&db, &upstream.uri(), "i111")).unwrap();
+    let service = ().serve(launch()).await.unwrap();
+    let mut keys = Vec::new();
+    for (name, mut args, reason) in [
+        (
+            "annotate_activity",
+            json!({"activity_id":"i101","note":"Coach note","utc_offset_minutes":180}),
+            "utc_offset_minutes",
+        ),
+        (
+            "modify_training",
+            json!({"action":"create","new_date":"2027-02-02","new_type":"Run","preview_id":null}),
+            "Preview required",
+        ),
+        (
+            "manage_profile",
+            json!({"action":"update_thresholds","new_aet_hr":130,"new_lt_hr":160,"apply_to_activities":false,"sport_settings_id":12}),
+            "no sport type",
+        ),
+        (
+            "manage_profile",
+            json!({"action":"update_thresholds","new_aet_hr":130,"new_lt_hr":160,"apply_to_activities":false,"sport_type":"Ride"}),
+            "Preview required",
+        ),
+    ] {
+        let token = format!("preflight-{}", keys.len());
+        args["idempotency_token"] = json!(token);
+        let out = service.call_tool(operation_call(name, args)).await.unwrap();
+        assert_eq!(out.is_error, Some(true));
+        let error = out.structured_content.unwrap();
+        assert!(
+            error["message"].as_str().unwrap().contains(reason),
+            "{error}"
+        );
+        keys.push(token);
+    }
+    service.cancel().await.unwrap();
+    let service = ().serve(launch()).await.unwrap();
+    let mut states = Vec::new();
+    for token in keys {
+        let out = service
+            .call_tool(operation_status_call(&token))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        states.push(out["metadata"]["state"].clone());
+    }
+    service.cancel().await.unwrap();
+    let requests = upstream.received_requests().await.unwrap();
+    assert!(requests.iter().all(|r| r.method.as_str() == "GET"));
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.url.path().ends_with("/sport-settings"))
+            .count(),
+        2
+    );
+    assert_eq!(states, vec![json!("unavailable"); 4]);
+}
+
+#[tokio::test]
+async fn stdio_preflight_validation_after_read_does_not_consume_the_token() {
+    let state = tempfile::tempdir().unwrap();
+    let upstream = MockServer::start().await;
+    for (route, body) in [
+        (
+            "athlete/i111/events/101",
+            json!({"id":101,"name":"Ride","category":"WORKOUT","start_date_local":"2999-01-01"}),
+        ),
+        ("athlete/i111/gear", json!([])),
+        (
+            "athlete/i111/activities/i101",
+            json!([{"id":"i101","type":"Ride","name":"Ride","start_date_local":"2026-02-02T10:00:00","source":"STRAVA"}]),
+        ),
+        (
+            "athlete/i111/wellness/2026-02-02",
+            json!({"id":"2026-01-01"}),
+        ),
+        (
+            "activity/i101",
+            json!({"id":"i101","type":"Ride","name":"Ride","source":"STRAVA","start_date_local":"2026-02-02T10:00:00"}),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/{route}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&upstream)
+            .await;
+    }
+    let service = ()
+        .serve(
+            TokioChildProcess::new(stdio_command(
+                &state.path().join("validation.sqlite3"),
+                &upstream.uri(),
+                "i111",
+            ))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut states = Vec::new();
+    for (name, mut args) in [
+        (
+            "annotate_activity",
+            json!({"mark_done_event_id":101,"preview_id":"test"}),
+        ),
+        (
+            "modify_training",
+            json!({"action":"modify","target_event_ids":["101"],"shift_days":i64::MAX,"preview_id":"test"}),
+        ),
+        (
+            "manage_gear",
+            json!({"action":"retire","gear_name":"Unlisted"}),
+        ),
+        (
+            "manage_profile",
+            json!({"action":"update_wellness","date":"2026-02-02","wellness":{"comments":"Synthetic note"},"preview_id":"test"}),
+        ),
+        (
+            "annotate_activity",
+            json!({"activity_id":"i101","note":"Coach note","target":"description"}),
+        ),
+    ] {
+        let token = format!("rejection-{}", states.len());
+        args["idempotency_token"] = json!(token);
+        let before = upstream.received_requests().await.unwrap().len();
+        let response = service.call_tool(operation_call(name, args)).await.unwrap();
+        assert_eq!(response.is_error, Some(true), "{response:?}");
+        assert_eq!(
+            response.structured_content.as_ref().unwrap()["error"],
+            "invalid_input",
+            "{name} {response:?}"
+        );
+        assert!(
+            upstream.received_requests().await.unwrap().len() > before,
+            "{response:?}"
+        );
+        let status = service
+            .call_tool(operation_status_call(&token))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        states.push(status["metadata"]["state"].clone());
+    }
+    service.cancel().await.unwrap();
+    assert!(
+        upstream
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.method.as_str() == "GET")
+    );
+    assert_eq!(states, vec![json!("unavailable"); 5]);
+}
+
+#[tokio::test]
+async fn stdio_failed_calendar_preflight_reads_do_not_poison_tokens() {
+    let state = tempfile::tempdir().unwrap();
+    let db = state.path().join("preparation.sqlite3");
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&upstream)
+        .await;
+    let service =
+        ().serve(TokioChildProcess::new(stdio_command(&db, &upstream.uri(), "i111")).unwrap())
+            .await
+            .unwrap();
+    let mut states = Vec::new();
+    for (name, mut args) in [
+        (
+            "modify_training",
+            json!({"action":"modify","target_event_ids":["101"],"new_name":"Test"}),
+        ),
+        (
+            "modify_training",
+            json!({"action":"delete","target_event_ids":["101"]}),
+        ),
+        (
+            "plan_training",
+            json!({"adaptive":false,"sessions":[{"local_start":"2027-02-02T18:00:00","sport":"Ride","name":"Ride","duration_s":2700}]}),
+        ),
+        ("annotate_activity", json!({"mark_done_event_id":101})),
+        (
+            "manage_profile",
+            json!({"action":"update_wellness","date":"2026-02-02","wellness":{"comments":"Synthetic note"}}),
+        ),
+        (
+            "manage_gear",
+            json!({"action":"retire","gear_name":"Road shoes"}),
+        ),
+    ] {
+        let token = format!("preparation-{}", states.len());
+        args["idempotency_token"] = json!(token);
+        if name != "manage_gear" {
+            args["preview_id"] = json!("unavailable");
+            args["dry_run"] = json!(false);
+        }
+        let calls = upstream.received_requests().await.unwrap().len();
+        let response = service.call_tool(operation_call(name, args)).await.unwrap();
+        assert_eq!(response.is_error, Some(true), "{response:?}");
+        let failure = response.structured_content.as_ref().unwrap();
+        assert_eq!(failure["error"], "upstream_error", "{name} {response:?}");
+        assert_eq!(failure["retryable"], false);
+        assert!(
+            upstream.received_requests().await.unwrap().len() > calls,
+            "{name}: {response:?}"
+        );
+        let output = service
+            .call_tool(operation_status_call(&token))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        states.push(output["metadata"]["state"].clone());
+    }
+    service.cancel().await.unwrap();
+    assert!(
+        upstream
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.method.as_str() == "GET")
+    );
+    assert_eq!(states, vec![json!("unavailable"); 6]);
+}
+
+#[tokio::test]
+async fn stdio_preparation_failure_never_reserves_unknown_capacity() {
+    for failure in [
+        ResponseTemplate::new(200).set_body_json(json!([])),
+        ResponseTemplate::new(403),
+    ] {
+        let state = tempfile::tempdir().unwrap();
+        let db = state.path().join("state.sqlite3");
+        let upstream = MockServer::start().await;
+        let server =
+            || TokioChildProcess::new(stdio_command(&db, &upstream.uri(), "i111")).unwrap();
+        let folders = || Mock::given(method("GET")).and(path("/api/v1/athlete/i111/folders"));
+        folders()
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id":7,"name":"Cycling","type":"FOLDER","children":[
+                    {"id":222,"name":"Spin","type":"Ride","moving_time":2700,"indoor":true}
+                ]}
+            ])))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&upstream)
+            .await;
+        folders()
+            .respond_with(failure)
+            .expect(1)
+            .mount(&upstream)
+            .await;
+        let service = ().serve(server()).await.unwrap();
+        let token = "removed-item";
+        let mut args = json!({"action":"create","library_workout_id":222,"new_date":"2027-02-02T08:00:00",
+            "dry_run":true,"idempotency_token":token});
+        let preview = service
+            .call_tool(operation_call("modify_training", args.clone()))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(preview["metadata"]["changes"][0]["indoor"], true);
+        args["preview_id"] = preview["metadata"]["preview_id"].clone();
+        args["dry_run"] = json!(false);
+        let rejected = service
+            .call_tool(operation_call("modify_training", args))
+            .await
+            .unwrap();
+        assert_eq!(rejected.is_error, Some(true));
+        let before = service
+            .call_tool(operation_status_call(token))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        service.cancel().await.unwrap();
+        let restarted = ().serve(server()).await.unwrap();
+        let after = restarted
+            .call_tool(operation_status_call(token))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        restarted.cancel().await.unwrap();
+        assert!(
+            upstream
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .all(|r| r.method.as_str() == "GET")
+        );
+        assert_eq!(before["metadata"]["state"], "unavailable");
+        assert_eq!(after["metadata"]["state"], "unavailable");
+    }
+}
+
+#[tokio::test]
+async fn stdio_partial_calendar_edit_retains_step_evidence_after_restart_without_second_write() {
+    let state = tempfile::tempdir().unwrap();
+    let db = state.path().join("batch-journal.sqlite3");
+    let upstream = MockServer::start().await;
+    for id in ["101", "102", "103"] {
+        let event = json!({
+            "id": id,
+            "name": "Original workout",
+            "category": "WORKOUT",
+            "type": "Ride",
+            "start_date_local": "2027-02-02T08:00:00",
+            "description": "- 45m Z2",
+            "moving_time": 2700
+        });
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/athlete/i111/events/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(event.clone()))
+            .mount(&upstream)
+            .await;
+        let response = match id {
+            "101" => ResponseTemplate::new(200).set_body_json(json!({
+                "id": id, "name": "Reviewed workout", "category": "WORKOUT",
+                "type": "Ride", "start_date_local": "2027-02-02T08:00:00"
+            })),
+            "102" => ResponseTemplate::new(503).set_body_string("private upstream failure"),
+            _ => ResponseTemplate::new(200).set_body_json(event),
+        };
+        Mock::given(method("PUT"))
+            .and(path(format!("/api/v1/athlete/i111/events/{id}")))
+            .respond_with(response)
+            .expect(if id == "103" { 0 } else { 1 })
+            .mount(&upstream)
+            .await;
+    }
+    let launch = || TokioChildProcess::new(stdio_command(&db, &upstream.uri(), "i111")).unwrap();
+    let token = "synthetic-partial-calendar-edit";
+    // Select out of order so evidence must follow the actual, stable execution order.
+    let mut args = json!({
+        "action": "modify", "target_event_ids": ["103", "101", "102"],
+        "new_name": "Reviewed workout", "dry_run": true, "idempotency_token": token
+    });
+    let service = ().serve(launch()).await.unwrap();
+    let preview = service
+        .call_tool(operation_call("modify_training", args.clone()))
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert!(preview["metadata"]["preview_id"].is_string(), "{preview}");
+    args["preview_id"] = preview["metadata"]["preview_id"].clone();
+    args["dry_run"] = json!(false);
+    let failed = service
+        .call_tool(operation_call("modify_training", args.clone()))
+        .await;
+    if let Ok(result) = failed {
+        assert_eq!(
+            result.is_error,
+            Some(true),
+            "partial batch reported success: {result:?}"
+        );
+    }
+    service.cancel().await.unwrap();
+
+    let service = ().serve(launch()).await.unwrap();
+    let status = service
+        .call_tool(operation_status_call(token))
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(status["metadata"]["state"], "unknown", "{status}");
+    assert_eq!(
+        status["metadata"]["steps"],
+        json!({"accepted": ["101"], "unknown": ["102"], "not_sent": ["103"]}),
+        "{status}"
+    );
+    assert_eq!(status["metadata"]["retryable"], false, "{status}");
+    assert!(!status.to_string().contains(token));
+    assert!(!status.to_string().contains("private upstream failure"));
+    let retry = service
+        .call_tool(operation_call("modify_training", args))
+        .await
+        .unwrap_err();
+    assert!(retry.to_string().contains("unknown outcome"), "{retry}");
+    service.cancel().await.unwrap();
+    upstream.verify().await;
+}
+
 fn mutation_call(token: &str) -> CallToolRequestParams {
     CallToolRequestParams::new("modify_training").with_arguments(
         serde_json::json!({

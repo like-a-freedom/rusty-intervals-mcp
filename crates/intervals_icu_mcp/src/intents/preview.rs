@@ -1,6 +1,6 @@
 //! Bind a short-lived preview to the authenticated caller, request and live evidence.
 //! Restart invalidates open previews. Completed writes replay from the durable journal.
-use super::{IntentError, IntentOutput};
+use super::{IntentError, IntentHandler, IntentOutput};
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -17,6 +17,14 @@ tokio::task_local! {pub(super) static SCOPE: Value;}
 /// Call once with the exact selected records and proposed writes, just before dispatch.
 /// Only a matching apply returns None. Never derive new targets after this check.
 pub(crate) fn guard(
+    input: &Value,
+    snapshot: &Value,
+    output: IntentOutput,
+) -> Result<Option<IntentOutput>, IntentError> {
+    check_preview(input, snapshot, output).map_err(super::idempotency::rejected_before_dispatch)
+}
+
+fn check_preview(
     input: &Value,
     snapshot: &Value,
     mut output: IntentOutput,
@@ -91,8 +99,38 @@ struct PlanDraft {
     request: Vec<u8>,
 }
 
+/// An expanded preview request retained only after successful preview execution.
+pub(super) struct PendingPlanDraft {
+    scope: Value,
+    input: Value,
+}
+
 impl PlanDrafts {
-    pub(super) fn remember(&self, scope: Value, input: Value, out: &mut IntentOutput) {
+    pub(super) fn prepare(
+        &self,
+        handler: &dyn IntentHandler,
+        scope: &Value,
+        input: Value,
+    ) -> Result<(Value, Option<PendingPlanDraft>), IntentError> {
+        if handler.name() != "plan_training" {
+            return Ok((input, None));
+        }
+        let input = if input["action"] == "apply" {
+            self.resolve(scope, &input)?
+        } else {
+            super::handlers::PlanTrainingHandler::with_session_day(input)
+        };
+        let pending = handler.is_preview(&input).then(|| PendingPlanDraft {
+            scope: scope.clone(),
+            input: input.clone(),
+        });
+        Ok((input, pending))
+    }
+
+    pub(super) fn remember(&self, pending: Option<PendingPlanDraft>, out: &mut IntentOutput) {
+        let Some(PendingPlanDraft { scope, input }) = pending else {
+            return;
+        };
         let meta = &mut out.metadata.extra;
         if meta.get("status").and_then(Value::as_str) != Some("preview") {
             return;
@@ -125,7 +163,7 @@ impl PlanDrafts {
         out.next_actions.push("After separate approval send only metadata.apply to plan_training. Never regenerate sessions.".into());
     }
 
-    pub(super) fn resolve(&self, scope: &Value, short: &Value) -> Result<Value, IntentError> {
+    fn resolve(&self, scope: &Value, short: &Value) -> Result<Value, IntentError> {
         if !short.as_object().is_some_and(|o| {
             o.keys().all(|k| {
                 matches!(

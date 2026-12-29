@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 mod context;
+mod operation_status;
 mod sections;
 mod wellness;
 
@@ -439,7 +440,8 @@ impl ManageProfileHandler {
         let primary = matches[0];
         let sport_type = wanted_type
             .or_else(|| primary.get("types")?.as_array()?.first()?.as_str())
-            .ok_or_else(|| IntentError::validation("The selected setting has no sport type"))?;
+            .ok_or_else(|| IntentError::validation("The selected setting has no sport type"))
+            .map_err(crate::intents::idempotency::rejected_before_dispatch)?;
         let old_aet =
             get_number(primary, &["threshold_aet_hr", "aet_hr"]).map(|v| v.round() as i64);
         let old_lt = get_number(primary, &["lthr", "threshold_lt_hr"]).map(|v| v.round() as i64);

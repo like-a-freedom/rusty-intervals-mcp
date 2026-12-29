@@ -156,51 +156,14 @@ impl IntentRouter {
             super::handlers::ManageProfileHandler::validate_before_write(&input)?;
         }
         if name == "manage_profile" && input["action"] == "operation_status" {
-            let token = input["idempotency_token"]
-                .as_str()
-                .filter(|t| !t.trim().is_empty())
-                .ok_or_else(|| {
-                    IntentError::validation(
-                        "Use the original idempotency_token for operation_status",
-                    )
-                })?;
+            let token = super::handlers::ManageProfileHandler::operation_status_token(&input)?;
             let key = scoped_operation_token(
                 base_url.map(|url| url.trim_end_matches('/')),
                 athlete_id,
                 token,
             );
             let state = self.idempotency.status(&key, owner).await?;
-            let status = state.as_ref().map_or("unavailable", |s| s.state.as_str());
-            let mut out = IntentOutput::markdown(format!(
-                "Operation journal: {status}. Check upstream state before any new write. Completion records a response, not independent verification."
-            ));
-            out.metadata
-                .extra
-                .insert("state".into(), Value::from(status));
-            if state.is_some() {
-                out.metadata
-                    .extra
-                    .insert("operation_id".into(), Value::from(key));
-            }
-            if let Some(id) = state.as_ref().and_then(|s| s.partial_activity.as_ref()) {
-                let fields = &mut out.metadata.extra;
-                fields.insert("activity_id".into(), serde_json::json!(id));
-                fields.insert(
-                    "steps".into(),
-                    serde_json::json!({"activity":"accepted","comment":"unknown"}),
-                );
-                fields.insert("retryable".into(), Value::Bool(false));
-                out.next_actions.push("Check the description and comment separately. Never resend either write automatically.".into());
-                if crate::read_only_query_enabled() {
-                    out.next_actions.insert(0,"Run both metadata.read_checks directly via query_raw_data without discovery. If a read fails or is incomplete, report that step as unknown.".into());
-                    fields.insert("read_checks".into(),serde_json::json!([
-                        {"name":"query_raw_data","arguments":{"operation_id":"getActivity","params":{"id":id},"fields":["id","description"]}},
-                        {"name":"query_raw_data","arguments":{"operation_id":"listActivityMessages","params":{"id":id},"limit":20}}
-                    ]));
-                }
-            }
-            tracing::info!(state = status, "Operation status inspected");
-            return Ok(out);
+            return Ok(super::handlers::ManageProfileHandler::render_operation_status(key, state));
         }
 
         let binding = serde_json::json!([
@@ -209,15 +172,7 @@ impl IntentRouter {
             athlete_id,
             owner
         ]);
-        let input = if name == "plan_training" && input["action"] == "apply" {
-            self.drafts.resolve(&binding, &input)?
-        } else if name == "plan_training" {
-            super::handlers::PlanTrainingHandler::with_session_day(input)
-        } else {
-            input
-        };
-        let remember = (name == "plan_training" && handler.is_preview(&input))
-            .then(|| (binding.clone(), input.clone()));
+        let (input, pending_draft) = self.drafts.prepare(handler.as_ref(), &binding, input)?;
         let is_mutating_journaled = handler.requires_idempotency_for(&input);
         if self.read_only && is_mutating_journaled && !handler.is_preview(&input) {
             return Err(IntentError::validation(
@@ -314,9 +269,7 @@ impl IntentRouter {
         // Post-execution enrichment (e.g., attaching read-only live assignment
         // context on replay without delaying or blocking journaled writes).
         if let Ok(output) = &mut result {
-            if let Some((scope, request)) = remember {
-                self.drafts.remember(scope, request, output);
-            }
+            self.drafts.remember(pending_draft, output);
             handler.enrich_output(output, client.as_ref()).await;
         }
 

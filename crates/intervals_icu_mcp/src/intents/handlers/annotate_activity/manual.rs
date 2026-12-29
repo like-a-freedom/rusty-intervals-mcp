@@ -45,7 +45,8 @@ pub(super) async fn complete(
     let event = client
         .get_event_details(&id.to_string())
         .await
-        .map_err(|_| IntentError::api("Could not verify the calendar workout"))?;
+        .map_err(|_| IntentError::api("Could not verify the calendar workout"))
+        .map_err(rejected_before_dispatch)?;
     let offset =
         chrono::Duration::minutes(input["utc_offset_minutes"].as_i64().unwrap_or_default());
     let today = (chrono::Utc::now() + offset).date_naive();
@@ -54,17 +55,19 @@ pub(super) async fn complete(
         .and_then(|s| s.get(..10))
         .and_then(|s| s.parse::<NaiveDate>().ok())
         .filter(|date| *date <= today)
-        .ok_or_else(|| IntentError::validation("Only a completed workout can be marked done. For a different local day, supply utc_offset_minutes."))?;
+        .ok_or_else(|| IntentError::validation("Only a completed workout can be marked done. For a different local day, supply utc_offset_minutes."))
+        .map_err(rejected_before_dispatch)?;
     if event["category"] != "WORKOUT" || event["id"] != id || !event["paired_activity_id"].is_null()
     {
-        return Err(IntentError::validation(
+        return Err(rejected_before_dispatch(IntentError::validation(
             "Select an unpaired workout by its exact event ID.",
-        ));
+        )));
     }
     let rows = client
         .get_activity_rows(day, day, &["id", "type", "paired_event_id"])
         .await
-        .map_err(|_| IntentError::api("Cannot rule out duplicate manual recording"))?;
+        .map_err(|_| IntentError::api("Cannot rule out duplicate manual recording"))
+        .map_err(rejected_before_dispatch)?;
     if rows.iter().any(|a| {
         a["paired_event_id"] == id
             || a["type"].is_null()

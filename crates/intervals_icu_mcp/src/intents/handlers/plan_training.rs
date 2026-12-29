@@ -1,4 +1,5 @@
 use crate::content::ExecutionContext;
+use crate::intents::idempotency::rejected_before_dispatch;
 use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput, OutputMetadata};
 use async_trait::async_trait;
 use intervals_icu_client::IntervalsClient;
@@ -267,9 +268,14 @@ impl IntentHandler for PlanTrainingHandler {
         let inputs = Self::parse_plan_inputs(&input)?;
         ctx.report_progress(0.0, Some(2.0), Some("Loading athlete planning context"))
             .await;
-        let (draft, library_sources) = draft::build_draft(&input, &inputs, client.as_ref()).await?;
-        let context = context::load_planning_context(client.as_ref(), &inputs).await?;
-        let facts = draft::review(&draft, &input, &inputs, &context)?;
+        let (draft, library_sources) = draft::build_draft(&input, &inputs, client.as_ref())
+            .await
+            .map_err(rejected_before_dispatch)?;
+        let context = context::load_planning_context(client.as_ref(), &inputs)
+            .await
+            .map_err(rejected_before_dispatch)?;
+        let facts =
+            draft::review(&draft, &input, &inputs, &context).map_err(rejected_before_dispatch)?;
         let mut calendar = context.past_events.clone();
         calendar.sort_by(|left, right| left.id.cmp(&right.id));
         let snapshot = serde_json::json!({"calendar": calendar, "draft": draft, "library_sources":library_sources});

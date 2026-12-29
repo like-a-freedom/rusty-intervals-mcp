@@ -20,6 +20,7 @@ use crate::domains::lactate::{
 };
 use crate::engines::analysis_fetch::fetch_activity_streams;
 use crate::engines::analyze_training::single::{SingleActivityResolution, resolve_single_activity};
+use crate::intents::idempotency::rejected_before_dispatch;
 use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput};
 
 mod manual;
@@ -186,6 +187,11 @@ impl Default for AnnotateActivityHandler {
 }
 
 fn decode_and_validate_input(input: &Value) -> Result<AnnotateActivityInput, IntentError> {
+    if input.get("utc_offset_minutes").is_some() && input.get("mark_done_event_id").is_none() {
+        return Err(IntentError::validation(
+            "utc_offset_minutes requires mark_done_event_id",
+        ));
+    }
     let normalized = crate::intents::schema::decode_input::<AnnotateActivityInput>(input.clone())
         .map_err(|error| {
         IntentError::validation(format!("Invalid annotate_activity input: {error}"))
@@ -365,16 +371,14 @@ impl IntentHandler for AnnotateActivityHandler {
         if input.get("mark_done_event_id").is_some() {
             return manual::complete(&input, client.as_ref()).await;
         }
-        if input.get("utc_offset_minutes").is_some() {
-            return Err(IntentError::validation(
-                "utc_offset_minutes requires mark_done_event_id",
-            ));
-        }
         let parsed = decode_and_validate_input(&input)?;
         let resolve_input = build_resolve_input(&parsed);
 
         let (date, activity, prefetched_detail) =
-            match resolve_single_activity(&resolve_input, client.as_ref()).await? {
+            match resolve_single_activity(&resolve_input, client.as_ref())
+                .await
+                .map_err(rejected_before_dispatch)?
+            {
                 SingleActivityResolution::Selected {
                     date,
                     activity,
@@ -397,7 +401,8 @@ impl IntentHandler for AnnotateActivityHandler {
             None => client
                 .get_activity_details(&activity.id)
                 .await
-                .map_err(|e| IntentError::api(format!("Failed to fetch activity details: {e}")))?,
+                .map_err(|e| IntentError::api(format!("Failed to fetch activity details: {e}")))
+                .map_err(rejected_before_dispatch)?,
         };
 
         let source = workout_detail
@@ -405,11 +410,11 @@ impl IntentHandler for AnnotateActivityHandler {
             .and_then(Value::as_str)
             .unwrap_or("UNKNOWN");
         if is_strava_source(source) {
-            return Err(IntentError::validation(format!(
+            return Err(rejected_before_dispatch(IntentError::validation(format!(
                 "Activity '{}' ({date}) comes from STRAVA, which Intervals.icu marks read-only via the API. \
                  Sync workouts directly from Suunto/Garmin/Coros/Wahoo or upload the FIT file to annotate them.",
                 activity.id
-            )));
+            ))));
         }
 
         let existing_description = workout_detail.get("description").and_then(Value::as_str);
@@ -431,7 +436,8 @@ impl IntentHandler for AnnotateActivityHandler {
                     streams_payload.as_ref(),
                     parsed.clock_offset_s,
                 )
-                .map_err(IntentError::validation)?,
+                .map_err(IntentError::validation)
+                .map_err(rejected_before_dispatch)?,
             )
         } else {
             None

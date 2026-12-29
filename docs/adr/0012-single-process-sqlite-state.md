@@ -10,6 +10,8 @@ The original caller can inspect one operation through `manage_profile` with `act
 
 Unknown mutation outcomes remain blocked and retained in SQLite. There is no resolution endpoint. Check the upstream effect independently. Do not clear the journal or retry a potentially accepted mutation. A completed entry records the returned result, including reports of blocked, stale or unverified operations.
 
+Only a terminal failure identified during read-only preparation can release an active reservation. The scope, owner and request fingerprint must all match. Error classes alone cannot establish that the operation was unsent. On a partial calendar edit the encrypted evidence records accepted IDs, the failed request with uncertain outcome, and unsent IDs. This uses the existing schema v3 evidence columns and keeps the original annotation ID encoding readable. Neither kind of partial result authorizes a replay.
+
 ## v3.0.0 implementation
 
 - Both standard modes require a local `MCP_STATE_DB_PATH` and a persistent `MCP_STATE_ENCRYPTION_KEY` (32 bytes encoded as hex). Both use the mutation journal; HTTP also uses the token registry in that database. MCP transport sessions and browser sessions are not persisted there. Library embeddings can use non-durable state. Legacy JSON history is not imported.

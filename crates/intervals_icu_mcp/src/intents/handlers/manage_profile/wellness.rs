@@ -1,5 +1,6 @@
 //! Athlete-supplied values only. Updating wellness never sets availability.
 use super::*;
+use crate::intents::idempotency::rejected_before_dispatch;
 use serde_json::Map;
 
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
@@ -77,9 +78,12 @@ pub(super) async fn update(
     let previous = client
         .get_wellness_for_date(date)
         .await
-        .map_err(|_| IntentError::api("Cannot check wellness before update"))?;
+        .map_err(|_| IntentError::api("Cannot check wellness before update"))
+        .map_err(rejected_before_dispatch)?;
     if !previous.is_object() || previous.get("id").is_some_and(|d| d != date) {
-        return Err(IntentError::validation("Cannot verify wellness date"));
+        return Err(rejected_before_dispatch(IntentError::validation(
+            "Cannot verify wellness date",
+        )));
     }
     let before: Map<_, _> = fields
         .keys()

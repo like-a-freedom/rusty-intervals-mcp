@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - Keep the last recovery when a repeated workout ends with plain coaching notes. Copy workouts from nested library folders and check the indoor setting against the preview and saved calendar.
+- Release unused journal reservations on proven pre-dispatch failures. Use the existing operation status check to reconcile accepted, uncertain and unsent event IDs after a failed calendar edit.
 
 ## [5.2.0] - 2026-12-27
 

@@ -398,6 +398,7 @@ impl ManageGearHandler {
         input: &Value,
         client: &dyn IntervalsClient,
     ) -> Result<IntentOutput, IntentError> {
+        use crate::intents::idempotency::rejected_before_dispatch;
         let gear_name = input
             .get("gear_name")
             .and_then(Value::as_str)
@@ -406,11 +407,13 @@ impl ManageGearHandler {
         let gear_list = client
             .get_gear_list()
             .await
-            .map_err(|e| IntentError::api(format!("Failed to fetch gear: {}", e)))?;
+            .map_err(|e| IntentError::api(format!("Failed to fetch gear: {}", e)))
+            .map_err(rejected_before_dispatch)?;
 
         let gear_array = gear_list
             .as_array()
-            .ok_or_else(|| IntentError::api("Invalid gear list format".to_string()))?;
+            .ok_or_else(|| IntentError::api("Invalid gear list format".to_string()))
+            .map_err(rejected_before_dispatch)?;
 
         let mut matching = gear_array.iter().filter(|g| {
             g.get("name")
@@ -420,15 +423,16 @@ impl ManageGearHandler {
 
         let target_gear = matching.next();
         if matching.next().is_some() {
-            return Err(IntentError::validation(
+            return Err(rejected_before_dispatch(IntentError::validation(
                 "Multiple gear items match this name. List the gear and use a unique name before retiring any item.",
-            ));
+            )));
         }
         if let Some(gear) = target_gear {
             let gear_id = gear
                 .get("id")
                 .and_then(|id| id.as_str())
-                .ok_or_else(|| IntentError::api("Gear has no ID".to_string()))?;
+                .ok_or_else(|| IntentError::api("Gear has no ID".to_string()))
+                .map_err(rejected_before_dispatch)?;
 
             let mut updated = gear.clone();
             updated["retired"] = Value::String(Utc::now().date_naive().to_string());
@@ -453,11 +457,11 @@ impl ManageGearHandler {
                 .iter()
                 .filter_map(|g| g.get("name").and_then(|n| n.as_str()))
                 .collect();
-            Err(IntentError::validation(format!(
+            Err(rejected_before_dispatch(IntentError::validation(format!(
                 "Gear '{}' not found. Available gear: {}",
                 gear_name,
                 available.join(", ")
-            )))
+            ))))
         }
     }
 }

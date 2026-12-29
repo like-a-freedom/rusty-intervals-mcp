@@ -13,6 +13,7 @@ use crate::domains::events::preparation::{
     parse_duration_to_seconds, prepare_create_event, resolve_library_template,
 };
 use crate::domains::workout_validator::{format_duration_short, validate_workout_description};
+use crate::intents::idempotency::rejected_before_dispatch;
 use crate::intents::{ContentBlock, IntentError, IntentOutput, OutputMetadata};
 use intervals_icu_client::IntervalsClient;
 use serde_json::Value;
@@ -127,17 +128,22 @@ impl super::ModifyTrainingHandler {
         dry_run: bool,
     ) -> Result<IntentOutput, IntentError> {
         let library = if input.get("library_workout_id").is_some() {
-            client.get_workout_library().await.map_err(|_| {
-                IntentError::api(
-                    "Could not read the workout library; no calendar event was created.",
-                )
-            })?
+            client
+                .get_workout_library()
+                .await
+                .map_err(|_| {
+                    IntentError::api(
+                        "Could not read the workout library; no calendar event was created.",
+                    )
+                })
+                .map_err(rejected_before_dispatch)?
         } else {
             Vec::new()
         };
-        let resolved = resolve_library_template(input, &library)?;
+        let resolved =
+            resolve_library_template(input, &library).map_err(rejected_before_dispatch)?;
         let input = &resolved;
-        let new_event = prepare_create_event(input)?;
+        let new_event = prepare_create_event(input).map_err(rejected_before_dispatch)?;
         let new_date = input
             .get("new_date")
             .or_else(|| input.get("target_date"))
@@ -241,7 +247,10 @@ impl super::ModifyTrainingHandler {
             .get("target_description_contains")
             .and_then(Value::as_str);
         let target_scope = super::ModifyTrainingHandler::resolve_target_scope(input)?;
-        let (mut matching, target_label) = self.find_matching_events(client, &target_scope).await?;
+        let (mut matching, target_label) = self
+            .find_matching_events(client, &target_scope)
+            .await
+            .map_err(rejected_before_dispatch)?;
 
         if let Some(desc) = desc_filter {
             matching.retain(|e| super::ModifyTrainingHandler::event_matches_description(e, desc));
@@ -275,7 +284,7 @@ impl super::ModifyTrainingHandler {
                 )
                 .await;
             }
-            let ids = modify::matched_event_ids(&matching)?;
+            let ids = modify::matched_event_ids(&matching).map_err(rejected_before_dispatch)?;
             match ids.as_slice() {
                 [] => (),
                 [id] => client
@@ -287,9 +296,9 @@ impl super::ModifyTrainingHandler {
                     let mut numeric_ids = HashSet::with_capacity(ids.len());
                     for id in &ids {
                         if !id.parse::<i32>().is_ok_and(|id| numeric_ids.insert(id)) {
-                            return Err(IntentError::api(
+                            return Err(rejected_before_dispatch(IntentError::api(
                                 "Bulk delete matched an invalid or duplicate numeric ID; no changes were made.",
-                            ));
+                            )));
                         }
                     }
                     client

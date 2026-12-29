@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
 
-use super::journal::{OperationJournal, OperationJournalError, Reservation};
+use super::journal::{OperationJournal, OperationJournalError, PartialWrite, Reservation};
 use super::types::{IntentError, IntentOutput};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,6 +50,59 @@ pub struct IdempotencyStats {
 const MAX_UNCERTAIN_OPERATIONS: usize = 1024;
 type Digest256 = [u8; 32];
 
+// Only an explicitly identified preparation failure proves that no request was
+// sent. Ordinary errors (including validation), panics and cancellation stay blocked.
+enum DispatchOutcome {
+    Unsent,
+    Uncertain(Option<Box<PartialWrite>>),
+}
+
+tokio::task_local! {
+    static OUTCOME: std::cell::Cell<DispatchOutcome>;
+}
+
+/// Use on a terminal error from read-only preparation before the first write.
+pub(super) fn rejected_before_dispatch(error: IntentError) -> IntentError {
+    let _ = OUTCOME.try_with(|state| state.set(DispatchOutcome::Unsent));
+    error
+}
+
+pub(super) fn record_calendar_failure(ids: &[&str], failed: usize) {
+    let _ = OUTCOME.try_with(|state| {
+        let collect = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
+        state.set(DispatchOutcome::Uncertain(Some(Box::new(
+            PartialWrite::CalendarV1 {
+                accepted: collect(&ids[..failed]),
+                unknown: vec![ids[failed].to_owned()],
+                not_sent: collect(&ids[failed + 1..]),
+            },
+        ))));
+    });
+}
+
+async fn run_action(
+    action: impl Future<Output = Result<IntentOutput, IntentError>>,
+) -> Result<IntentOutput, (IntentError, DispatchOutcome)> {
+    OUTCOME
+        .scope(
+            std::cell::Cell::new(DispatchOutcome::Uncertain(None)),
+            async {
+                action.await.map_err(|error| {
+                    let outcome = match &error {
+                        IntentError::PartialAnnotation { activity_id, .. } => {
+                            DispatchOutcome::Uncertain(Some(Box::new(PartialWrite::Annotation(
+                                activity_id.clone(),
+                            ))))
+                        }
+                        _ => OUTCOME.with(|state| state.replace(DispatchOutcome::Uncertain(None))),
+                    };
+                    (error, outcome)
+                })
+            },
+        )
+        .await
+}
+
 #[derive(Clone)]
 pub struct IdempotencyMiddleware {
     cache: Arc<RwLock<CacheInner>>,
@@ -84,6 +137,11 @@ struct JournalScope<'a> {
     legacy_token: Option<&'a str>,
 }
 
+enum Finish {
+    Recorded,
+    ReleaseUnsent(tokio::sync::oneshot::Sender<()>),
+}
+
 async fn reserve_with_cancellation(
     journal: &OperationJournal,
     token: &str,
@@ -94,7 +152,7 @@ async fn reserve_with_cancellation(
     (
         Reservation,
         tokio::sync::oneshot::Sender<()>,
-        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Sender<Finish>,
     ),
     IntentError,
 > {
@@ -146,15 +204,24 @@ async fn reserve_with_cancellation(
             .await;
             return;
         }
-        if operation_finished_rx.await.is_err() {
-            mark_cancelled_operation_unknown(
-                &journal,
-                &token,
-                &request_fingerprint,
-                owner.as_deref(),
-            )
-            .await;
+        // This task owns the terminal transition even if the caller disappears
+        // during deletion. Its cancellation guard must never touch a new reservation.
+        match operation_finished_rx.await {
+            Ok(Finish::Recorded) => return,
+            Ok(Finish::ReleaseUnsent(released)) => {
+                if journal
+                    .release_unsent(&token, &request_fingerprint, owner.as_deref())
+                    .await
+                    .is_ok()
+                {
+                    let _ = released.send(());
+                    return;
+                }
+            }
+            Err(_) => {}
         }
+        mark_cancelled_operation_unknown(&journal, &token, &request_fingerprint, owner.as_deref())
+            .await;
     });
 
     let reservation = reservation_rx
@@ -359,7 +426,15 @@ impl IdempotencyMiddleware {
             // Once started, cancellation, panic, or an error cannot prove upstream did not write.
             uncertain.insert(token_hash, fingerprint_hash);
         }
-        let result = action().await?;
+        let result = run_action(action()).await.map_err(|(error, outcome)| {
+            if matches!(outcome, DispatchOutcome::Unsent) {
+                self.uncertain
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .remove(&token_hash);
+            }
+            error
+        })?;
         self.set_for_owner(token, request_fingerprint, owner, &result)
             .await;
         self.uncertain
@@ -403,17 +478,24 @@ impl IdempotencyMiddleware {
                     ));
                 }
 
-                let output = match action().await {
+                let output = match run_action(action()).await {
                     Ok(output) => output,
-                    Err(action_error) => {
-                        let partial = match &action_error {
-                            IntentError::PartialAnnotation { activity_id, .. } => {
-                                Some(activity_id.as_str())
-                            }
-                            _ => None,
-                        };
+                    Err((error, DispatchOutcome::Unsent)) => {
+                        let (released, confirmation) = tokio::sync::oneshot::channel();
+                        if operation_finished
+                            .send(Finish::ReleaseUnsent(released))
+                            .is_err()
+                            || confirmation.await.is_err()
+                        {
+                            return Err(IntentError::internal(
+                                "No write was sent, but the reservation could not be released. Check operation status before retrying.",
+                            ));
+                        }
+                        return Err(error);
+                    }
+                    Err((action_error, DispatchOutcome::Uncertain(partial))) => {
                         if journal
-                            .record_uncertain(token, request_fingerprint, owner, partial)
+                            .record_uncertain(token, request_fingerprint, owner, partial.as_deref())
                             .await
                             .is_err()
                         {
@@ -421,7 +503,7 @@ impl IdempotencyMiddleware {
                                 "The upstream operation may have succeeded, but its uncertain outcome could not be recorded. Do not retry automatically; investigate the upstream system.".to_string(),
                             ));
                         }
-                        let _ = operation_finished.send(());
+                        let _ = operation_finished.send(Finish::Recorded);
                         return Err(action_error);
                     }
                 };
@@ -435,13 +517,13 @@ impl IdempotencyMiddleware {
                         .await
                         .is_ok()
                     {
-                        let _ = operation_finished.send(());
+                        let _ = operation_finished.send(Finish::Recorded);
                     }
                     return Err(IntentError::InternalError(
                         "The upstream operation may have succeeded, and its outcome could not be confirmed or durably recorded. Do not retry automatically; investigate the upstream system.".to_string(),
                     ));
                 }
-                let _ = operation_finished.send(());
+                let _ = operation_finished.send(Finish::Recorded);
                 let mut cache = self.cache.write().await;
                 cache.stats.misses += 1;
                 cache.stats.sets += 1;
@@ -469,7 +551,7 @@ impl IdempotencyMiddleware {
             .filter(|e| !e.is_expired() && e.owner.as_deref() == owner)
             .map(|_| super::journal::OperationStatus {
                 state: "completed".into(),
-                partial_activity: None,
+                partial: None,
             }))
     }
 
@@ -1224,6 +1306,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancellation_during_release_cannot_poison_the_next_reservation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::open(dir.path().join("operations.sqlite3"), [5; 32]).unwrap();
+        let journal = OperationJournal::new(store.clone());
+        let (reservation, ack, finish) = reserve_with_cancellation(
+            &journal,
+            "key",
+            "body",
+            Some("alice"),
+            JournalScope {
+                tenant: Some("tenant"),
+                legacy_token: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(reservation, Reservation::Reserved));
+        ack.send(()).unwrap();
+        // Hold the connection so the receiver is definitely gone before DELETE commits.
+        let (locked, ready) = tokio::sync::oneshot::channel();
+        let (resume, wait) = tokio::sync::oneshot::channel();
+        let blocker = tokio::spawn(async move {
+            store
+                .run(move |_| {
+                    locked.send(()).unwrap();
+                    wait.blocking_recv().unwrap();
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        });
+        ready.await.unwrap();
+        let (released, confirmation) = tokio::sync::oneshot::channel();
+        assert!(finish.send(Finish::ReleaseUnsent(released)).is_ok());
+        drop(confirmation);
+        resume.send(()).unwrap();
+        blocker.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while let Some(previous) = journal.status("key", Some("alice")).await.unwrap() {
+                assert_eq!(previous.state, "active");
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let reserve = || journal.reserve("key", "body", Some("alice"), Some("tenant"), None);
+        assert!(matches!(reserve().await, Ok(Reservation::Reserved)));
+        journal
+            .complete(
+                "key",
+                "body",
+                Some("alice"),
+                &IntentOutput::markdown("saved"),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(reserve().await, Ok(Reservation::Replay(_))));
+    }
+
+    #[tokio::test]
     async fn failed_sqlite_reservation_never_starts_the_action() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("operations.sqlite3");
@@ -1394,6 +1536,23 @@ mod tests {
             .await;
         assert!(retry.is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn proven_read_failure_does_not_block_an_in_memory_retry() {
+        let middleware = IdempotencyMiddleware::new();
+        let first = middleware
+            .execute_with_idempotency("read", "fp", || async {
+                Err(rejected_before_dispatch(IntentError::api("read failed")))
+            })
+            .await;
+        std::assert_matches!(first, Err(IntentError::ApiClientError(_)));
+        middleware
+            .execute_with_idempotency("read", "fp", || async {
+                Ok(IntentOutput::markdown("accepted"))
+            })
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

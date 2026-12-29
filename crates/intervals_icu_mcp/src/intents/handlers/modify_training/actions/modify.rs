@@ -4,6 +4,7 @@ use intervals_icu_client::{Event, IntervalsClient};
 use serde_json::Value;
 
 use super::super::ModifyTrainingHandler;
+use crate::intents::idempotency::rejected_before_dispatch;
 
 /// Execute the modify action while preserving matching, preview, and mutation order.
 pub(super) async fn modify_training_with_context(
@@ -19,7 +20,10 @@ pub(super) async fn modify_training_with_context(
     let target_scope = ModifyTrainingHandler::resolve_target_scope(input)?;
     let update_fields = ModifyTrainingHandler::build_update_fields(input)?;
 
-    let (mut matching, target_label) = handler.find_matching_events(client, &target_scope).await?;
+    let (mut matching, target_label) = handler
+        .find_matching_events(client, &target_scope)
+        .await
+        .map_err(rejected_before_dispatch)?;
     let events_before_filter = matching.len();
 
     if let Some(description) = description_filter {
@@ -41,80 +45,13 @@ pub(super) async fn modify_training_with_context(
     }
 
     matching.sort_by(|left, right| left.id.cmp(&right.id));
-    let mut per_event_fields = Vec::new();
-    for event in &matching {
-        let mut fields = update_fields.clone();
-        if let Some(days) = input.get("shift_days").and_then(Value::as_i64) {
-            let start = crate::domains::events::normalize_event_start(&event.start_date_local)
-                .ok_or_else(|| {
-                    IntentError::validation("Selected event has an invalid local start time.")
-                })?;
-            let date =
-                chrono::NaiveDate::parse_from_str(&start[..10], "%Y-%m-%d").map_err(|_| {
-                    IntentError::validation("Selected event has an invalid local date.")
-                })?;
-            let delta = chrono::Duration::try_days(days)
-                .ok_or_else(|| IntentError::validation("shift_days is too large."))?;
-            let shifted = date.checked_add_signed(delta).ok_or_else(|| {
-                IntentError::validation("The shifted local date is out of range.")
-            })?;
-            fields["start_date_local"] = serde_json::json!(format!("{}{}", shifted, &start[10..]));
-        }
-        per_event_fields.push(fields);
-    }
-    let mut destination_calendar = Vec::new();
-    let mut conflicts = Vec::new();
-    if per_event_fields
-        .iter()
-        .any(|f| f.get("start_date_local").is_some() || f.get("moving_time").is_some())
-    {
-        let mut proposed = Vec::new();
-        let mut dates = Vec::new();
-        for (original, fields) in matching.iter().zip(&per_event_fields) {
-            let mut event = original.clone();
-            let start = fields["start_date_local"]
-                .as_str()
-                .unwrap_or(&original.start_date_local);
-            event.start_date_local = crate::domains::events::normalize_event_start(start)
-                .ok_or_else(|| IntentError::validation("Invalid local start"))?;
-            event.moving_time = fields["moving_time"].as_i64().or(original.moving_time);
-            let start =
-                chrono::NaiveDateTime::parse_from_str(&event.start_date_local, "%Y-%m-%dT%H:%M:%S")
-                    .map_err(|_| IntentError::validation("Invalid local time"))?;
-            let end = chrono::Duration::try_seconds(event.moving_time.unwrap_or(0))
-                .and_then(|d| start.checked_add_signed(d))
-                .ok_or_else(|| IntentError::validation("Invalid event duration"))?;
-            dates.extend([start.date(), end.date()]);
-            proposed.push(event);
-        }
-        if let (Some(first), Some(last)) = (dates.iter().min(), dates.iter().max()) {
-            destination_calendar = client
-                .get_events_range(first.pred_opt().unwrap_or(*first), *last)
-                .await
-                .map_err(|_| {
-                    IntentError::api(
-                        "The destination calendar could not be verified; no changes were sent.",
-                    )
-                })?;
-            destination_calendar.sort_by(|left, right| left.id.cmp(&right.id));
-        }
-        let unselected = destination_calendar
-            .iter()
-            .filter(|other| !matching.iter().any(|selected| selected.id == other.id));
-        for (idx, event) in proposed.iter().enumerate() {
-            for other in unselected
-                .clone()
-                .filter(|o| calendar_collision(event, o))
-                .chain(
-                    proposed[idx + 1..]
-                        .iter()
-                        .filter(|o| calendar_collision(event, o) || calendar_collision(o, event)),
-                )
-            {
-                conflicts.push(serde_json::json!({"event_id":event.id,"conflicting_event_id":other.id,"local_start":other.start_date_local}));
-            }
-        }
-    }
+    let PreparedEdits {
+        per_event_fields,
+        destination_calendar,
+        conflicts,
+    } = prepare_edits(client, input, &matching, &update_fields)
+        .await
+        .map_err(rejected_before_dispatch)?;
     let changes = matching
         .iter()
         .zip(&per_event_fields)
@@ -203,6 +140,99 @@ pub(super) async fn modify_training_with_context(
         .collect::<Result<Vec<Value>, IntentError>>()?;
     super::super::verification::attach_verification(client, &expected, &mut output).await;
     Ok(output)
+}
+
+struct PreparedEdits {
+    per_event_fields: Vec<Value>,
+    destination_calendar: Vec<Event>,
+    conflicts: Vec<Value>,
+}
+
+async fn prepare_edits(
+    client: &dyn IntervalsClient,
+    input: &Value,
+    matching: &[Event],
+    update_fields: &Value,
+) -> Result<PreparedEdits, IntentError> {
+    let mut per_event_fields = Vec::new();
+    for event in matching {
+        let mut fields = update_fields.clone();
+        if let Some(days) = input.get("shift_days").and_then(Value::as_i64) {
+            let start = crate::domains::events::normalize_event_start(&event.start_date_local)
+                .ok_or_else(|| {
+                    IntentError::validation("Selected event has an invalid local start time.")
+                })?;
+            let date =
+                chrono::NaiveDate::parse_from_str(&start[..10], "%Y-%m-%d").map_err(|_| {
+                    IntentError::validation("Selected event has an invalid local date.")
+                })?;
+            let delta = chrono::Duration::try_days(days)
+                .ok_or_else(|| IntentError::validation("shift_days is too large."))?;
+            let shifted = date.checked_add_signed(delta).ok_or_else(|| {
+                IntentError::validation("The shifted local date is out of range.")
+            })?;
+            fields["start_date_local"] = serde_json::json!(format!("{}{}", shifted, &start[10..]));
+        }
+        per_event_fields.push(fields);
+    }
+    let mut destination_calendar = Vec::new();
+    let mut conflicts = Vec::new();
+    if per_event_fields
+        .iter()
+        .any(|f| f.get("start_date_local").is_some() || f.get("moving_time").is_some())
+    {
+        let mut proposed = Vec::new();
+        let mut dates = Vec::new();
+        for (original, fields) in matching.iter().zip(&per_event_fields) {
+            let mut event = original.clone();
+            let start = fields["start_date_local"]
+                .as_str()
+                .unwrap_or(&original.start_date_local);
+            event.start_date_local = crate::domains::events::normalize_event_start(start)
+                .ok_or_else(|| IntentError::validation("Invalid local start"))?;
+            event.moving_time = fields["moving_time"].as_i64().or(original.moving_time);
+            let start =
+                chrono::NaiveDateTime::parse_from_str(&event.start_date_local, "%Y-%m-%dT%H:%M:%S")
+                    .map_err(|_| IntentError::validation("Invalid local time"))?;
+            let end = chrono::Duration::try_seconds(event.moving_time.unwrap_or(0))
+                .and_then(|d| start.checked_add_signed(d))
+                .ok_or_else(|| IntentError::validation("Invalid event duration"))?;
+            dates.extend([start.date(), end.date()]);
+            proposed.push(event);
+        }
+        if let (Some(first), Some(last)) = (dates.iter().min(), dates.iter().max()) {
+            destination_calendar = client
+                .get_events_range(first.pred_opt().unwrap_or(*first), *last)
+                .await
+                .map_err(|_| {
+                    IntentError::api(
+                        "The destination calendar could not be verified; no changes were sent.",
+                    )
+                })?;
+            destination_calendar.sort_by(|left, right| left.id.cmp(&right.id));
+        }
+        let unselected = destination_calendar
+            .iter()
+            .filter(|other| !matching.iter().any(|selected| selected.id == other.id));
+        for (idx, event) in proposed.iter().enumerate() {
+            for other in unselected
+                .clone()
+                .filter(|o| calendar_collision(event, o))
+                .chain(
+                    proposed[idx + 1..]
+                        .iter()
+                        .filter(|o| calendar_collision(event, o) || calendar_collision(o, event)),
+                )
+            {
+                conflicts.push(serde_json::json!({"event_id":event.id,"conflicting_event_id":other.id,"local_start":other.start_date_local}));
+            }
+        }
+    }
+    Ok(PreparedEdits {
+        per_event_fields,
+        destination_calendar,
+        conflicts,
+    })
 }
 
 fn render_no_matches(
@@ -324,13 +354,14 @@ async fn apply_updates(
     update_fields: &[Value],
     ctx: &ExecutionContext,
 ) -> Result<(), IntentError> {
-    let event_ids = matched_event_ids(matching)?;
+    let event_ids = matched_event_ids(matching).map_err(rejected_before_dispatch)?;
     let total = event_ids.len();
-    for (index, event_id) in event_ids.into_iter().enumerate() {
+    for (index, event_id) in event_ids.iter().enumerate() {
         client
             .update_event(event_id, &update_fields[index])
             .await
             .map_err(|_| {
+                crate::intents::idempotency::record_calendar_failure(&event_ids, index);
                 IntentError::mutation_outcome_unknown(
                     index,
                     matching.len(),
