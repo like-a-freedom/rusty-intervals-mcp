@@ -73,11 +73,11 @@ Restrict direct access to the backend from networks treated as trusted. At the l
 
 ## 429 recovery strategy for clients
 
-When a client (e.g., Hermes) receives a 429:
+Local rate limits on `/mcp`, `/auth` and `/ui` return a positive whole-second wait in `Retry-After`, `x-ratelimit-after` and the response text. The delay allows for the fractional second discarded by the limiter.
 
-1. **Back off** — do not retry immediately; respect `Retry-After` if present.
-2. **Reconnect with jitter** — randomize reconnection delay to avoid thundering-herd.
-3. **Use per-athlete limits** — each athlete has its own bucket; a single slow client cannot block others.
+1. Pace requests per athlete. After a 429 wait at least the advertised delay and add a little jitter.
+2. Retry only missing previews with the original arguments and tokens. Review each result before applying.
+3. If the outcome of a write is uncertain, stop writes. Check operation status and read the calendar before considering another request.
 
 ## Observability checklist
 

@@ -223,7 +223,7 @@ fn build_app_with_shutdown(
             axum::routing::post(auth_ui::ui_revoke_token),
         )
         .route("/ui/static/css", axum::routing::get(auth_ui::serve_css))
-        .layer(tower_governor::GovernorLayer::new(ui_config))
+        .layer(tower_governor::GovernorLayer::new(ui_config).error_handler(governor_response))
         .with_state(ui_state);
 
     let auth_config = tower_governor::governor::GovernorConfigBuilder::default()
@@ -233,7 +233,7 @@ fn build_app_with_shutdown(
         .unwrap();
     let auth_route = axum::Router::new()
         .route("/auth", axum::routing::post(auth::auth_endpoint))
-        .layer(tower_governor::GovernorLayer::new(auth_config))
+        .layer(tower_governor::GovernorLayer::new(auth_config).error_handler(governor_response))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::REQUEST_TIMEOUT,
             request_timeout,
@@ -480,6 +480,19 @@ fn replenishment_interval_ns(requests_per_second: u64) -> u64 {
     (1_000_000_000 / requests_per_second.max(1)).max(1)
 }
 
+fn governor_response(mut error: tower_governor::errors::GovernorError) -> axum::response::Response {
+    if let tower_governor::errors::GovernorError::TooManyRequests { wait_time, headers } =
+        &mut error
+    {
+        // tower_governor truncates fractional seconds before invoking the handler.
+        *wait_time = wait_time.saturating_add(1);
+        let headers = headers.get_or_insert_default();
+        headers.insert(axum::http::header::RETRY_AFTER, (*wait_time).into());
+        headers.insert("x-ratelimit-after", (*wait_time).into());
+    }
+    error.into_response().map(axum::body::Body::from)
+}
+
 /// Apply the per-athlete `/mcp` governor layer where `requests_per_second`
 /// truly means requests per second (not seconds per token).
 fn apply_mcp_governor_layer<S>(
@@ -497,11 +510,12 @@ where
         .finish()
         .unwrap();
     let mcp_governor = tower_governor::GovernorLayer::new(mcp_config).error_handler(|err| {
-        if let tower_governor::errors::GovernorError::TooManyRequests { wait_time, .. } = &err {
+        let response = governor_response(err);
+        if response.status() == axum::http::StatusCode::TOO_MANY_REQUESTS {
             metrics::record_rate_limited("mcp");
-            tracing::warn!(wait_time, "MCP rate limit exceeded");
+            tracing::warn!(wait_time = ?response.headers().get(axum::http::header::RETRY_AFTER), "MCP rate limit exceeded");
         }
-        err.into_response().map(axum::body::Body::from)
+        response
     });
     router.layer(mcp_governor)
 }
@@ -694,6 +708,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn governor_preserves_headers_and_accounts_for_fractional_waits() {
+        use tower_governor::errors::GovernorError;
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("x-ratelimit-limit", 5.into());
+        headers.insert("retry-after", 1.into());
+        let response = governor_response(GovernorError::TooManyRequests {
+            wait_time: 1,
+            headers: Some(headers),
+        });
+        assert_eq!(response.headers()["x-ratelimit-limit"], "5");
+        assert_eq!(response.headers()["retry-after"], "2");
+        assert_eq!(response.headers()["x-ratelimit-after"], "2");
+        let body = axum::body::to_bytes(response.into_body(), 128)
+            .await
+            .unwrap();
+        assert_eq!(body, "Too Many Requests! Wait for 2s");
+        let error = governor_response(GovernorError::UnableToExtractKey);
+        assert_eq!(error.status().as_u16(), 500);
+        assert!(!error.headers().contains_key("retry-after"));
+    }
+
+    #[tokio::test]
     async fn mcp_governor_allows_default_burst_and_replenishes_at_req_per_sec() {
         let app = apply_mcp_governor_layer(
             axum::Router::new().route("/mcp", axum::routing::post(|| async { "ok" })),
@@ -736,7 +772,12 @@ mod tests {
         // The 31st immediate request hits 429 and includes retry-after.
         let limited = client.post(&url).send().await.unwrap();
         assert_eq!(limited.status().as_u16(), 429);
-        assert!(limited.headers().contains_key("retry-after"));
+        assert_eq!(limited.headers()["retry-after"], "1");
+        assert_eq!(limited.headers()["x-ratelimit-after"], "1");
+        assert_eq!(
+            limited.text().await.unwrap(),
+            "Too Many Requests! Wait for 1s"
+        );
 
         // After 250ms (5 req/s => 1 token every 200ms), another request succeeds.
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;

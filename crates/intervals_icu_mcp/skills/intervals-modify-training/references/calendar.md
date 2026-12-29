@@ -2,6 +2,8 @@
 
 Inspect affected dates with `analyze_training` and `include_sessions: true`. Identify each calendar event ID. A recorded activity ID identifies a different object.
 
+Space out batch previews. On HTTP 429 wait for `Retry-After` and retry only missing dry runs with the original payloads and tokens. If a write outcome is unclear, stop and check operation status and the calendar before doing anything else.
+
 For modification or deletion, prefer `target_event_ids`. Do not combine IDs with date or text selectors. Review `changes`, `would_modify`, `would_delete` and any conflicts. Preview counters for actual writes are zero.
 
 Call with `dry_run: true` and an `idempotency_token`. After the user authorizes the displayed changes, repeat the same arguments with `dry_run: false` and the returned `preview_id`. The preview expires after 15 minutes. A server restart invalidates open previews. Changed selection, fields or destination calendar require a new preview. A preview token does not establish human consent.
