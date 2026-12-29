@@ -227,6 +227,12 @@ impl super::ModifyTrainingHandler {
                 .map_err(|_| IntentError::mutation_outcome_unknown(0, 1, 0))?;
             let mut expected = serde_json::to_value(&new_event)
                 .map_err(|_| IntentError::internal("Could not encode calendar event."))?;
+            if new_event.category == intervals_icu_client::EventCategory::Plan
+                && new_event.r#type.is_none()
+            {
+                // A calendar marker must not silently become a sport-specific guide.
+                expected["type"] = Value::Null;
+            }
             expected["id"] = serde_json::json!(created.id);
             super::verification::attach_verification(client, &[expected], &mut output).await;
         }

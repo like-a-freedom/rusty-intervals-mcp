@@ -8,6 +8,8 @@ Call with `dry_run: true` and an `idempotency_token`. After the user authorizes 
 
 Use `shift_days` to move selected IDs together while preserving local times and spacing. Exclude protected races, rest days and manually edited sessions from the selected IDs. Inspect destination conflicts. Use `new_date` for an exact new local start. Set `new_type` explicitly when creating a Workout. Non-workout categories include Sick, Injured, Holiday, Note and RaceA/B/C. Unknown categories are rejected.
 
+Create and edit normalize `new_category` before preview and write. For example, `Workout` becomes `WORKOUT` and `RaceB` becomes `RACE_B`. To create an informational marker, use `PLAN` and omit `new_type`. Inspect any category or sport mismatch before further changes.
+
 Use `new_duration_s` for exact seconds, or `new_duration` in H:MM. If both are supplied, they must agree. Keep Workout Builder targets and units in `new_description`. Creation can derive duration from unambiguous timed steps. A supplied duration must match those steps.
 
 Each repeat includes its full recovery. Start the next section with a heading or blank line. For three efforts and only two recoveries, repeat the pair twice, then list the last effort outside the block. Use explicit pace units such as `7:15-7:00/km Pace`.

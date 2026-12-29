@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 - Set indoor or outdoor workouts with optional `plan_training.sessions[].indoor` and `modify_training.new_indoor`. Existing MCP calls can omit the flag to preserve the event or inherit the template setting. Rust callers constructing `Event` or `WorkoutItem` literals must add `indoor: None` or supply `Some(true)` or `Some(false)`.
 
 ### Fixed
+- Normalize event categories for calendar edits before preview and apply. Flag any unexpected sport when reading back a new sportless PLAN marker.
 - Count every recovery in repeated workouts. Keep subsequent steps outside the group after a blank line or heading and accept absolute pace ranges.
 - Copy workouts from nested library folders and check the indoor setting against the preview and saved calendar.
 - Release unused journal reservations on proven pre-dispatch failures. Use the existing operation status check to reconcile accepted, uncertain and unsent event IDs after a failed calendar edit.

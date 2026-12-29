@@ -297,6 +297,8 @@ A single session can omit both period dates and use its own local day. Multi-ses
 
 Use `sessions[].indoor` in a plan or `new_indoor` in `modify_training`. Set `true` for indoor or `false` for outdoor. Omit the field to inherit the library setting, preserve an existing event or use the calendar default for a new event. An explicit `null` is invalid. The recorded activity's `trainer` flag is independent.
 
+`modify_training` normalizes `new_category` before preview and write. For example, `Workout` becomes `WORKOUT` and `RaceB` becomes `RACE_B`. Unknown categories are rejected. For an informational marker, create a `PLAN` without `new_type`. If readback shows a different category or an unexpected sport, the result is `unverified`. Check the calendar before making another change.
+
 For a future workout, append coach notes as a plain paragraph after the timed steps in `steps_text` or `new_description`. Keep the original steps when editing because `new_description` replaces the whole description. A line starting with `- ` and a duration can become a step. A calendar `NOTE` belongs to the day. Separate comments through `annotate_activity` require a recorded activity.
 
 Each [Workout Builder repeat](https://forum.intervals.icu/t/workout-builder/1163/614) includes the final recovery, even before a cooldown. End the block with a blank line or a heading. To skip the last recovery, put the final effort outside the repeat. [Absolute pace ranges](https://forum.intervals.icu/t/specify-workouts-using-absolute-pace/115846) such as `7:15-7:00/km Pace` need no percent sign.

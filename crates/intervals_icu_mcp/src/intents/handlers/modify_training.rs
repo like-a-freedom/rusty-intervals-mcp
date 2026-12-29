@@ -1,6 +1,6 @@
 use crate::content::ExecutionContext;
 use crate::domains::events::normalize_event_start;
-use crate::domains::events::preparation::{EventDraft, parse_duration_to_seconds};
+use crate::domains::events::preparation::{EventDraft, parse_category, parse_duration_to_seconds};
 use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput};
 use async_trait::async_trait;
 use chrono::NaiveDate;
@@ -185,7 +185,7 @@ impl ModifyTrainingHandler {
         {
             fields.insert(
                 "category".to_string(),
-                Value::String(new_category.to_string()),
+                serde_json::json!(parse_category(new_category)?),
             );
         }
         if let Some(new_type) = input

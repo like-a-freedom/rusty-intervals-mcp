@@ -245,6 +245,86 @@ async fn indoor_readback_mismatch_is_not_verified() {
 }
 
 #[tokio::test]
+async fn plan_marker_readback_cannot_silently_acquire_a_run_type() {
+    for (category, sport, expected) in [
+        ("PLAN", json!("Run"), json!(["type"])),
+        ("WORKOUT", json!("Run"), json!(["category", "type"])),
+        ("PLAN", Value::Null, json!([])),
+    ] {
+        let mut client = MockIntervalsClient::builder();
+        client.event_readback_override = Some(json!({
+            "id":50000,"start_date_local":"2027-02-02T18:00:00","name":"Travel",
+            "category":category,"type":sport
+        }));
+        let output = ModifyTrainingHandler::new()
+            .execute_confirmed(
+                json!({
+                    "action":"create","new_date":"2027-02-02T18:00:00","new_name":"Travel",
+                    "new_category":"Plan","idempotency_token":"plan-marker"
+                }),
+                Arc::new(client),
+                None,
+            )
+            .await
+            .unwrap();
+        let fields = &output.metadata.extra;
+        if sport.is_null() {
+            assert_eq!(fields["status"], "verified");
+            assert_eq!(fields["mismatches"], expected);
+        } else {
+            assert_eq!(fields["status"], "unverified");
+            assert_eq!(fields["mismatches"][0]["fields"], expected);
+        }
+    }
+}
+
+#[tokio::test]
+async fn invalid_edit_category_is_rejected_even_before_target_lookup() {
+    let result = ModifyTrainingHandler::new()
+        .execute(
+            json!({
+                "action":"modify","target_event_ids":["4101"],"new_category":"Unrecognized",
+                "dry_run":true,"idempotency_token":"invalid-category"
+            }),
+            Arc::new(MockIntervalsClient::builder()),
+            None,
+        )
+        .await;
+    std::assert_matches!(result, Err(IntentError::ValidationError(_)));
+}
+
+#[tokio::test]
+async fn category_preview_and_apply_use_the_same_upstream_enum() {
+    let event: Event = serde_json::from_value(json!({
+        "id":"4101","name":"Ride","category":"RACE_B","type":"Ride",
+        "start_date_local":"2027-02-02T18:00:00"
+    }))
+    .unwrap();
+    let client = Arc::new(MockIntervalsClient::builder().with_events(vec![event]));
+    let handler = ModifyTrainingHandler::new();
+    let mut request = json!({
+        "action":"modify","target_event_ids":["4101"],"new_category":"Workout",
+        "dry_run":true,"idempotency_token":"category-update"
+    });
+    let preview = handler
+        .execute(request.clone(), client.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        preview.metadata.extra["changes"][0]["fields"]["category"],
+        "WORKOUT"
+    );
+    request["dry_run"] = json!(false);
+    request["preview_id"] = preview.metadata.extra["preview_id"].clone();
+    let applied = handler.execute(request, client, None).await.unwrap();
+    assert_eq!(applied.metadata.extra["status"], "verified");
+    assert_eq!(
+        applied.metadata.extra["events"][0]["actual"]["category"],
+        "WORKOUT"
+    );
+}
+
+#[tokio::test]
 async fn indoor_only_edit_can_explicitly_switch_to_outdoor() {
     let event: Event = serde_json::from_value(json!({
         "id":"4101","name":"Ride","category":"WORKOUT","type":"Ride",
@@ -944,7 +1024,7 @@ fn test_build_update_fields_new_category() {
     let result = ModifyTrainingHandler::build_update_fields(&input);
     assert!(result.is_ok());
     let fields = result.unwrap();
-    assert_eq!(fields.get("category").unwrap().as_str(), Some("RaceA"));
+    assert_eq!(fields.get("category").unwrap().as_str(), Some("RACE_A"));
 }
 
 #[test]
@@ -1039,7 +1119,7 @@ fn test_build_update_fields_category_fallback_to_category_field() {
     let result = ModifyTrainingHandler::build_update_fields(&input);
     assert!(result.is_ok());
     let fields = result.unwrap();
-    assert_eq!(fields.get("category").unwrap().as_str(), Some("Note"));
+    assert_eq!(fields.get("category").unwrap().as_str(), Some("NOTE"));
 }
 
 // ========================================================================

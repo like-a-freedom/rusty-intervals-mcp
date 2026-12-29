@@ -2,7 +2,7 @@
 use super::{validate_and_prepare_event, validation_error_to_string};
 use crate::content::IntentError;
 use crate::domains::workout_validator::validate_workout_description;
-use intervals_icu_client::{Event, domains::workout::WorkoutItem};
+use intervals_icu_client::{Event, EventCategory, domains::workout::WorkoutItem};
 
 pub(crate) fn parse_duration_to_seconds(duration: &str) -> Result<i64, IntentError> {
     let parts = duration.split(':').collect::<Vec<_>>();
@@ -31,6 +31,31 @@ pub(crate) fn parse_duration_to_seconds(duration: &str) -> Result<i64, IntentErr
         .checked_mul(3600)
         .and_then(|seconds| seconds.checked_add(minutes * 60))
         .ok_or_else(|| IntentError::validation("Duration is too large to represent safely."))
+}
+
+/// Accept documented calendar labels and the corresponding Intervals.icu enum values.
+pub(crate) fn parse_category(category: &str) -> Result<EventCategory, IntentError> {
+    Ok(match category {
+        "Workout" | "WORKOUT" => EventCategory::Workout,
+        "RaceA" | "RACE_A" => EventCategory::RaceA,
+        "RaceB" | "RACE_B" => EventCategory::RaceB,
+        "RaceC" | "RACE_C" => EventCategory::RaceC,
+        "Note" | "NOTE" => EventCategory::Note,
+        "Plan" | "PLAN" => EventCategory::Plan,
+        "Sick" | "SICK" => EventCategory::Sick,
+        "Injured" | "INJURED" => EventCategory::Injured,
+        "Holiday" | "HOLIDAY" => EventCategory::Holiday,
+        "Target" | "TARGET" => EventCategory::Target,
+        "SetEftp" | "SET_EFTP" => EventCategory::SetEftp,
+        "FitnessDays" | "FITNESS_DAYS" => EventCategory::FitnessDays,
+        "SeasonStart" | "SEASON_START" => EventCategory::SeasonStart,
+        "SetFitness" | "SET_FITNESS" => EventCategory::SetFitness,
+        _ => {
+            return Err(IntentError::validation(
+                "Unknown calendar category; use a documented category.",
+            ));
+        }
+    })
 }
 
 /// Calendar values supplied by one agreed session or a single create request.
@@ -97,29 +122,8 @@ impl<'a> EventDraft<'a> {
     }
 
     pub(crate) fn prepare(self) -> Result<Event, IntentError> {
-        let category = self.category.unwrap_or("Workout");
-        let event_category = match category {
-            "Workout" | "WORKOUT" => intervals_icu_client::EventCategory::Workout,
-            "RaceA" | "RACE_A" => intervals_icu_client::EventCategory::RaceA,
-            "RaceB" | "RACE_B" => intervals_icu_client::EventCategory::RaceB,
-            "RaceC" | "RACE_C" => intervals_icu_client::EventCategory::RaceC,
-            "Note" | "NOTE" => intervals_icu_client::EventCategory::Note,
-            "Plan" | "PLAN" => intervals_icu_client::EventCategory::Plan,
-            "Sick" | "SICK" => intervals_icu_client::EventCategory::Sick,
-            "Injured" | "INJURED" => intervals_icu_client::EventCategory::Injured,
-            "Holiday" | "HOLIDAY" => intervals_icu_client::EventCategory::Holiday,
-            "Target" | "TARGET" => intervals_icu_client::EventCategory::Target,
-            "SetEftp" | "SET_EFTP" => intervals_icu_client::EventCategory::SetEftp,
-            "FitnessDays" | "FITNESS_DAYS" => intervals_icu_client::EventCategory::FitnessDays,
-            "SeasonStart" | "SEASON_START" => intervals_icu_client::EventCategory::SeasonStart,
-            "SetFitness" | "SET_FITNESS" => intervals_icu_client::EventCategory::SetFitness,
-            _ => {
-                return Err(IntentError::validation(
-                    "Unknown calendar category; use a documented category.",
-                ));
-            }
-        };
-        if event_category == intervals_icu_client::EventCategory::Workout
+        let event_category = parse_category(self.category.unwrap_or("Workout"))?;
+        if event_category == EventCategory::Workout
             && self.sport.is_none_or(|sport| sport.trim().is_empty())
         {
             return Err(IntentError::validation(
