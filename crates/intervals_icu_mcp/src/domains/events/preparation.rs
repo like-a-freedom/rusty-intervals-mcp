@@ -151,8 +151,12 @@ impl<'a> EventDraft<'a> {
             .map(|description| validate_workout_description(description, None).total_step_seconds)
             .filter(|seconds| *seconds > 0)
             .map(i64::from);
+        let mixed = self
+            .description
+            .is_some_and(crate::domains::workout_validator::has_distance_step);
         if let Some((requested, steps)) = exact_duration.or(duration).zip(builder_duration)
             && requested != steps
+            && (!mixed || steps > requested)
         {
             let fragment: String = self
                 .description
@@ -167,7 +171,9 @@ impl<'a> EventDraft<'a> {
         validate_and_prepare_event(intervals_icu_client::Event {
             distance: self.distance_m,
             indoor: self.indoor,
-            moving_time: exact_duration.or(duration).or(builder_duration),
+            moving_time: exact_duration
+                .or(duration)
+                .or(builder_duration.filter(|_| !mixed)),
             id: None,
             start_date_local: self.local_start.to_owned(),
             name: self.name.unwrap_or("New Workout").to_owned(),

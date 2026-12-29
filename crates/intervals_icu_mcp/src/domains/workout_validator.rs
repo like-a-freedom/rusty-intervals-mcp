@@ -55,101 +55,44 @@ pub struct WorkoutValidation {
 ///
 /// Returns `None` if no duration pattern is found.
 fn parse_step_duration(line: &str) -> Option<u32> {
-    let line = line.trim();
-    let bytes = line.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
+    line.split_whitespace()
+        .filter_map(|word| duration_token(word.trim_end_matches([',', '.', ';'])))
+        .reduce(u32::saturating_add)
+}
 
-    // Find the first digit
-    while i < len && !bytes[i].is_ascii_digit() {
-        i += 1;
+// Consume a complete time token so cadence, speed and pace units never add time.
+fn duration_token(mut token: &str) -> Option<u32> {
+    let mut total = 0u32;
+    let mut previous_unit = u32::MAX;
+    while !token.is_empty() {
+        let digits = token.bytes().take_while(u8::is_ascii_digit).count();
+        let value: u32 = token[..digits].parse().ok()?;
+        token = &token[digits..];
+        if token.is_empty() && previous_unit == 60 {
+            return Some(total.saturating_add(value));
+        }
+        // Keep the time estimate for long units so preview can explain the format error.
+        let (unit, remaining) = [
+            ("h", 3600),
+            ("minutes", 60),
+            ("min", 60),
+            ("m", 60),
+            ("'", 60),
+            ("seconds", 1),
+            ("sec", 1),
+            ("s", 1),
+            ("\"", 1),
+        ]
+        .into_iter()
+        .find_map(|(suffix, unit)| token.strip_prefix(suffix).map(|rest| (unit, rest)))?;
+        if unit >= previous_unit {
+            return None;
+        }
+        total = total.saturating_add(value.saturating_mul(unit));
+        previous_unit = unit;
+        token = remaining;
     }
-    if i >= len {
-        return None;
-    }
-
-    let mut total: u32 = 0;
-    let mut found = false;
-
-    while i < len {
-        // Skip non-digit
-        while i < len && !bytes[i].is_ascii_digit() {
-            i += 1;
-        }
-        if i >= len {
-            break;
-        }
-
-        // Collect digits
-        let num_start = i;
-        while i < len && bytes[i].is_ascii_digit() {
-            i += 1;
-        }
-        let num: u32 = line[num_start..i].parse().ok()?;
-
-        // Check unit suffix
-        if i >= len {
-            // Number at end with no unit — only valid as seconds in short form
-            // (e.g. "1m30"). We don't add it here because the 'm' handler
-            // already peeled off the minutes portion.
-            break;
-        }
-
-        match bytes[i] {
-            b'h' => {
-                total = total.saturating_add(num.saturating_mul(3600));
-                found = true;
-                i += 1;
-            }
-            // A pace denominator such as /100m is not another duration.
-            b'm' if !line[..num_start].ends_with('/') => {
-                total = total.saturating_add(num.saturating_mul(60));
-                found = true;
-                i += 1;
-
-                // Check for short-form seconds: "1m30" (digit after 'm')
-                let sec_start = i;
-                let mut sec_end = sec_start;
-                while sec_end < len && bytes[sec_end].is_ascii_digit() {
-                    sec_end += 1;
-                }
-                if sec_end > sec_start {
-                    let sec: u32 = line[sec_start..sec_end].parse().ok()?;
-                    total = total.saturating_add(sec); // already in seconds
-                    i = sec_end;
-                }
-            }
-            b's' => {
-                total = total.saturating_add(num);
-                found = true;
-                i += 1;
-            }
-            b'\'' => {
-                // ' for minutes
-                total = total.saturating_add(num.saturating_mul(60));
-                found = true;
-                i += 1;
-
-                // Check for " after: 5'30"
-                if i < len && bytes[i] == b'"' {
-                    // Need the seconds number between ' and ", which we
-                    // already consumed as part of skipping non-digit.
-                    // This case is handled below.
-                }
-            }
-            b'"' => {
-                total = total.saturating_add(num);
-                found = true;
-                i += 1;
-            }
-            _ => {
-                // Unknown suffix — skip
-                i += 1;
-            }
-        }
-    }
-
-    if found { Some(total) } else { None }
+    Some(total)
 }
 
 // ---------------------------------------------------------------------------
@@ -169,7 +112,10 @@ pub fn parse_workout_steps(description: &str) -> Vec<ParsedStep> {
             continue;
         }
 
-        if let Some(secs) = parse_step_duration(trimmed) {
+        // Distance steps still need target checks, but contribute no known seconds.
+        if let Some(secs) =
+            parse_step_duration(trimmed).or_else(|| has_distance_step(trimmed).then_some(0))
+        {
             steps.push(ParsedStep {
                 line: idx + 1,
                 text: trimmed.to_string(),
@@ -232,14 +178,16 @@ fn parse_workout_sections(description: &str) -> Vec<WorkoutSection> {
             next_count.get_or_insert(1);
         } else if !trimmed.starts_with("- ") {
             next_count = Some(extract_repeat_count(trimmed).unwrap_or(1));
-        } else if let Some(duration_seconds) = parse_step_duration(trimmed) {
+        } else {
             if let Some(repeat_count) = next_count.take() {
                 sections.push(WorkoutSection {
                     repeat_count,
                     steps: Vec::new(),
                 });
             }
-            if let Some(section) = sections.last_mut() {
+            if let Some(section) = sections.last_mut()
+                && let Some(duration_seconds) = parse_step_duration(trimmed)
+            {
                 section.steps.push(ParsedStep {
                     line: idx + 1,
                     text: trimmed.to_owned(),
@@ -249,6 +197,35 @@ fn parse_workout_sections(description: &str) -> Vec<WorkoutSection> {
         }
     }
     sections
+}
+
+/// A distance segment needs a separate time estimate for the plan budget.
+pub(crate) fn has_distance_step(description: &str) -> bool {
+    description
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("- "))
+        .any(|line| {
+            line.split_whitespace().any(|token| {
+                ["km", "mtr", "mi"].iter().any(|unit| {
+                    token
+                        .strip_suffix(unit)
+                        .and_then(|n| n.parse::<f64>().ok())
+                        .is_some_and(|n| n.is_finite() && n > 0.0)
+                })
+            })
+        })
+}
+
+/// Whether Workout Builder has a positive step to put in the guide.
+pub(crate) fn has_workout_step(description: &str) -> bool {
+    has_distance_step(description)
+        || description.lines().map(str::trim).any(|line| {
+            line.starts_with("- ")
+                && parse_step_duration(line).is_some_and(|s| s > 0)
+                && !validate_workout_syntax(line)
+                    .iter()
+                    .any(|w| w.category == "duration_format")
+        })
 }
 
 /// Expand only timed constant FTP targets. Free text and unsupported targets
@@ -316,7 +293,6 @@ pub fn sum_step_durations_with_repeats(description: &str) -> u32 {
 pub fn validate_workout_syntax(description: &str) -> Vec<WorkoutWarning> {
     let mut warnings: Vec<WorkoutWarning> = Vec::new();
 
-    // Cache steps once
     let steps = parse_workout_steps(description);
 
     for step in &steps {
@@ -325,9 +301,7 @@ pub fn validate_workout_syntax(description: &str) -> Vec<WorkoutWarning> {
         if step.text.contains("min")
             && let Some(pos) = step.text.find("min")
         {
-            let before_char = pos
-                .checked_sub(1)
-                .and_then(|p| step.text[p..].chars().next());
+            let before_char = step.text[..pos].chars().next_back();
             if before_char.is_some_and(|c| c.is_ascii_digit()) {
                 warnings.push(WorkoutWarning {
                     category: "duration_format",
@@ -342,9 +316,7 @@ pub fn validate_workout_syntax(description: &str) -> Vec<WorkoutWarning> {
         if step.text.contains("sec")
             && let Some(pos) = step.text.find("sec")
         {
-            let before_char = pos
-                .checked_sub(1)
-                .and_then(|p| step.text[p..].chars().next());
+            let before_char = step.text[..pos].chars().next_back();
             if before_char.is_some_and(|c| c.is_ascii_digit()) {
                 let before = extract_context(&step.text, "sec");
                 warnings.push(WorkoutWarning {
@@ -517,6 +489,7 @@ pub fn validate_workout_description(
     // Uses repeat-aware sum (accounts for section repeats like "3x") to avoid false positives
     if let Some(expected) = expected_duration_seconds
         && total_step_seconds > 0
+        && !has_distance_step(description)
     {
         // Allow a small tolerance (30s) for rounding differences
         let diff = total_step_seconds.abs_diff(expected);
@@ -551,8 +524,8 @@ pub fn validate_workout_description(
 /// Extract a short context window around `needle` for readable warnings.
 fn extract_context(text: &str, needle: &str) -> String {
     if let Some(pos) = text.find(needle) {
-        let start = pos.saturating_sub(10);
-        let end = (pos + needle.len() + 10).min(text.len());
+        let start = text.ceil_char_boundary(pos.saturating_sub(10));
+        let end = text.floor_char_boundary((pos + needle.len() + 10).min(text.len()));
         let snippet = &text[start..end];
         if start > 0 && end < text.len() {
             format!("...{}...", snippet)
@@ -1581,8 +1554,27 @@ Cooldown
     }
 
     #[test]
+    fn distance_step_warnings_preserve_utf8_boundaries() {
+        for step in ["- 5km Z2 5 min/km", "- 400mtr Z2 5 sec"] {
+            assert!(
+                !validate_workout_syntax(step)
+                    .iter()
+                    .any(|w| w.category == "duration_format")
+            );
+        }
+        for unit in ["min", "sec"] {
+            let step = format!("- 5km Спокойно 5{unit} спокойно дальше");
+            assert!(
+                validate_workout_syntax(&step)
+                    .iter()
+                    .any(|w| w.category == "duration_format" && w.message.contains(unit))
+            );
+        }
+    }
+
+    #[test]
     fn warns_on_distance_step_no_target() {
-        // 400mtr has duration but no power/HR/pace/RPE/freeride/zone
+        // 400mtr has distance but no power/HR/pace/RPE/freeride/zone
         let desc = "- 400mtr";
         let warnings = validate_workout_syntax(desc);
         assert!(

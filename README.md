@@ -309,7 +309,9 @@ For a block, request `manage_profile` with `action: "coaching_context"`, the cur
 
 Review the exact preview in `metadata.changes`. Add `include_table: true` for a duplicate calendar table. After independent approval, pass the returned `metadata.apply` alone to `plan_training` when available. Up to 64 drafts of at most 256 KiB each are held by the router for up to 15 minutes. A restart, expiry or eviction requires a fresh preview for the shortcut. The original full request with its receipt and token still works under the normal journal rules. Check operation status before attempting to recover an uncertain write.
 
-Verified explicit blocks return saved fields in `metadata.events[].actual`. Check `parsed_workout_steps.comparison` for ordered timed FTP targets. Missing or unsupported steps remain unknown. A mismatch blocks a verified result. Device delivery is outside this check.
+In `plan_training`, templates and duration-only sessions get one timer for the exact duration without an intensity target. For a prescribed workout, supply Workout Builder steps in `steps_text`. Include `duration_s` for distance-based sessions. Prose alone stays in a blocked draft until you clarify the steps. Keep coaching notes below them.
+
+Verified explicit blocks return saved fields in `metadata.events[].actual`. Check `parsed_workout_steps.comparison` for ordered timed FTP targets. An explicitly empty saved guide is a mismatch for a structured workout. Missing or unsupported data remains unknown. A mismatch blocks a verified result. Device delivery is outside this check.
 
 #### Coaching evidence and preferences
 

@@ -128,6 +128,37 @@ async fn a_numeric_target_requires_units_before_confirmation() {
 }
 
 #[tokio::test]
+async fn template_steps_have_exact_duration_and_keep_the_original_note() {
+    let (_api, router) = fixture(json!([])).await;
+    let mut args = plan();
+    args.as_object_mut().unwrap().remove("sessions");
+    args["focus"] = json!("specific");
+    let preview = router
+        .route("plan_training", args, Some("i111"))
+        .await
+        .unwrap();
+    let changes = preview.metadata.extra["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 8);
+    for event in changes {
+        let seconds = event["moving_time"].as_i64().unwrap();
+        assert!(seconds > 0);
+        assert!(
+            event["description"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("- {seconds}s\n\n")),
+            "{event}"
+        );
+    }
+    assert!(
+        changes[0]["description"]
+            .as_str()
+            .unwrap()
+            .ends_with("Sustained race-specific effort")
+    );
+}
+
+#[tokio::test]
 async fn approved_schedule_is_the_only_payload_and_is_verified_even_if_the_reply_is_reordered() {
     let (api, router) = fixture(json!([])).await;
     let calendar = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
@@ -162,7 +193,7 @@ async fn approved_schedule_is_the_only_payload_and_is_verified_even_if_the_reply
     let steps = "Warmup\n- 10m 55%\nMain 4x\n- 3m 105%\n- 2m 50%\nCooldown\n- 10m 55%";
     args["sessions"][2]["steps_text"] = json!(steps);
     args["sessions"][2]["sport"] = json!("Ride");
-    args["sessions"][2]["duration_s"] = json!(2280);
+    args["sessions"][2]["duration_s"] = json!(2400);
     let preview = router
         .route("plan_training", args.clone(), Some("i111"))
         .await
@@ -170,8 +201,9 @@ async fn approved_schedule_is_the_only_payload_and_is_verified_even_if_the_reply
     let expected = &preview.metadata.extra["changes"];
     assert_eq!(expected[0]["type"], "Ride");
     assert_eq!(expected[1]["type"], "Run");
+    assert_eq!(expected[1]["description"], "- 5400s");
     assert_eq!(expected[2]["type"], "Ride");
-    assert_eq!(expected[2]["moving_time"], 2280);
+    assert_eq!(expected[2]["moving_time"], 2400);
     assert_eq!(expected[2]["description"], steps);
     assert_eq!(expected[0]["moving_time"], 2700);
     assert_eq!(expected[0]["start_date_local"], "2027-02-02T18:00:00");
@@ -296,6 +328,72 @@ async fn block_duration_error_names_the_session_and_both_totals() {
 }
 
 #[tokio::test]
+async fn distance_steps_use_the_supplied_time_budget_without_becoming_minutes() {
+    let (_api, router) = fixture(json!([])).await;
+    for text in [
+        "- 5km Z2",
+        "- 400mtr Z2",
+        "- 1mi Z2",
+        "- 10m Z1\n- 3km Z2\n- 5m Z1",
+    ] {
+        let mut args = plan();
+        args["sessions"][0]["steps_text"] = json!(text);
+        let preview = router
+            .route("plan_training", args, Some("i111"))
+            .await
+            .unwrap();
+        let meta = &preview.metadata.extra;
+        assert_eq!(meta["status"], "preview", "{text}");
+        assert_eq!(meta["changes"][0]["description"], text);
+        assert_eq!(meta["changes"][0]["moving_time"], 2700);
+    }
+}
+
+#[tokio::test]
+async fn instructions_without_workout_steps_are_preserved_but_cannot_be_applied() {
+    let (api, router) = fixture(json!([])).await;
+    for text in [
+        "Alternate hard and easy for 45 minutes",
+        "- Do not exceed 45mph",
+        "- Maintain cadence at 180spm",
+        "- Watch 160hr",
+        "- Target pace 4:30/km",
+        "- Alternate as agreed",
+        "- 0s",
+        "- 45min Z2",
+    ] {
+        let mut args = plan();
+        args["sessions"][0]["steps_text"] = json!(text);
+        if text.contains("180spm") {
+            args["sessions"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("duration_s");
+        }
+        let preview = router
+            .route("plan_training", args, Some("i111"))
+            .await
+            .unwrap();
+        let meta = &preview.metadata.extra;
+        assert_eq!(meta["changes"][0]["description"], text);
+        assert_eq!(meta["status"], "blocked", "{text}");
+        if text.contains("180spm") {
+            assert!(meta["changes"][0]["moving_time"].is_null());
+        }
+        assert_eq!(meta["writes"], 0);
+        assert!(!meta.contains_key("apply") && !meta.contains_key("preview_id"));
+        assert!(preview.next_actions.join(" ").contains("steps_text"));
+    }
+    assert!(
+        api.received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.method.as_str() == "GET")
+    );
+}
+
+#[tokio::test]
 async fn compact_block_has_one_copy_of_instructions_and_an_optional_table() {
     let (_server, router) = fixture(json!([])).await;
     let mut args = plan();
@@ -317,6 +415,51 @@ async fn compact_block_has_one_copy_of_instructions_and_an_optional_table() {
     );
     assert_eq!(full.metadata.extra["facts"], brief.metadata.extra["facts"]);
     assert!(serde_json::to_string(&full).unwrap().len() > rendered.len());
+}
+
+#[tokio::test]
+async fn empty_saved_guide_cannot_verify_a_duration_only_session() {
+    let (api, router) = fixture(json!([])).await;
+    let mut args = plan();
+    args["sessions"] = json!([args["sessions"][1]]);
+    let preview = router
+        .route("plan_training", args, Some("i111"))
+        .await
+        .unwrap();
+    let mut saved = preview.metadata.extra["changes"][0].clone();
+    assert_eq!(saved["description"], "- 5400s");
+    saved["id"] = json!(88);
+    Mock::given(method("POST"))
+        .and(path("/api/v1/athlete/i111/events/bulk"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([saved])))
+        .expect(1)
+        .mount(&api)
+        .await;
+    saved["workout_doc"] = json!({"steps":[]});
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/i111/events/88"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(saved))
+        .expect(1)
+        .mount(&api)
+        .await;
+    let result = router
+        .route(
+            "plan_training",
+            preview.metadata.extra["apply"].clone(),
+            Some("i111"),
+        )
+        .await
+        .unwrap();
+    let meta = &result.metadata.extra;
+    assert_eq!(meta["status"], "unverified");
+    assert_eq!(
+        meta["mismatches"][0]["fields"],
+        json!(["workout_doc.steps"])
+    );
+    assert_eq!(
+        meta["events"][0]["parsed_workout_steps"]["comparison"],
+        "mismatch"
+    );
 }
 
 #[tokio::test]
@@ -412,6 +555,15 @@ async fn single_session_preview_can_derive_its_day_without_guessing_block_bounda
             .route("plan_training", args, Some("i111"))
             .await
             .is_err()
+    );
+}
+
+#[test]
+fn untimed_distance_repeats_end_before_the_timed_cooldown() {
+    use intervals_icu_mcp::domains::workout_validator::sum_step_durations_with_repeats;
+    assert_eq!(
+        sum_step_durations_with_repeats("4x\n- 400mtr Z2\n\n- 10m Z1"),
+        600
     );
 }
 

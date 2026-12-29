@@ -202,6 +202,14 @@ fn bounded_steps(value: &Value, depth: usize) -> Value {
 }
 
 fn compare_steps(wanted: &Value, steps: &Value) -> &'static str {
+    if wanted["category"] == "WORKOUT"
+        && steps.as_array().is_some_and(Vec::is_empty)
+        && wanted["description"]
+            .as_str()
+            .is_some_and(crate::domains::workout_validator::has_workout_step)
+    {
+        return "mismatch";
+    }
     let Some(expected) = wanted["description"]
         .as_str()
         .and_then(crate::domains::workout_validator::ftp_steps)

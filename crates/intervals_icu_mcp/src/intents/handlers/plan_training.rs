@@ -238,13 +238,15 @@ impl IntentHandler for PlanTrainingHandler {
         let inputs = Self::parse_plan_inputs(&input)?;
         ctx.report_progress(0.0, Some(2.0), Some("Loading athlete planning context"))
             .await;
-        let (draft, library_sources) = draft::build_draft(&inputs, client.as_ref())
+        let (mut draft, library_sources) = draft::build_draft(&inputs, client.as_ref())
             .await
             .map_err(rejected_before_dispatch)?;
         let context = context::load_planning_context(client.as_ref(), &inputs)
             .await
             .map_err(rejected_before_dispatch)?;
         let facts = draft::review(&draft, &inputs, &context).map_err(rejected_before_dispatch)?;
+        let timers_added = draft::add_timers(&mut draft, inputs.sessions.is_none())
+            .map_err(rejected_before_dispatch)?;
         let mut calendar = context.past_events.clone();
         calendar.sort_by(|left, right| left.id.cmp(&right.id));
         let snapshot = serde_json::json!({"calendar": calendar, "draft": draft, "library_sources":library_sources});
@@ -302,11 +304,9 @@ impl IntentHandler for PlanTrainingHandler {
         };
         if input["include_table"] == true || inputs.sessions.is_none() {
             content.extend(draft::render_draft(&draft));
-        } else if draft
-            .iter()
-            .any(|e| e.description.as_deref().is_none_or(|v| v.trim().is_empty()))
-        {
-            content.push(crate::content::ContentBlock::markdown("No instructions for one or more sessions. Review metadata.changes before applying."));
+        }
+        if timers_added {
+            content.push(crate::content::ContentBlock::markdown("No instructions for one or more sessions beyond a duration or template note. Each has one timer with no intensity target. Review metadata.changes before applying."));
         }
         let mut preview = IntentOutput::new(content.clone()).with_metadata(OutputMetadata {
             events_created: Some(0),
@@ -324,7 +324,26 @@ impl IntentHandler for PlanTrainingHandler {
         {
             preview.next_actions.push("Key sessions lack instructions. Put the full prescription in steps_text before requesting approval.".into());
         }
-        preview.next_actions.push("Show only what changes contains. Include every agreed interval, warm-up, recovery and cool-down in steps_text. Plain coaching text is allowed. If any instructions change or disappear, show the revised draft and obtain fresh approval.".into());
+        if let Some(event) = draft.iter().find(|event| {
+            !event
+                .description
+                .as_deref()
+                .is_some_and(crate::domains::workout_validator::has_workout_step)
+        }) {
+            preview
+                .metadata
+                .extra
+                .insert("status".into(), "blocked".into());
+            preview.metadata.extra.insert("writes".into(), 0.into());
+            preview
+                .suggestions
+                .push("Keep the full coaching instructions when adding structured steps.".into());
+            preview.next_actions.push(format!(
+                "Clarify steps_text for {}. Supply Workout Builder steps such as '- 10m Z2', keep coaching notes below them and preview again.",
+                event.start_date_local));
+            return Ok(preview);
+        }
+        preview.next_actions.push("Show only what changes contains. Include every agreed interval, warm-up, recovery and cool-down in steps_text. Put coaching notes after the steps. If any instructions change or disappear, show the revised draft and obtain fresh approval.".into());
         if let Some(output) = crate::intents::preview::guard(&input, &snapshot, preview)? {
             return Ok(output);
         }

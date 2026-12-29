@@ -44,6 +44,7 @@ pub(super) struct PlannedSession {
     library_workout_id: Option<i64>,
     /// Use "- 5m Z2" lines for timed steps. A 3x header repeats the section.
     /// Include every recovery. Separate the next group with a blank line or heading.
+    /// Omit for a duration-only timer. Put plain notes below the steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     steps_text: Option<String>,
     /// Coach estimate in training-load points, for review only.
@@ -139,9 +140,14 @@ pub(super) async fn build_draft(
                     session.local_start
                 ))
             })?;
+            // Keep prose visible in a blocked preview even without a time estimate.
+            let needs_steps = event.description.as_deref().is_some_and(|text| {
+                !text.trim().is_empty()
+                    && !crate::domains::workout_validator::has_workout_step(text)
+            });
             if event
                 .moving_time
-                .is_none_or(|seconds| seconds <= 0 || seconds > 604800)
+                .map_or(!needs_steps, |seconds| seconds <= 0 || seconds > 604800)
             {
                 return Err(IntentError::validation(
                     "Each session needs a positive duration within the weekly budget.",
@@ -218,6 +224,29 @@ pub(super) async fn build_draft(
         ));
     }
     Ok((draft, sources))
+}
+
+/// Add a timer only after reviewing the coach's original instructions.
+pub(super) fn add_timers(events: &mut [Event], template: bool) -> Result<bool, IntentError> {
+    let mut added = false;
+    for event in events {
+        let note = event.description.as_deref().unwrap_or_default();
+        if !template && !note.trim().is_empty() {
+            continue;
+        }
+        let seconds = event.moving_time.filter(|s| *s > 0).ok_or_else(|| {
+            IntentError::validation(
+                "The time budget must allow a positive duration for each session.",
+            )
+        })?;
+        event.description = Some(if note.trim().is_empty() {
+            format!("- {seconds}s")
+        } else {
+            format!("- {seconds}s\n\n{note}")
+        });
+        added = true;
+    }
+    Ok(added)
 }
 
 /// Weekly totals describe this draft only. Missing load estimates stay unknown.
