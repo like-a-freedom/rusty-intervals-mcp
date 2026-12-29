@@ -315,6 +315,8 @@ Verified explicit blocks return saved fields in `metadata.events[].actual`. Chec
 
 Start with `analyze_training` period summary for totals. Use `analysis_type: "coach_review"` for weekly evidence and planning. Check the recorded and planned populations, explicit links, duration units and load coverage in `metadata.facts`. Ask for details or streams only for specific evidence. A link identifies a recording. It cannot prove the athlete completed every prescribed step.
 
+When a period contains only calendar entries, review the plan in `metadata.facts.calendar`. Load and performance assessments require matching recordings. For race comparison, a single same-day A, B or C race is a candidate until the pairing is confirmed.
+
 Use `manage_profile` with `action: "coaching_context"` and an athlete-local date for calendar rules and absences. A [dated note](crates/intervals_icu_mcp/skills/intervals-manage-profile/references/thresholds.md) carries a confirmed rule between clients. Text cannot grant authority. Use `update_wellness` with an exact `date` and a sparse `wellness` object for the athlete's daily report.
 
 For `update_thresholds` choose a unique `sport_type` or `sport_settings_id`. Send positive AeT and LT values in bpm and set `apply_to_activities` explicitly. Omission or unknown threshold fields cause a validation error before any HTTP request. Unavailable history application stops the entire update. Check `metadata.threshold_update` for acceptance, readback of each value and the separate history result.

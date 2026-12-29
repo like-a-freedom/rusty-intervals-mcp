@@ -815,39 +815,46 @@ async fn test_execute_post_race_load_context_not_recovery() {
 
 #[tokio::test]
 async fn test_execute_compare_true_with_same_day_race_candidate() {
-    let detail = json!({"distance": 42195.0, "moving_time": 14400});
-    let plan_event = intervals_icu_client::Event {
-        distance: None,
-        indoor: None,
-        moving_time: None,
-        id: Some("12".into()),
-        name: "Marathon Race".into(),
-        start_date_local: "2026-05-24T08:00:00".into(),
-        category: intervals_icu_client::EventCategory::RaceA,
-        description: None,
-        r#type: Some("Run".into()),
-    };
-    let client = Arc::new(
-        MockIntervalsClient::builder()
-            .with_activities(vec![make_activity("race-1", "2026-05-24", "Marathon Race")])
-            .with_activity_detail("race-1", detail)
-            .with_streams(json!({}))
-            .with_intervals(json!({}))
-            .with_events(vec![plan_event]),
-    );
-    let handler = AnalyzeRaceHandler::new();
-    let result = handler
-        .execute(json!({"compare_to_planned": true}), client, None)
-        .await;
-    assert!(result.is_ok());
-    let output = result.unwrap();
-    let content_str = format!("{:?}", output.content);
-    assert!(content_str.contains("Comparison to Plan"));
-    assert!(content_str.contains("Confirm the pairing"));
-    assert_eq!(
-        output.metadata.extra["plan_comparison"]["matching"]["status"],
-        "inferred"
-    );
+    use intervals_icu_client::EventCategory;
+    for category in [
+        EventCategory::RaceA,
+        EventCategory::RaceB,
+        EventCategory::RaceC,
+    ] {
+        let detail = json!({"distance": 42195.0, "moving_time": 14400});
+        let plan_event = intervals_icu_client::Event {
+            distance: None,
+            indoor: None,
+            moving_time: None,
+            id: Some("12".into()),
+            name: "Marathon Race".into(),
+            start_date_local: "2026-05-24T08:00:00".into(),
+            category,
+            description: None,
+            r#type: Some("Run".into()),
+        };
+        let client = Arc::new(
+            MockIntervalsClient::builder()
+                .with_activities(vec![make_activity("race-1", "2026-05-24", "Marathon Race")])
+                .with_activity_detail("race-1", detail)
+                .with_streams(json!({}))
+                .with_intervals(json!({}))
+                .with_events(vec![plan_event]),
+        );
+        let handler = AnalyzeRaceHandler::new();
+        let result = handler
+            .execute(json!({"compare_to_planned": true}), client, None)
+            .await;
+        assert!(result.is_ok());
+        let output = result.unwrap();
+        let content_str = format!("{:?}", output.content);
+        assert!(content_str.contains("Comparison to Plan"));
+        assert!(content_str.contains("Confirm the pairing"));
+        assert_eq!(
+            output.metadata.extra["plan_comparison"]["matching"]["status"],
+            "inferred"
+        );
+    }
 }
 
 #[tokio::test]

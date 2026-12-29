@@ -1843,6 +1843,76 @@ async fn test_analyze_period_no_activities() {
 }
 
 #[tokio::test]
+async fn future_calendar_only_period_has_no_execution_or_load_narrative() {
+    let client = Arc::new(
+        MockIntervalsClient::builder()
+            .with_activities(vec![ActivitySummary {
+                id: "event:12".into(),
+                start_date_local: "2099-03-02T09:00:00".into(),
+                name: Some("Planned ride".into()),
+                ..Default::default()
+            }])
+            .with_events(vec![Event {
+                id: Some("12".into()),
+                name: "Planned ride".into(),
+                start_date_local: "2099-03-02T09:00:00".into(),
+                category: EventCategory::Workout,
+                r#type: Some("Ride".into()),
+                moving_time: Some(3600),
+                indoor: None,
+                distance: None,
+                description: None,
+            }]),
+    );
+    for mode in [
+        "detailed",
+        "summary",
+        "coach_review",
+        "streams",
+        "intervals",
+    ] {
+        let out = AnalyzeTrainingHandler::new()
+            .execute(
+                json!({
+                    "target_type":"period", "period_start":"2099-03-01", "period_end":"2099-03-07",
+                    "analysis_type":mode
+                }),
+                client.clone(),
+                None,
+            )
+            .await
+            .unwrap();
+        let facts = &out.metadata.extra["facts"];
+        assert_eq!(out.metadata.total_count, Some(0));
+        assert_eq!(facts["recorded"]["sessions"], 0);
+        assert_eq!(facts["planned"]["not_due"], 1);
+        assert_eq!(facts["adherence"]["due"], 0);
+        assert_eq!(facts["adherence"]["ratio"], Value::Null);
+        assert_eq!(facts["matches"][0]["execution_confirmed"], false);
+        let text = content_text(&out.content);
+        assert!(text.contains("Planned Workouts") && text.contains("Planned ride"));
+        for label in [
+            "Completed sessions",
+            "Load Context",
+            "Trend Context",
+            "Endurance Performance",
+            "Weekly Avg",
+            "Daily Load",
+            "Interval Sessions",
+        ] {
+            assert!(!text.contains(label), "{mode} included {label}");
+        }
+        assert!(!out.suggestions.join(" ").contains("low-volume"));
+        assert!(
+            out.suggestions
+                .join(" ")
+                .contains("metadata.facts.calendar")
+        );
+        assert!(out.next_actions.join(" ").contains("recordings"));
+    }
+}
+
+#[tokio::test]
 async fn period_calendar_facts_preserve_indoor_outdoor_and_unspecified() {
     let events = [Some(true), Some(false), None]
         .into_iter()

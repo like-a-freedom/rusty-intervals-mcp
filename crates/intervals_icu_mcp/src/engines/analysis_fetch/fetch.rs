@@ -201,6 +201,10 @@ pub(crate) async fn fetch_period_for_sport(
     }
 
     activities.retain(|activity| {
+        if crate::engines::interval_analysis::is_planned_workout_id(&activity.id) {
+            projected_details.remove(&activity.id);
+            return false;
+        }
         parse_activity_date(&activity.start_date_local)
             .is_some_and(|date| date >= required_start && date <= required_end)
     });

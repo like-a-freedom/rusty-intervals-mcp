@@ -309,9 +309,14 @@ pub async fn analyze_period_with_context(
         period_snapshot,
         previous_snapshot,
     };
-    metric_context.populate_load_metrics(&mut period_context);
-    let power = metric_context.populate_power_metrics(&mut period_context, &previous_period);
-    metric_context.populate_consistency_and_guidance(&mut period_context);
+    let power = if period.is_empty() {
+        PowerComparison::NotRequested
+    } else {
+        metric_context.populate_load_metrics(&mut period_context);
+        let power = metric_context.populate_power_metrics(&mut period_context, &previous_period);
+        metric_context.populate_consistency_and_guidance(&mut period_context);
+        power
+    };
 
     let weekly_hrs = period_context
         .metrics

@@ -39,8 +39,12 @@ pub(crate) fn render_period(report: PeriodReport) -> IntentOutput {
     let mut content = Vec::new();
     content.push(period_header_block(start, end));
 
-    let rows = build_period_summary_rows(period.len(), &period_snapshot, weekly_hrs);
-    content.push(period_summary_table_block(rows));
+    if period.is_empty() {
+        content.push(ContentBlock::markdown("No matching recordings. Calendar entries alone cannot establish completion or training load."));
+    } else {
+        let rows = build_period_summary_rows(period.len(), &period_snapshot, weekly_hrs);
+        content.push(period_summary_table_block(rows));
+    }
 
     if let Some(block) = render_etvs_section(period_context.metrics.etvs.as_ref()) {
         content.push(block);
@@ -64,7 +68,7 @@ pub(crate) fn render_period(report: PeriodReport) -> IntentOutput {
     append_planned_workouts_section(&mut content, &planned_workouts);
     append_calendar_events_section(&mut content, &calendar_events);
 
-    if !requested.is_empty() {
+    if !period.is_empty() && !requested.is_empty() {
         let rows = build_requested_period_metric_rows(
             &requested,
             &period,
@@ -75,7 +79,7 @@ pub(crate) fn render_period(report: PeriodReport) -> IntentOutput {
         content.extend(requested_period_metrics_blocks(rows));
     }
 
-    if !matches!(analysis_type, "summary" | "coach_review") {
+    if !period.is_empty() && !matches!(analysis_type, "summary" | "coach_review") {
         trends::append_trend_sections(&mut content, &period_context, &period_activities, &fetched);
 
         let metric_sections = metrics::MetricSections {
@@ -89,26 +93,30 @@ pub(crate) fn render_period(report: PeriodReport) -> IntentOutput {
         power::append_power_curve_section(&mut content, &period_context, &power);
         power::append_cp_diagnostics_section(&mut content, &period_context);
         metrics::append_ultra_specific_sections(&mut content, &metric_sections);
-
-        if let Some(block) = data_availability_block(
-            &period_context.audit.degraded_mode_reasons,
-            period_context.audit.all_available(),
-        ) {
-            content.push(block);
-        }
     }
 
-    sessions::append_session_sections(
-        &mut content,
-        &sessions::SessionSectionsInput {
-            analysis_type,
-            include_sessions,
-            description_filter,
-            period: &period_activities,
-            fetched: &fetched,
-            window: &window,
-        },
-    );
+    if !matches!(analysis_type, "summary" | "coach_review")
+        && let Some(block) = data_availability_block(
+            &period_context.audit.degraded_mode_reasons,
+            period_context.audit.all_available(),
+        )
+    {
+        content.push(block);
+    }
+
+    if !period.is_empty() {
+        sessions::append_session_sections(
+            &mut content,
+            &sessions::SessionSectionsInput {
+                analysis_type,
+                include_sessions,
+                description_filter,
+                period: &period_activities,
+                fetched: &fetched,
+                window: &window,
+            },
+        );
+    }
 
     let as_of = facts.as_of;
     let mut output = build_period_output(content, &period_context, weekly_hrs, period.len());
@@ -173,6 +181,19 @@ fn build_period_output(
     _weekly_hrs: f64,
     total_count: usize,
 ) -> IntentOutput {
+    if total_count == 0 {
+        return IntentOutput::new(content)
+            .with_suggestions(vec![
+                "Review planned dates and durations in metadata.facts.calendar.".into(),
+            ])
+            .with_next_actions(vec![
+                "Repeat analyze_training when recordings are available.".into(),
+            ])
+            .with_metadata(crate::content::OutputMetadata {
+                total_count: Some(0),
+                ..Default::default()
+            });
+    }
     let mut suggestions = period_context.guidance.suggestions.clone();
     if suggestions.is_empty() {
         suggestions = vec!["Compare recorded work with the athlete's goals, current phase and feedback before changing load.".into()];
