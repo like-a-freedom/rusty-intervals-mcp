@@ -91,7 +91,9 @@ Read-only coaching intents use a deterministic pipeline to compute metrics from 
 
 **Strategic Capabilities:** Banister TSB forecast with fatigue class projection, power curve 2-window comparison (delta per anchor, rotation index, system status), ultra-specific context tokens (back-to-back load, vert/week, longest-run ratio, elevation specificity), adaptive decision engine (ADE) with operational state and risk level.
 
-**Load management:** ACWR context, monotony, strain, fatigue index, stress tolerance, durability index, recovery interpretation, stream-derived execution signals.
+**Load management:** ACWR context, monotony, strain, fatigue index, stress tolerance, recovery interpretation and stream-derived execution signals. The server reports endurance evidence from comparable efforts. The Rust field `durability_index` remains available for compatibility. The server leaves it unset because the [metric methods](docs/METRIC_METHODS.md) exclude a generic durability score.
+
+Detailed period analysis compares 1, 5, 20 and 60 minute power across two windows before generating guidance. Plateau and fatigue suggestions require matching samples at all four durations. Mixed changes take precedence over individual gains. The `summary` and `coach_review` modes skip power-curve requests. Calendar entries in `metadata.facts.calendar` retain explicit `indoor` values, including `false`.
 
 ### Evidence-Qualified Coaching Metrics
 
@@ -293,7 +295,7 @@ Use the athlete's local time and duration in seconds. Each block covers up to 36
 
 A single session can omit both period dates and use its own local day. Multi-session blocks require both dates. Omit `sessions` only for the generic template. The time limit constrains the draft. Load projections need actual load evidence. A library copy uses `library_workout_id` and keeps the original intact. For a single new workout specify `new_type`. For changes to existing events use `target_event_ids` with string IDs. Review the selected changes and follow the [confirmation sequence](#5-safer-mutation-flows).
 
-Use `sessions[].indoor` in a plan or `new_indoor` in `modify_training`. Set `true` for indoor or `false` for outdoor. Omit the field to inherit the library setting, preserve an existing event or use the calendar default for a new event. The recorded activity's `trainer` flag is independent.
+Use `sessions[].indoor` in a plan or `new_indoor` in `modify_training`. Set `true` for indoor or `false` for outdoor. Omit the field to inherit the library setting, preserve an existing event or use the calendar default for a new event. An explicit `null` is invalid. The recorded activity's `trainer` flag is independent.
 
 For a future workout, append coach notes as a plain paragraph after the timed steps in `steps_text` or `new_description`. Keep the original steps when editing because `new_description` replaces the whole description. A line starting with `- ` and a duration can become a step. Only a following timed section such as a cooldown replaces the final recovery of a repeated block. A calendar `NOTE` belongs to the day. Separate comments through `annotate_activity` require a recorded activity.
 
@@ -385,7 +387,7 @@ Responses are shaped for actionability:
 The server computes important metrics and interpretations itself, including portions of:
 
 - readiness context
-- fatigue and load guidance (Fatigue Index, Stress Tolerance, Durability Index)
+- fatigue and load guidance (Fatigue Index and Stress Tolerance)
 - stream-aware execution signals
 - training period summaries
 

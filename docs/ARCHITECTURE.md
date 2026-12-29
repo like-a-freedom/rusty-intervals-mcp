@@ -9,7 +9,7 @@
 
 ## Startup and transports
 
-The binary defaults to `MCP_TRANSPORT=stdio`: rmcp uses stdin/stdout and the handler uses the configured athlete ID and API key. The `http` transport serves stateful Streamable HTTP using per-request JWT credentials; it does not need an athlete or API key at startup. Both standard entry paths open the [SQLite state store](#durable-local-state) before serving requests.
+The binary defaults to `MCP_TRANSPORT=stdio`. rmcp uses stdin/stdout and the handler uses the configured athlete ID and API key. Streamable HTTP authenticates each request with a JWT and needs no athlete or API key at startup. Both entry paths open the [SQLite state store](#durable-local-state) before serving requests.
 
 ## Layering (HTTP mode)
 
@@ -28,9 +28,7 @@ TCP listener (socket2 keepalive)
 
 With a prefix, `request_id_middleware` runs outside `apply_public_base_path`, so out-of-prefix 404s and the trailing-slash prefix redirect still receive `X-Request-ID` and structured access logs, while the HTTP metrics middleware remains inside the mounted app. See [ADR-0010](adr/0010-public-base-path-prefix.md) and [HTTP reliability](HTTP_RELIABILITY.md) for proxy handling.
 
-The `Mcp-Session-Id` lifecycle (create / initialize / close) is managed by
-rmcp's StreamableHttpService with a `LoggingSessionManager` decorator
-(`session.rs`) that logs session open/close with client identity and lifetime.
+MCP `2026-07-28` requests are stateless and can start with `server/discover` without initialization or a session ID. Legacy clients initialize an HTTP session. For these clients rmcp manages the `Mcp-Session-Id` lifecycle and `LoggingSessionManager` in `session.rs` logs session open and close, client identity and lifetime.
 
 ### `/mcp` sub-layers (inside the router)
 
@@ -40,7 +38,7 @@ DefaultBodyLimit        — MAX_HTTP_BODY_SIZE for Axum extractors (also wired t
 Auth middleware         — verifies bearer JWT; inserts credentials and replay owner
 GovernorLayer           — bucket keyed by the authenticated athlete
 Extension(HttpBaseUrl)  — configured upstream base URL
-rmcp StreamableHttpService — Host + Origin checks, MAX_HTTP_BODY_SIZE POST guard, JSON-RPC (2024-11-05..=2026-07-28), json_response, cancellation-linked sessions
+rmcp StreamableHttpService — Host + Origin checks, MAX_HTTP_BODY_SIZE POST guard, JSON-RPC (2024-11-05..=2026-07-28), json_response, cancellation-linked legacy sessions
     ↓
 Intent router           — shared handler registry reused per request with per-tenant client + RouteScope, polymorphic OCP validation/idempotency hooks, ExecutionContext (cancellation + progress), orchestration; journal for supported writes
 Internal execution      — typed Intervals.icu client (per-athlete pacing, 429 cooldown/retry, circuit breaker) and optional dynamic dispatch
@@ -54,9 +52,7 @@ the server exposes curated coaching `prompts` (`prompts/list`, `prompts/get`) an
 `completions` (`completion/complete`), advertises public discovery cache hints (`cacheScope: "public"`,
 `ttlMs: 300000`) on `server/discover` and list endpoints under MCP `2026-07-28+`, and propagates
 protocol-agnostic `ExecutionContext` cancellation and progress signals through read-only multi-call
-orchestration. Once reserved, the journal tracks the outcome of an upstream mutation even if the caller disconnects. OpenAPI operation ids remain
-private implementation capabilities and are neither listed as individual MCP tools nor
-accepted as `tools/call` names. See [ADR-0013](adr/0013-read-only-dynamic-query-seam.md),
+orchestration. Once reserved, the journal tracks the outcome of an upstream mutation even if the caller disconnects. The optional raw-query tools expose eligible OpenAPI operation IDs as data. These IDs cannot be used as `tools/call` names. See [ADR-0013](adr/0013-read-only-dynamic-query-seam.md),
 [ADR-0014](adr/0014-native-rmcp-and-mcp-spec-alignment.md),
 [ADR-0017](adr/0017-activity-annotations-and-blood-lactate.md), and
 [ADR-0018](adr/0018-upstream-pacing-and-rate-limiting.md).
@@ -92,7 +88,9 @@ Period summaries use projected lists and dated calendar evidence. Detailed worko
 
 Durable replay covers non-dry-run writes with an `idempotency_token` in `plan_training`, `modify_training`, `annotate_activity`, `manage_gear` and `manage_profile` threshold and wellness updates. After local validation, the journal reserves the scoped key (normalized upstream URL, athlete, and token) before calling upstream. Completed results can replay for 24 hours to the original owner. HTTP ownership follows the JWT identity. Active operations left behind at restart become unknown. Unknown records block resubmission indefinitely. The original owner can inspect the status with `manage_profile` and the original token. This action never replays a response or clears a reservation. The SQLite v1-to-v2 schema upgrade preserves older unscoped rows. They block matching keys without replay while retained.
 
-There is no JSON import for either the token registry or the operation history. Unset the obsolete registry environment variable and use a separate SQLite file; reissue registry-backed JWTs. Do not replace a legacy journal with an empty database and resume automatic retries: preserve the old files and reconcile outstanding writes upstream first. An existing non-SQLite file at the state path fails startup without importing or overwriting it.
+If preparation fails and the handler can prove no write was sent, the journal releases the reservation. When a multi-event edit fails during a PUT, `operation_status` can report accepted, uncertain and unsent event IDs in `metadata.steps`. A process crash can leave an unknown outcome without step details. Reconcile affected IDs before making further changes.
+
+There is no JSON import for either the token registry or the operation history. Unset the obsolete registry environment variable and use a separate SQLite file. Reissue registry-backed JWTs. Preserve legacy journals and reconcile outstanding writes upstream before enabling retries. An existing non-SQLite file at the state path fails startup without importing or overwriting it.
 
 ## TCP keepalive
 
@@ -118,6 +116,7 @@ The standard HTTP server publishes Prometheus metrics at `GET /metrics`; STDIO d
 |-------|--------------------------------|
 | HTTP requests | `mcp_http_requests_total{method,path,status}`, `mcp_http_request_duration_seconds{method,path}`, `mcp_active_requests` |
 | Rate limit | `mcp_rate_limited_total{scope}` |
+| Athletes | `mcp_active_athletes` (distinct athletes active in the last 300 seconds), `mcp_athlete_activity_bucket` (active count sampled on athlete activity) |
 | Auth | `mcp_tokens_issued_total{source}` (`jwt` or `ui`), `mcp_token_verifications_total{status}`, `mcp_auth_failures_total{reason}` |
 | Tool calls | `mcp_tool_calls_total{tool,status}` (`success` or `error`), `mcp_tool_duration_seconds{tool}` |
 | MCP sessions and methods | `mcp_mcp_sessions_total{status}` (`started` or `ended`), `mcp_mcp_method_calls_total{method}` |
@@ -127,7 +126,7 @@ The standard HTTP server publishes Prometheus metrics at `GET /metrics`; STDIO d
 | Dynamic dispatch | `mcp_dynamic_dispatch_total{method, outcome}` |
 | Read-only query seam | `mcp_raw_query_total{tool, outcome}` |
 
-HTTP metrics use the matched route template (or `unknown`), not the raw URL. The active gauge and latency histogram track requests until a response is produced, not the lifetime of a streaming response. UI actions also use `mcp_ui_action_total{action}` (without the `intervals_icu_` prefix).
+Each scrape refreshes the active athlete count and expires old entries without adding activity samples. HTTP metrics use the matched route template or `unknown`. The active request gauge and latency histogram track requests until a response is produced. UI actions also use `mcp_ui_action_total{action}` (without the `intervals_icu_` prefix).
 
 ## Testing strategy
 

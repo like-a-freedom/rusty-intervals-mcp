@@ -131,7 +131,7 @@ At the `lib.rs` boundary (`call_tool` and `call_raw_query_tool`):
   - On cancellation, return `IntentError::Cancelled` (or abort via `McpError::internal_error("request cancelled", None)` before emitting partial output).
 - **Mutating / Journaled operations** (`plan_training`, `modify_training`, `manage_profile(update_thresholds)`, `manage_gear(add|retire)`):
   - Check `cancel.is_cancelled()` **only pre-flight** before reserving the journal key and before dispatching any upstream write.
-  - Once journal reservation/dispatch begins, **do NOT drop the future** on `notifications/cancelled`; let the `OperationJournal` finish recording `completed` or `unknown` so [ADR-0012](0012-single-process-sqlite-state.md) idempotency invariants cannot be corrupted.
+  - Once journal reservation/dispatch begins, **do NOT drop the future** on `notifications/cancelled`. Let the `OperationJournal` finish recording `completed` or `unknown` so [ADR-0012](../../adr/0012-single-process-sqlite-state.md) idempotency invariants cannot be corrupted.
 
 Only a handler-declared preview may bypass the mutation journal; an arbitrary `dry_run` field MUST NOT make a real write cancellable or replayable without protection. `plan_training`, `manage_gear`, and `manage_profile` do not implement preview writes.
 

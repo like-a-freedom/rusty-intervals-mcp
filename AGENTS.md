@@ -12,7 +12,7 @@ Purpose: operating manual for coding agents working in `rusty-intervals-mcp`.
 ## Project snapshot
 
 - Language: Rust; toolchain is `channel = "stable"` in `rust-toolchain.toml`
-  (the MCP crate declares Rust 1.99 as its minimum supported version)
+  (the MCP crate declares Rust 1.101 as its minimum supported version)
 - Workspace crates:
   - `crates/intervals_icu_client` — HTTP client, circuit breaker, upstream
     metrics + failure logging, API compatibility helpers

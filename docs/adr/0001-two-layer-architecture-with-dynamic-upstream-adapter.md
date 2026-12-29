@@ -36,7 +36,7 @@ The two layers connect via an `IntervalsClient` adapter:
 
 | Condition | Outcome |
 |---|---|
-| Registry unavailable | `Ok(None)` — silent fallthrough to typed fallback |
+| Registry unavailable | `Ok(None)` with a warning and a `registry_unavailable` metric. The typed client handles the request. |
 | Operation unmapped | `Ok(None)` — silent fallthrough to typed fallback |
 | Dispatch fails | `Err` — surface per this ADR |
 | HTTP non-2xx | `Err(IntervalsError::from_status(...))` — preserves status so `is_not_found` / `is_auth_error` / `is_rate_limited` keep working |
@@ -44,13 +44,13 @@ The two layers connect via an `IntervalsClient` adapter:
 
 ### Error handling
 
-Dynamic errors surface (no silent fallback). The `intervals_icu_mcp_dynamic_dispatch_total{method, outcome}` metric records six outcomes: `dispatched`, `registry_unavailable`, `dispatch_error`, `http_error`, `decode_error`. The silent fallthrough path (registry unavailable or operation unmapped) is intentionally not recorded — it is the normal state during strangler-fig migration.
+The adapter records `dispatched`, `registry_unavailable`, `dispatch_error`, `http_error` and `decode_error` in `intervals_icu_mcp_dynamic_dispatch_total{method, outcome}`. A successful HTTP dispatch can also record a decode error. Unmapped operations use the typed path silently. Errors after dispatch propagate to the caller.
 
 ## Consequences
 
 - **Positive:** The dynamic runtime is wired through `DynamicClientAdapter` for mapped `IntervalsClient` methods when `INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED` is enabled.
-- **Potential:** Adapter-specific methods can dispatch upstream operations without adding them to the typed trait. `get_athlete_training_plan` is such a method, but no production handler calls it.
-- **Positive:** The intent layer's nine-tool boundary is preserved. No upstream operation id is ever visible to MCP clients.
+- **Compatibility:** The public Rust helper `get_athlete_training_plan` is for dynamic-only access. The production plan reader uses `IntervalsClient::get_training_plan_assignment`, which also supports typed fallback.
+- **Positive:** The curated tool boundary is preserved. [ADR-0013](0013-read-only-dynamic-query-seam.md) allows eligible GET operation IDs as data in the bounded query tools.
 - **Negative:** Two code paths exist for each upstream operation (typed + dynamic). Migration is incremental, so some operations may never be typed. This is acceptable — the strangler fig is a migration pattern, not a mandate.
 
 ## Open Questions
@@ -61,4 +61,4 @@ Dynamic errors surface (no silent fallback). The `intervals_icu_mcp_dynamic_disp
 
 ## Verification Gate
 
-The adaptivity gate requires a handler to use an upstream operation absent from the typed `IntervalsClient` trait. It remains open: `DynamicClientAdapter::get_athlete_training_plan` is called only by unit tests, not by a production handler. One test checks that an unavailable registry returns `NotFound`; another uses a synthetic spec and checks for an error other than `NotFound`. These tests do not establish a successful upstream request or handler integration.
+Verify the production path through `analyze_training` with `include_plan_context: true`. With dynamic dispatch enabled and the operation mapped, the adapter must call `getAthleteTrainingPlan` once and return the selected assignment fields. With dispatch disabled, the typed client must produce the same assignment. Omission of the option must skip the plan read. A second call through the dynamic-only helper would duplicate this read.
