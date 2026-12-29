@@ -35,7 +35,7 @@ pub(super) struct PlannedSession {
     #[serde(skip_serializing_if = "Option::is_none")]
     library_workout_id: Option<i64>,
     /// Use "- 5m Z2" lines for timed steps. A 3x header repeats the section.
-    /// Before a cooldown the final recovery is omitted. Append coach notes as plain text.
+    /// Include every recovery. Separate the next group with a blank line or heading.
     #[serde(skip_serializing_if = "Option::is_none")]
     steps_text: Option<String>,
     /// Coach estimate in training-load points, for review only.

@@ -10,7 +10,9 @@ Use `shift_days` to move selected IDs together while preserving local times and 
 
 Use `new_duration_s` for exact seconds, or `new_duration` in H:MM. If both are supplied, they must agree. Keep Workout Builder targets and units in `new_description`. Creation can derive duration from unambiguous timed steps. A supplied duration must match those steps.
 
-For a future workout, append notes as plain text after the steps. Keep all existing steps because `new_description` replaces the full text. Avoid a timed `- ` line for a note. Separate comments require a recorded activity.
+Each repeat includes its full recovery. Start the next section with a heading or blank line. For three efforts and only two recoveries, repeat the pair twice, then list the last effort outside the block. Use explicit pace units such as `7:15-7:00/km Pace`.
+
+For a future workout, append notes as plain text after a blank line below all steps. Keep all existing steps because `new_description` replaces the full text. Avoid step prefixes and repeat markers in notes. Separate comments require a recorded activity.
 
 To place a library workout, use `action: create`, `library_workout_id` and `new_date`. The server copies its current sport, duration, name, description and indoor setting. Use `new_indoor` to choose indoor (`true`) or outdoor (`false`). Omit it to preserve the template or event setting. The template remains unchanged. Review the source fingerprint and use preview/apply. If the template changes, preview again.
 

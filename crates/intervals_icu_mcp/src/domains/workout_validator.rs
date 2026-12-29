@@ -101,7 +101,8 @@ fn parse_step_duration(line: &str) -> Option<u32> {
                 found = true;
                 i += 1;
             }
-            b'm' => {
+            // A pace denominator such as /100m is not another duration.
+            b'm' if !line[..num_start].ends_with('/') => {
                 total = total.saturating_add(num.saturating_mul(60));
                 found = true;
                 i += 1;
@@ -222,51 +223,32 @@ fn extract_repeat_count(line: &str) -> Option<u32> {
 /// that multiplies the duration of all steps in that section.
 fn parse_workout_sections(description: &str) -> Vec<WorkoutSection> {
     let mut sections: Vec<WorkoutSection> = Vec::new();
-    let mut current_repeat: u32 = 1;
+    let mut next_count = Some(1);
 
     for (idx, raw_line) in description.lines().enumerate() {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
-            continue;
-        }
-
-        if trimmed.starts_with("- ") {
-            if let Some(secs) = parse_step_duration(trimmed) {
-                let step = ParsedStep {
-                    line: idx + 1,
-                    text: trimmed.to_string(),
-                    duration_seconds: secs,
-                };
-                match sections.last_mut() {
-                    Some(section) => section.steps.push(step),
-                    None => {
-                        sections.push(WorkoutSection {
-                            repeat_count: current_repeat,
-                            steps: vec![step],
-                        });
-                    }
-                }
+            // A blank line after steps ends the group, even without a new heading.
+            next_count.get_or_insert(1);
+        } else if !trimmed.starts_with("- ") {
+            next_count = Some(extract_repeat_count(trimmed).unwrap_or(1));
+        } else if let Some(duration_seconds) = parse_step_duration(trimmed) {
+            if let Some(repeat_count) = next_count.take() {
+                sections.push(WorkoutSection {
+                    repeat_count,
+                    steps: Vec::new(),
+                });
             }
-        } else {
-            current_repeat = extract_repeat_count(trimmed).unwrap_or(1);
-            sections.push(WorkoutSection {
-                repeat_count: current_repeat,
-                steps: Vec::new(),
-            });
+            if let Some(section) = sections.last_mut() {
+                section.steps.push(ParsedStep {
+                    line: idx + 1,
+                    text: trimmed.to_owned(),
+                    duration_seconds,
+                });
+            }
         }
     }
-
-    // A standalone note is a section header without steps. Only a following
-    // workout section can replace the last recovery in a repeated block.
-    sections.retain(|section| !section.steps.is_empty());
     sections
-}
-
-impl WorkoutSection {
-    fn final_steps(&self, followed: bool) -> &[ParsedStep] {
-        let skip_recovery = followed && self.repeat_count > 1 && self.steps.len() > 1;
-        &self.steps[..self.steps.len() - usize::from(skip_recovery)]
-    }
 }
 
 /// Expand only timed constant FTP targets. Free text and unsupported targets
@@ -281,13 +263,12 @@ pub(crate) fn ftp_steps(description: &str) -> Option<Vec<(u32, f64)>> {
         return None;
     }
     let mut result = Vec::new();
-    for (i, s) in sections.iter().enumerate() {
+    for s in &sections {
         if s.repeat_count == 0 || s.repeat_count > 256 {
             return None;
         }
-        for r in 0..s.repeat_count {
-            let steps = s.final_steps(r + 1 == s.repeat_count && i + 1 < sections.len());
-            for step in steps {
+        for _ in 0..s.repeat_count {
+            for step in &s.steps {
                 let mut words = step.text.split_whitespace();
                 let _dash = words.next()?;
                 let _duration = words.next()?;
@@ -308,30 +289,17 @@ pub(crate) fn ftp_steps(description: &str) -> Option<Vec<(u32, f64)>> {
 
 /// Sum all step durations accounting for section repeat counts.
 ///
-/// When a repeat block (N > 1) is followed by another section (e.g. Cooldown),
-/// Intervals.icu drops the trailing step from the last repetition. This mirrors
-/// the Workout Builder behavior where the final recovery transitions directly
-/// into the next section rather than playing out fully.
+/// Every repetition contains every listed step, including the final recovery.
 pub fn sum_step_durations_with_repeats(description: &str) -> u32 {
-    let sections = parse_workout_sections(description);
-    let len = sections.len();
-
-    sections
+    parse_workout_sections(description)
         .iter()
-        .enumerate()
-        .map(|(i, section)| {
-            if section.repeat_count == 0 {
-                return 0;
-            }
-            let seconds = |steps: &[ParsedStep]| {
-                steps
-                    .iter()
-                    .map(|s| s.duration_seconds)
-                    .fold(0, u32::saturating_add)
-            };
-            seconds(&section.steps)
-                .saturating_mul(section.repeat_count - 1)
-                .saturating_add(seconds(section.final_steps(i + 1 < len)))
+        .map(|section| {
+            section
+                .steps
+                .iter()
+                .map(|s| s.duration_seconds)
+                .fold(0, u32::saturating_add)
+                .saturating_mul(section.repeat_count)
         })
         .fold(0, u32::saturating_add)
 }
@@ -438,6 +406,7 @@ pub fn validate_workout_syntax(description: &str) -> Vec<WorkoutWarning> {
                 }
                 if let Ok(num) = step.text[num_start..scan_i].parse::<u32>()
                     && num >= 100
+                    && !step.text[..num_start].ends_with('/')
                     && scan_i < step_bytes.len()
                     && step_bytes[scan_i] == b'm'
                 {
@@ -481,9 +450,8 @@ pub fn validate_workout_syntax(description: &str) -> Vec<WorkoutWarning> {
             let before = &text[..abs_hyphen];
             let before_num_end = before.trim_end().len();
             let before_num_start = before[..before_num_end]
-                .rfind(|c: char| !c.is_ascii_digit() && c != '.')
-                .map(|p| p + 1)
-                .unwrap_or(0);
+                .trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')
+                .len();
             let num_before: &str = before[before_num_start..before_num_end].trim();
 
             // Look forwards for a number
@@ -499,7 +467,10 @@ pub fn validate_workout_syntax(description: &str) -> Vec<WorkoutWarning> {
                 && num_before.chars().all(|c| c.is_ascii_digit() || c == '.')
                 && num_after.chars().all(|c| c.is_ascii_digit() || c == '.');
 
-            if looks_like_range {
+            // In 7:15-7:00/km Pace the apparent range 15-7 spans two clocks.
+            let pace_range = before[..before_num_start].ends_with(':')
+                && after[after_num_len..].starts_with(':');
+            if looks_like_range && !pace_range {
                 // Check if there's a % after the second number
                 let after_range = after[after_num_len..].trim();
                 if !after_range.starts_with('%')
@@ -896,6 +867,21 @@ Cooldown
     }
 
     #[test]
+    fn absolute_pace_ranges_are_targets_and_do_not_add_minutes() {
+        for pace in [
+            "7:15-7:00",
+            "7:15-7:00/km",
+            "7:15/km-7:00/km",
+            "1:50-1:45/100m",
+            "1:25-1:20/400m",
+        ] {
+            let result = validate_workout_description(&format!("- 10m {pace} Pace"), Some(600));
+            assert_eq!(result.total_step_seconds, 600, "{pace}");
+            assert!(result.warnings.is_empty(), "{pace}: {:?}", result.warnings);
+        }
+    }
+
+    #[test]
     fn warns_on_range_without_percent() {
         // "95-105" without % at the end should trigger a warning
         let desc = "- 5m 95-105";
@@ -1137,6 +1123,27 @@ Cooldown
     // --- sum_step_durations_with_repeats ---
 
     #[test]
+    fn repeat_followed_by_a_flat_step_keeps_every_recovery() {
+        let expected = [
+            (1200, 60.0),
+            (480, 90.0),
+            (180, 50.0),
+            (480, 90.0),
+            (180, 50.0),
+            (480, 90.0),
+            (180, 50.0),
+            (720, 55.0),
+        ];
+        for separator in ["\n\n", "\nCooldown\n", "\n\nCooldown\n"] {
+            let text = format!("- 20m 60%\nMain 3x\n- 8m 90%\n- 3m 50%{separator}- 12m 55%");
+            let result = validate_workout_description(&text, Some(3900));
+            assert_eq!(result.total_step_seconds, 3900, "{text}");
+            assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+            assert_eq!(ftp_steps(&text).as_deref(), Some(expected.as_slice()));
+        }
+    }
+
+    #[test]
     fn sum_with_repeats_accounts_for_section_multipliers() {
         let desc = "\
 Warmup
@@ -1149,13 +1156,9 @@ Main Set 3x
 Cooldown
 - 10m 50%";
         // Raw sum: 600 + 300 + 180 + 600 = 1680
-        // Intervals.icu drops trailing recovery on last rep when followed by Cooldown:
-        // Warmup: 600
-        // 3x block: 2*(480) + (480-180) = 960 + 300 = 1260
-        // Cooldown: 600
-        // Total: 600 + 1260 + 600 = 2460
+        // 600 + 3 * (300 + 180) + 600 = 2640 seconds.
         assert_eq!(sum_step_durations(desc), 1680);
-        assert_eq!(sum_step_durations_with_repeats(desc), 2460);
+        assert_eq!(sum_step_durations_with_repeats(desc), 2640);
     }
 
     #[test]
@@ -1171,11 +1174,8 @@ Main Set 2x
 
 Cooldown
 - 10m 50%";
-        // Warmup: 600
-        // 2x block: 1*(480) + (480-180) = 480 + 300 = 780
-        // Cooldown: 600
-        // Total: 600 + 780 + 600 = 1980
-        assert_eq!(sum_step_durations_with_repeats(desc), 1980);
+        // 600 + 2 * (300 + 180) + 600 = 2160 seconds.
+        assert_eq!(sum_step_durations_with_repeats(desc), 2160);
     }
 
     #[test]
@@ -1241,12 +1241,8 @@ EmptyHeader
 
 Cooldown
 - 10m 50%";
-        // Warmup: 600
-        // 3x block (subsequent section exists): 2*(480) + (480-180) = 1260
-        // EmptyHeader: 0
-        // Cooldown: 600
-        // Total: 600 + 1260 + 0 + 600 = 2460
-        assert_eq!(sum_step_durations_with_repeats(desc), 2460);
+        // EmptyHeader contributes zero seconds. All three recoveries remain.
+        assert_eq!(sum_step_durations_with_repeats(desc), 2640);
     }
 
     #[test]
@@ -1270,16 +1266,15 @@ Cooldown
 
 1x
 - 5m Z1";
-        // 3x block followed by 1x: drop trailing 1m on last rep
-        // 2*(180) + (180-60) + 300 = 360 + 120 + 300 = 780
-        assert_eq!(sum_step_durations_with_repeats(desc), 780);
+        // 3 * (120 + 60) + 300 = 840 seconds.
+        assert_eq!(sum_step_durations_with_repeats(desc), 840);
     }
 
     // --- validate_workout_description with repeats ---
 
     #[test]
     fn no_false_positive_duration_mismatch_with_repeats() {
-        // Main Set 3x with trailing recovery dropped: 2460s (41m)
+        // Main Set 3x with all three recoveries: 2640s (44m)
         let desc = "\
 Warmup
 - 10m 50%
@@ -1290,8 +1285,8 @@ Main Set 3x
 
 Cooldown
 - 10m 50%";
-        let result = validate_workout_description(desc, Some(2460));
-        assert_eq!(result.total_step_seconds, 2460);
+        let result = validate_workout_description(desc, Some(2640));
+        assert_eq!(result.total_step_seconds, 2640);
         assert!(
             !result
                 .warnings

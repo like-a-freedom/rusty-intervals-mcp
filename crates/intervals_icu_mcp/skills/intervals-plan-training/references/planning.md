@@ -17,7 +17,7 @@ Start a preview with a unique idempotency_token and an inclusive period of up to
 }
 ```
 
-For timed repeats, put the count on a heading and use one line per step. The local duration check skips the last recovery when a cooldown follows a repeat section. For example, this ride totals 26 minutes with three efforts and two recoveries.
+For timed repeats, put the count on a heading and use one line per step. Every repetition includes all listed steps. A blank line or a new heading ends the block. This ride totals 28 minutes with three efforts and three recoveries.
 
 ```text
 Warmup
@@ -29,7 +29,7 @@ Cooldown
 - 8m 55%
 ```
 
-Check each target against the agreed units. If the athlete wants a final recovery too, list the steps explicitly.
+For three efforts and only two recoveries, use `Main 2x` followed by a separate final effort under its own heading before the cooldown. That version totals 26 minutes. Check each target against the agreed units. Absolute pace ranges such as `7:15-7:00/km Pace` are valid.
 
 Use a clear purpose in each name and specify units for numeric targets. For a library copy use `local_start` plus `library_workout_id` and inspect the source. Supply `estimated_load` only with a defensible estimate in training-load points. Estimates and threshold provenance are review inputs. The server does not write them as measured performance.
 

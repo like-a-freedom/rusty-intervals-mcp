@@ -8,7 +8,8 @@ All notable changes to this project will be documented in this file.
 - Set indoor or outdoor workouts with optional `plan_training.sessions[].indoor` and `modify_training.new_indoor`. Existing MCP calls can omit the flag to preserve the event or inherit the template setting. Rust callers constructing `Event` or `WorkoutItem` literals must add `indoor: None` or supply `Some(true)` or `Some(false)`.
 
 ### Fixed
-- Keep the last recovery when a repeated workout ends with plain coaching notes. Copy workouts from nested library folders and check the indoor setting against the preview and saved calendar.
+- Count every recovery in repeated workouts. Keep subsequent steps outside the group after a blank line or heading and accept absolute pace ranges.
+- Copy workouts from nested library folders and check the indoor setting against the preview and saved calendar.
 - Release unused journal reservations on proven pre-dispatch failures. Use the existing operation status check to reconcile accepted, uncertain and unsent event IDs after a failed calendar edit.
 - Compare power curves before building period guidance. Report mixed gains and declines together and preserve indoor settings in calendar facts.
 - Refresh the active athlete count on every Prometheus scrape, including during idle periods.

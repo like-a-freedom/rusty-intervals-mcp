@@ -297,7 +297,9 @@ A single session can omit both period dates and use its own local day. Multi-ses
 
 Use `sessions[].indoor` in a plan or `new_indoor` in `modify_training`. Set `true` for indoor or `false` for outdoor. Omit the field to inherit the library setting, preserve an existing event or use the calendar default for a new event. An explicit `null` is invalid. The recorded activity's `trainer` flag is independent.
 
-For a future workout, append coach notes as a plain paragraph after the timed steps in `steps_text` or `new_description`. Keep the original steps when editing because `new_description` replaces the whole description. A line starting with `- ` and a duration can become a step. Only a following timed section such as a cooldown replaces the final recovery of a repeated block. A calendar `NOTE` belongs to the day. Separate comments through `annotate_activity` require a recorded activity.
+For a future workout, append coach notes as a plain paragraph after the timed steps in `steps_text` or `new_description`. Keep the original steps when editing because `new_description` replaces the whole description. A line starting with `- ` and a duration can become a step. A calendar `NOTE` belongs to the day. Separate comments through `annotate_activity` require a recorded activity.
+
+Each [Workout Builder repeat](https://forum.intervals.icu/t/workout-builder/1163/614) includes the final recovery, even before a cooldown. End the block with a blank line or a heading. To skip the last recovery, put the final effort outside the repeat. [Absolute pace ranges](https://forum.intervals.icu/t/specify-workouts-using-absolute-pace/115846) such as `7:15-7:00/km Pace` need no percent sign.
 
 For a block, request `manage_profile` with `action: "coaching_context"`, the current local `date` and `planning: true`. Check source status, missing coverage and truncation in `metadata.planning`. The four trailing weeks exclude the current day. Unlinked workouts are unconfirmed.
 
