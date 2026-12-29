@@ -4,13 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-### Changed
+## [5.3.0] - 2026-12-30
+
+### Added
 - Optionally enforce weekly session counts and recovery time across a proposed plan and the surrounding calendar with `max_sessions_per_week` and `min_recovery_hours`.
-- Set planned distance in meters with `plan_training.sessions[].distance_m` or `modify_training.new_distance_m`. Rust callers constructing an `Event` literal also need `distance: None` or a positive distance in meters.
-- Set indoor or outdoor workouts with optional `plan_training.sessions[].indoor` and `modify_training.new_indoor`. Existing MCP calls can omit the flag to preserve the event or inherit the template setting. Rust callers constructing `Event` or `WorkoutItem` literals must add `indoor: None` or supply `Some(true)` or `Some(false)`.
+- Set planned distance in meters with `plan_training.sessions[].distance_m` or `modify_training.new_distance_m`. Review the saved distance even for races without a finish time.
+- Set indoor or outdoor workouts with optional `plan_training.sessions[].indoor` and `modify_training.new_indoor`. Omit the flag to preserve an event setting or inherit the template setting.
+
+### Changed
+- Include a timer in template and duration-only plans. Preserve prose-only prescriptions for clarification and flag empty saved workout guides during readback.
+- Require positive repeat counts and enough time for separate distance steps in training plans. Keep numbers in parenthesized coaching cues out of duration checks.
+- Check calendar IDs before approval. Bulk deletions need distinct numeric IDs. After deletion, `metadata.writes` counts accepted requests by event and `metadata.events_deleted` counts confirmed removals.
+
+### Breaking changes
+- Rust client 2.23.0 adds optional fields to public structs. Add `indoor: None` to `Event` and `WorkoutItem` literals and `distance: None` to `Event` literals when these values are unspecified.
 
 ### Fixed
-- Include a timer in template and duration-only plans. Block prose-only prescriptions for clarification and flag empty saved workout guides during readback.
+- Prevent stale creation previews, empty or unverified deletions and progress notifications from claiming success prematurely.
+- Round up HTTP 429 retry delays so clients never receive a zero-second wait.
 - Exclude calendar placeholders from activity totals. Omit performance and load assessments when a period has calendar entries but no recordings.
 - Normalize event categories for calendar edits before preview and apply. Flag any unexpected sport when reading back a new sportless PLAN marker.
 - Count every recovery in repeated workouts. Keep subsequent steps outside the group after a blank line or heading and accept absolute pace ranges.
