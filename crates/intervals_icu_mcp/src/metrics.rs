@@ -38,42 +38,24 @@ impl AthleteTracker {
     /// Returns the number of active athletes after recording (post-cleanup),
     /// so the caller can record a meaningful distributional metric.
     fn record_activity(&self, athlete_id: &str) -> usize {
+        let count = self.refresh(Some(athlete_id));
+        histogram!("intervals_icu_mcp_athlete_activity_bucket").record(count as f64);
+        count
+    }
+
+    /// Refresh the rolling count. A scrape has no athlete to mark as active.
+    fn refresh(&self, athlete_id: Option<&str>) -> usize {
         let Ok(mut athletes) = self.athletes.lock() else {
             tracing::warn!("athlete tracker mutex poisoned");
             return 0;
         };
         let now = std::time::Instant::now();
-
-        // Update last seen time for this athlete
-        let old_count = athletes.len();
-        athletes.insert(athlete_id.to_string(), now);
-        let new_count = athletes.len();
-
-        // If new athlete, increment the gauge
-        if new_count > old_count {
-            gauge!("intervals_icu_mcp_active_athletes").set(new_count as f64);
+        if let Some(id) = athlete_id {
+            athletes.insert(id.to_owned(), now);
         }
-
-        // Clean up old entries and update gauge
-        self.cleanup_old_entries(&mut athletes);
-
-        athletes.len()
-    }
-
-    /// Remove athletes whose last seen time is outside the window.
-    fn cleanup_old_entries(&self, athletes: &mut HashMap<String, std::time::Instant>) {
-        let now = std::time::Instant::now();
-        let cutoff = now.checked_sub(self.window_duration);
-
-        if let Some(cutoff) = cutoff {
-            athletes.retain(|_id, last_seen| *last_seen > cutoff);
-        } else {
-            // If subtraction failed, clear all (should never happen)
-            athletes.clear();
-        }
-
-        // Update gauge with current count
+        athletes.retain(|_, last_seen| now.duration_since(*last_seen) < self.window_duration);
         gauge!("intervals_icu_mcp_active_athletes").set(athletes.len() as f64);
+        athletes.len()
     }
 }
 
@@ -272,7 +254,10 @@ impl UnknownSnapshot {
     }
 }
 
-fn render_scrape(handle: &PrometheusHandle) -> String {
+fn render_scrape(handle: &PrometheusHandle, tracker: Option<&AthleteTracker>) -> String {
+    if let Some(tracker) = tracker {
+        tracker.refresh(None);
+    }
     // Keep both gauges from the same snapshot through rendering, even on concurrent scrapes.
     let stored = UNKNOWN_SNAPSHOT
         .lock()
@@ -288,8 +273,6 @@ fn render_scrape(handle: &PrometheusHandle) -> String {
 /// Outcomes:
 /// - `dispatched` — operation mapped, registry loaded, HTTP call
 ///   succeeded with 2xx.
-/// - `fallback` — operation had no mapping (silent typed-path
-///   fallthrough; the normal state during strangler-fig migration).
 /// - `registry_unavailable` — `DynamicRuntime::ensure_registry` failed;
 ///   adapter fell back to typed path. Indicates upstream spec fetch is
 ///   broken.
@@ -361,8 +344,7 @@ pub fn decrement_active_requests() {
 /// value) rather than the previous constant `1.0` placeholder.
 pub fn record_athlete_activity(athlete_id: &str) {
     if let Some(tracker) = ATHLETE_TRACKER.get() {
-        let active_count = tracker.record_activity(athlete_id);
-        histogram!("intervals_icu_mcp_athlete_activity_bucket").record(active_count as f64);
+        tracker.record_activity(athlete_id);
     }
 }
 
@@ -407,7 +389,7 @@ pub fn create_metrics_router() -> axum::Router {
         // Get metrics output
         match get_prometheus_handle() {
             Some(handle) => {
-                let body = render_scrape(handle);
+                let body = render_scrape(handle, ATHLETE_TRACKER.get());
                 ([("content-type", "text/plain; version=0.0.4")], body).into_response()
             }
             None => (StatusCode::SERVICE_UNAVAILABLE, "Metrics not initialized").into_response(),
@@ -636,12 +618,56 @@ mod tests {
     }
 
     #[test]
+    fn idle_scrapes_expire_athletes_without_recording_activity() {
+        let recorder = PrometheusBuilder::new()
+            .set_buckets(&[1.0, 2.0])
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        ::metrics::with_local_recorder(&recorder, || {
+            let tracker = AthleteTracker::new(1);
+            tracker.record_activity("one");
+            let scrape = || render_scrape(&handle, Some(&tracker));
+            let before = scrape();
+            assert!(
+                before
+                    .lines()
+                    .any(|line| line == "intervals_icu_mcp_active_athletes 1"),
+                "{before}"
+            );
+            *tracker.athletes.lock().unwrap().get_mut("one").unwrap() =
+                std::time::Instant::now() - Duration::from_secs(2);
+            for _ in 0..2 {
+                let metrics = scrape();
+                assert!(
+                    metrics
+                        .lines()
+                        .any(|line| line == "intervals_icu_mcp_active_athletes 0"),
+                    "{metrics}"
+                );
+                assert!(
+                    metrics
+                        .lines()
+                        .any(|line| line == "intervals_icu_mcp_athlete_activity_bucket_count 1"),
+                    "{metrics}"
+                );
+            }
+        });
+    }
+
+    #[test]
     fn athlete_tracker_cleanup_removes_old_entries() {
         let tracker = AthleteTracker::new(300);
         tracker.record_activity("athlete-1");
-        std::thread::sleep(Duration::from_millis(10));
         let count = tracker.record_activity("athlete-2");
         assert_eq!(count, 2);
+        *tracker
+            .athletes
+            .lock()
+            .unwrap()
+            .get_mut("athlete-1")
+            .unwrap() = std::time::Instant::now() - Duration::from_secs(300);
+        assert_eq!(tracker.record_activity("athlete-2"), 1);
     }
 
     #[test]
