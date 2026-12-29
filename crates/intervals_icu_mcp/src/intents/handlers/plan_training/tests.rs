@@ -35,6 +35,7 @@ async fn null_indoor_is_not_a_valid_planned_session_flag() {
 #[tokio::test]
 async fn block_preview_never_places_a_workout_on_a_protected_race_date() {
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        distance: None,
         indoor: None,
         id: Some("900".into()),
         start_date_local: "2027-02-02T09:00:00".into(),
@@ -50,6 +51,31 @@ async fn block_preview_never_places_a_workout_on_a_protected_race_date() {
     }),client,None).await.unwrap();
     assert_eq!(output.metadata.extra.get("status"), Some(&json!("blocked")));
     assert_eq!(output.metadata.events_created, Some(0));
+}
+
+#[tokio::test]
+async fn planned_distance_survives_preview_and_bulk_create() {
+    let client = Arc::new(MockIntervalsClient::builder());
+    let handler = PlanTrainingHandler::new();
+    let mut args = json!({
+        "period_start":"2027-02-01","period_end":"2027-02-07","adaptive":false,
+        "dry_run":true,"idempotency_token":"planned-distance",
+        "sessions":[{"local_start":"2027-02-02T18:00:00","sport":"Run",
+            "steps_text":"- 30m Z2","duration_s":1800,"distance_m":5000.5}]
+    });
+    let preview = handler
+        .execute(args.clone(), client.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(preview.metadata.extra["changes"][0]["distance"], 5000.5);
+    args["dry_run"] = json!(false);
+    args["preview_id"] = preview.metadata.extra["preview_id"].clone();
+    let result = handler.execute(args, client, None).await.unwrap();
+    assert_eq!(result.metadata.extra["status"], "verified");
+    assert_eq!(
+        result.metadata.extra["events"][0]["actual"]["distance"],
+        5000.5
+    );
 }
 
 #[tokio::test]
@@ -876,6 +902,7 @@ fn test_generated_events_valid_dates_after_validation() {
 #[test]
 fn test_validate_and_prepare_event_rejects_unknown_category_in_generated() {
     let ev = intervals_icu_client::Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: None,
@@ -954,6 +981,7 @@ async fn test_execute_basic_success() {
 #[tokio::test]
 async fn test_execute_partial_week_bulk_payload_stays_within_inclusive_period() {
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: None,
@@ -1055,6 +1083,7 @@ async fn test_router_previews_a_block_and_rejects_invalid_preview_types() {
 async fn test_execute_with_existing_conflicts() {
     let handler = PlanTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: None,
@@ -1106,6 +1135,7 @@ async fn test_execute_conflict_detects_iso_datetime_event_dates() {
     // silently skip the conflict.
     let handler = PlanTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: None,
@@ -1156,6 +1186,7 @@ async fn test_execute_with_both_conflicts() {
     let client = Arc::new(
         MockIntervalsClient::builder()
             .with_events(vec![Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: None,
@@ -1188,6 +1219,7 @@ async fn test_execute_with_both_conflicts() {
 async fn test_execute_with_race_anchors() {
     let handler = PlanTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: None,
@@ -1216,6 +1248,7 @@ async fn test_execute_race_anchors_accept_iso_datetime_event_dates() {
     // date-only parsing dropped them from the period filter.
     let handler = PlanTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: None,
@@ -1734,6 +1767,7 @@ async fn bulk_create_response_with_duplicate_ids_is_unknown_and_not_retried() {
 #[tokio::test]
 async fn oversized_bulk_response_is_unknown_and_not_retried() {
     let extra_event = Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: Some("unexpected-extra-event".into()),

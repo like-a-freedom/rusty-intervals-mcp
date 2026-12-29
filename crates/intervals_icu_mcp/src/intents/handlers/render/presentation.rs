@@ -131,6 +131,7 @@ mod tests {
     fn build_calendar_event_rows_basic() {
         let events = [
             Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: Some("1".into()),
@@ -141,6 +142,7 @@ mod tests {
                 r#type: None,
             },
             Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: Some("2".into()),

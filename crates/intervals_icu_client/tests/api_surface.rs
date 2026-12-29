@@ -101,6 +101,7 @@ async fn api_surface_invoke_activity_methods() {
 async fn api_surface_invoke_events() {
     let client = make_client();
     let event = intervals_icu_client::Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: None,

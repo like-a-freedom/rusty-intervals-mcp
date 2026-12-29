@@ -384,6 +384,7 @@ async fn create_event_validates_date_and_posts() {
     )
     .expect("new");
     let ev = intervals_icu_client::Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: None,
@@ -398,6 +399,7 @@ async fn create_event_validates_date_and_posts() {
 
     // invalid date should error
     let bad = intervals_icu_client::Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: None,
@@ -441,6 +443,7 @@ async fn create_event_accepts_iso_and_preserves_time() {
     .expect("new");
 
     let ev2 = intervals_icu_client::Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: None,
@@ -484,6 +487,7 @@ async fn create_event_accepts_date_and_sets_midnight() {
     .expect("new");
 
     let ev = intervals_icu_client::Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: None,
@@ -1117,6 +1121,7 @@ async fn bulk_create_events_propagates_error_body() {
     .expect("new");
 
     let ev = intervals_icu_client::Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: None,
@@ -1355,6 +1360,7 @@ async fn create_event_handles_non_success() {
     )
     .expect("new");
     let event = intervals_icu_client::Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: None,

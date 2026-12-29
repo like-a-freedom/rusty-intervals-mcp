@@ -23,6 +23,20 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
+/// A supplied distance is a positive measurement in meters, never a clear operation.
+pub(crate) fn optional_distance_m<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f64>, D::Error> {
+    let meters = <f64 as serde::Deserialize>::deserialize(deserializer)?;
+    if meters.is_finite() && meters > 0.0 {
+        Ok(Some(meters))
+    } else {
+        Err(serde::de::Error::custom(
+            "Distance must be positive in meters.",
+        ))
+    }
+}
+
 /// Decode the schema DTO before domain validation, retaining extension fields
 /// used by existing domain parsers and applying the DTO's defaults once.
 pub(crate) fn decode_input<T: serde::de::DeserializeOwned + serde::Serialize>(

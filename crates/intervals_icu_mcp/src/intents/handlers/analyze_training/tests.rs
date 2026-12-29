@@ -707,6 +707,7 @@ fn test_build_calendar_event_rows_empty() {
 fn test_build_calendar_event_rows_with_events() {
     let events = [
         intervals_icu_client::Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: Some("e1".to_string()),
@@ -717,6 +718,7 @@ fn test_build_calendar_event_rows_with_events() {
             r#type: None,
         },
         intervals_icu_client::Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: Some("e2".to_string()),
@@ -1846,6 +1848,7 @@ async fn period_calendar_facts_preserve_indoor_outdoor_and_unspecified() {
         .into_iter()
         .enumerate()
         .map(|(i, indoor)| Event {
+            distance: (i == 0).then_some(21097.5),
             indoor,
             id: Some(i.to_string()),
             start_date_local: format!("2026-03-0{}T08:00:00", i + 1),
@@ -1870,6 +1873,9 @@ async fn period_calendar_facts_preserve_indoor_outdoor_and_unspecified() {
         let facts = &out.metadata.extra["facts"];
         let calendar = &facts["calendar"];
         assert_eq!(calendar[0]["indoor"], true, "{calendar}");
+        assert_eq!(calendar[0]["distance_m"], 21097.5);
+        assert!(calendar[1].get("distance_m").is_none());
+        assert_eq!(facts["recorded"]["distance_meters"], 0.0);
         assert_eq!(calendar[1]["indoor"], false);
         assert!(calendar[2].get("indoor").is_none());
         assert_eq!(
@@ -1894,6 +1900,7 @@ async fn test_analyze_period_with_calendar_events() {
                 ..Default::default()
             }])
             .with_events(vec![Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: Some("e1".to_string()),

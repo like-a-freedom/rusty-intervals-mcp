@@ -94,6 +94,8 @@ pub(crate) async fn verify_writes(
                                     .get(field)
                                     .and_then(Value::as_str)
                                     .and_then(crate::domains::events::normalize_event_start)
+                        } else if field == "distance" {
+                            value.as_f64() == actual.get(field).and_then(Value::as_f64)
                         } else {
                             value == actual.get(field).unwrap_or(&Value::Null)
                         };
@@ -118,6 +120,7 @@ pub(crate) async fn verify_writes(
                     "category",
                     "type",
                     "indoor",
+                    "distance",
                     "moving_time",
                     "description",
                 ] {

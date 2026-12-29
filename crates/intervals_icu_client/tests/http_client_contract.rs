@@ -517,6 +517,10 @@ async fn live_openapi_spec_contract_smoke() {
             schemas[model]["properties"]["indoor"]["type"], "boolean",
             "{model}.indoor must distinguish indoor from outdoor workouts"
         );
+        assert_eq!(
+            schemas[model]["properties"]["distance"]["type"], "number",
+            "{model}.distance must accept fractional meters"
+        );
     }
     assert_eq!(
         schemas["Activity"]["properties"]["strength"]["$ref"],

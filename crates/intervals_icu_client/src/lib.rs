@@ -105,6 +105,9 @@ pub enum EventCategory {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
 pub struct Event {
+    /// Planned distance in meters. Omission leaves it unspecified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance: Option<f64>,
     /// Planned indoor setting. Omission leaves the calendar default unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indoor: Option<bool>,

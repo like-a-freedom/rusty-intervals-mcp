@@ -297,6 +297,8 @@ A single session can omit both period dates and use its own local day. Multi-ses
 
 Use `sessions[].indoor` in a plan or `new_indoor` in `modify_training`. Set `true` for indoor or `false` for outdoor. Omit the field to inherit the library setting, preserve an existing event or use the calendar default for a new event. An explicit `null` is invalid. The recorded activity's `trainer` flag is independent.
 
+Use `sessions[].distance_m` or `modify_training.new_distance_m` for a positive distance in meters. Omission preserves an existing value or inherits a positive library distance. For a race, `new_category: "RaceB"` and `new_distance_m: 21097.5` work without an expected finish time. Never use the cutoff as the duration. Plans still require a duration for the weekly budget. Preview and readback use the upstream field `distance`. Inspect `metadata.mismatches[].fields` if a requested value is missing or different.
+
 `modify_training` normalizes `new_category` before preview and write. For example, `Workout` becomes `WORKOUT` and `RaceB` becomes `RACE_B`. Unknown categories are rejected. For an informational marker, create a `PLAN` without `new_type`. If readback shows a different category or an unexpected sport, the result is `unverified`. Check the calendar before making another change.
 
 For a future workout, append coach notes as a plain paragraph after the timed steps in `steps_text` or `new_description`. Keep the original steps when editing because `new_description` replaces the whole description. A line starting with `- ` and a duration can become a step. A calendar `NOTE` belongs to the day. Separate comments through `annotate_activity` require a recorded activity.

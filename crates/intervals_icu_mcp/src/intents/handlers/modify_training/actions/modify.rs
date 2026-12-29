@@ -131,8 +131,9 @@ pub(super) async fn modify_training_with_context(
                 .map_err(|_| IntentError::internal("Could not encode the changed event."))?;
             if let (Some(target), Some(fields)) = (value.as_object_mut(), update_fields.as_object())
             {
-                // Only verify the optional indoor flag when this edit sets it.
+                // Verify optional settings only when this edit sets them.
                 target.remove("indoor");
+                target.remove("distance");
                 target.extend(fields.clone());
             }
             Ok(value)

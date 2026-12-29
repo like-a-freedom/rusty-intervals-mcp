@@ -40,6 +40,7 @@ mod tests {
     fn dedupe_and_sort_events_prefers_unique_calendar_entries() {
         let events = vec![
             Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: Some("event-1".to_string()),
@@ -50,6 +51,7 @@ mod tests {
                 r#type: None,
             },
             Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: Some("event-2".to_string()),
@@ -60,6 +62,7 @@ mod tests {
                 r#type: None,
             },
             Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: Some("event-3".to_string()),
@@ -85,6 +88,7 @@ mod tests {
     fn dedupe_and_sort_events_removes_duplicates_by_id() {
         let events = vec![
             Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: Some("dup-1".to_string()),
@@ -95,6 +99,7 @@ mod tests {
                 r#type: None,
             },
             Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: Some("dup-1".to_string()),
@@ -113,6 +118,7 @@ mod tests {
     fn dedupe_and_sort_events_sorts_by_date() {
         let events = vec![
             Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: Some("b".to_string()),
@@ -123,6 +129,7 @@ mod tests {
                 r#type: None,
             },
             Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: Some("a".to_string()),
@@ -142,6 +149,7 @@ mod tests {
     fn dedupe_and_sort_events_without_id_uses_fallback_key() {
         let events = vec![
             Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: None,
@@ -152,6 +160,7 @@ mod tests {
                 r#type: None,
             },
             Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: None,
@@ -170,6 +179,7 @@ mod tests {
     fn dedupe_and_sort_events_fallback_key_includes_category() {
         let events = vec![
             Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: None,
@@ -180,6 +190,7 @@ mod tests {
                 r#type: None,
             },
             Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: None,

@@ -65,6 +65,7 @@ pub(crate) struct EventDraft<'a> {
     pub category: Option<&'a str>,
     pub sport: Option<&'a str>,
     pub indoor: Option<bool>,
+    pub distance_m: Option<f64>,
     pub description: Option<&'a str>,
     pub duration: Option<&'a str>,
     pub duration_s: Option<i64>,
@@ -106,6 +107,9 @@ impl<'a> EventDraft<'a> {
         self.name = self.name.or(Some(&template.name));
         self.description = self.description.or(template.description.as_deref());
         self.indoor = self.indoor.or(template.indoor);
+        self.distance_m = self.distance_m.or(template
+            .distance_meters
+            .filter(|meters| meters.is_finite() && *meters > 0.0));
         self.sport = self.sport.or_else(|| template.sport_type());
         if self.duration.is_none() && self.duration_s.is_none() {
             self.duration_s = template
@@ -161,6 +165,7 @@ impl<'a> EventDraft<'a> {
             )));
         }
         validate_and_prepare_event(intervals_icu_client::Event {
+            distance: self.distance_m,
             indoor: self.indoor,
             moving_time: exact_duration.or(duration).or(builder_duration),
             id: None,

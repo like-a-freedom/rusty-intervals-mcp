@@ -550,6 +550,7 @@ pub mod mock {
 
         pub fn mock_event(event_id: Option<&str>) -> Event {
             Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: event_id.map(str::to_owned),
@@ -596,6 +597,7 @@ pub mod mock {
             Self {
                 activities: vec![Self::activity("race-1", "Mountain 50K", "2026-03-01")],
                 events: vec![Event {
+                    distance: None,
                     indoor: None,
                     moving_time: None,
                     id: Some("event-race-1".to_string()),
@@ -1017,6 +1019,7 @@ pub mod mock {
                     Self::activity("race-2", "City Marathon Race", "2026-03-01"),
                 ],
                 events: vec![Event {
+                    distance: None,
                     indoor: None,
                     moving_time: None,
                     id: Some("planned-race-2".to_string()),
@@ -3260,6 +3263,7 @@ mod tests {
     #[test]
     fn test_mock_with_events() {
         let e = Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: Some("evt-1".into()),
@@ -3478,6 +3482,7 @@ mod tests {
     #[tokio::test]
     async fn test_mock_get_events() {
         let e = Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: Some("evt-1".into()),
@@ -3574,6 +3579,7 @@ mod tests {
     async fn test_mock_create_event() {
         let client = MockIntervalsClient::default();
         let e = Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: None,

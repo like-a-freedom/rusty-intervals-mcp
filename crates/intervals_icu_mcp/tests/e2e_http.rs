@@ -6,6 +6,7 @@ use intervals_icu_client::IntervalsClient;
 
 fn mock_event(event_id: Option<&str>) -> intervals_icu_client::Event {
     intervals_icu_client::Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: event_id.map(str::to_owned),

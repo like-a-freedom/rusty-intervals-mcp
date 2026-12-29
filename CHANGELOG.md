@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Changed
+- Set planned distance in meters with `plan_training.sessions[].distance_m` or `modify_training.new_distance_m`. Rust callers constructing an `Event` literal also need `distance: None` or a positive distance in meters.
 - Set indoor or outdoor workouts with optional `plan_training.sessions[].indoor` and `modify_training.new_indoor`. Existing MCP calls can omit the flag to preserve the event or inherit the template setting. Rust callers constructing `Event` or `WorkoutItem` literals must add `indoor: None` or supply `Some(true)` or `Some(false)`.
 
 ### Fixed

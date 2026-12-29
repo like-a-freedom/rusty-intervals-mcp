@@ -33,6 +33,8 @@ pub(crate) struct CalendarFact {
     pub sport: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub indoor: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distance_m: Option<f64>,
     pub duration_s: Option<i64>,
 }
 
@@ -292,6 +294,7 @@ pub(crate) fn period_facts(
                 category: event.category.clone(),
                 sport: event.r#type.clone(),
                 indoor: event.indoor,
+                distance_m: event.distance,
                 duration_s: event.moving_time,
             })
             .collect(),
@@ -312,6 +315,7 @@ fn report_cutoff_applies_to_every_event_at_its_scheduled_end() {
         category: EventCategory::Workout,
         moving_time: Some(3600),
         r#type: Some("Ride".into()),
+        distance: None,
         indoor: None,
         description: None,
     };

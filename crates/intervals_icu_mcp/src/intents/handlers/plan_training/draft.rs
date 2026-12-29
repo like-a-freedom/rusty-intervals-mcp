@@ -24,6 +24,14 @@ pub(super) struct PlannedSession {
         skip_serializing_if = "Option::is_none"
     )]
     indoor: Option<bool>,
+    /// Planned distance in meters. Duration still determines the weekly time budget.
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    #[serde(
+        default,
+        deserialize_with = "crate::intents::schema::optional_distance_m",
+        skip_serializing_if = "Option::is_none"
+    )]
+    distance_m: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     /// Workout title.
     name: Option<String>,
@@ -116,6 +124,7 @@ pub(super) async fn build_draft(
                 name: session.name.as_deref(),
                 sport: session.sport.as_deref(),
                 indoor: session.indoor,
+                distance_m: session.distance_m,
                 description: session.steps_text.as_deref(),
                 duration_s: session.duration_s,
                 duration: None,

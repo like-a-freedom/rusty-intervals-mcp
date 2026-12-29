@@ -53,6 +53,7 @@ async fn readback_rejects_a_different_id_and_never_exposes_unrequested_fields() 
 #[tokio::test]
 async fn approved_exact_deletion_is_verified_by_readback() {
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        distance: None,
         indoor: None,
         id: Some("4101".into()),
         start_date_local: "2027-02-02T18:00:00".into(),
@@ -85,6 +86,7 @@ async fn approved_exact_deletion_is_verified_by_readback() {
 #[tokio::test]
 async fn destination_calendar_conflict_blocks_a_shift() {
     let make = |id: &str, date: &str, category| Event {
+        distance: None,
         indoor: None,
         id: Some(id.into()),
         start_date_local: date.into(),
@@ -117,6 +119,7 @@ async fn destination_calendar_conflict_blocks_a_shift() {
 #[tokio::test]
 async fn shifting_exact_event_ids_preserves_spacing_and_leaves_other_events_untouched() {
     let make = |id: &str, date: &str, category| Event {
+        distance: None,
         indoor: None,
         id: Some(id.into()),
         start_date_local: date.into(),
@@ -160,6 +163,7 @@ async fn shifting_exact_event_ids_preserves_spacing_and_leaves_other_events_unto
 #[tokio::test]
 async fn approved_exact_edit_returns_verified_saved_fields() {
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        distance: None,
         indoor: None,
         id: Some("4101".into()),
         start_date_local: "2027-02-02T18:00:00".into(),
@@ -188,13 +192,14 @@ async fn approved_exact_edit_returns_verified_saved_fields() {
 }
 
 #[tokio::test]
-async fn rename_does_not_require_readback_of_an_omitted_indoor_flag() {
+async fn rename_does_not_require_readback_of_omitted_indoor_or_distance_fields() {
     let mut event = json!({"id":"4101","name":"Ride","type":"Ride","category":"WORKOUT",
-        "start_date_local":"2027-02-02T18:00:00","indoor":true});
+        "start_date_local":"2027-02-02T18:00:00","indoor":true,"distance":12500});
     let mut client = MockIntervalsClient::builder()
         .with_events(vec![serde_json::from_value(event.clone()).unwrap()]);
     event["name"] = json!("Renamed");
     event.as_object_mut().unwrap().remove("indoor");
+    event.as_object_mut().unwrap().remove("distance");
     client.event_readback_override = Some(event);
     let output = ModifyTrainingHandler::new()
         .execute_confirmed(
@@ -211,6 +216,11 @@ async fn rename_does_not_require_readback_of_an_omitted_indoor_flag() {
     assert!(
         output.metadata.extra["events"][0]["actual"]
             .get("indoor")
+            .is_none()
+    );
+    assert!(
+        output.metadata.extra["events"][0]["actual"]
+            .get("distance")
             .is_none()
     );
 }
@@ -241,6 +251,93 @@ async fn indoor_readback_mismatch_is_not_verified() {
     assert_eq!(
         output.metadata.extra["events"][0]["actual"]["indoor"],
         false
+    );
+}
+
+#[tokio::test]
+async fn distance_only_edit_verifies_numeric_readback_and_reports_missing_distance() {
+    for (saved, status) in [
+        (json!(5000), "verified"),
+        (json!(5001), "unverified"),
+        (Value::Null, "unverified"),
+    ] {
+        let mut event = json!({"id":"4101","name":"Race","type":"Run","category":"RACE_A",
+            "start_date_local":"2027-02-02T18:00:00","distance":4500});
+        let mut client = MockIntervalsClient::builder()
+            .with_events(vec![serde_json::from_value(event.clone()).unwrap()]);
+        event["distance"] = saved.clone();
+        client.event_readback_override = Some(event);
+        let output = ModifyTrainingHandler::new()
+            .execute_confirmed(
+                json!({
+                    "action":"modify","target_event_ids":["4101"],"new_distance_m":5000.0,
+                    "idempotency_token":"distance-edit"
+                }),
+                Arc::new(client),
+                None,
+            )
+            .await
+            .unwrap();
+        let fields = &output.metadata.extra;
+        assert_eq!(fields["changes"][0]["fields"], json!({"distance":5000.0}));
+        assert_eq!(fields["status"], status);
+        assert_eq!(fields["events"][0]["actual"]["distance"], saved);
+        if status == "unverified" {
+            assert_eq!(fields["mismatches"][0]["fields"], json!(["distance"]));
+        }
+    }
+}
+
+#[tokio::test]
+async fn distance_must_be_a_positive_number_before_any_write() {
+    let client = Arc::new(MockIntervalsClient::builder());
+    for distance in [json!(0), json!(-0.1), json!(null), json!("5km")] {
+        let result = ModifyTrainingHandler::new()
+            .execute(
+                json!({
+                    "action":"create","new_date":"2027-02-02","new_type":"Run",
+                    "new_distance_m":distance,"idempotency_token":"invalid-distance"
+                }),
+                client.clone(),
+                None,
+            )
+            .await;
+        std::assert_matches!(result, Err(IntentError::ValidationError(_)));
+    }
+    assert!(
+        client
+            .observations()
+            .persisted_events
+            .lock()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn race_distance_is_verified_without_inventing_a_duration() {
+    let handler = ModifyTrainingHandler::new();
+    let client = Arc::new(MockIntervalsClient::builder());
+    let mut args = json!({
+        "action":"create","new_date":"2027-02-02T18:00:00","new_type":"Run",
+        "new_category":"RaceB","new_distance_m":21097.5,"new_name":"Race",
+        "dry_run":true,"idempotency_token":"race-distance"
+    });
+    let preview = handler
+        .execute(args.clone(), client.clone(), None)
+        .await
+        .unwrap();
+    let row = &preview.metadata.extra["changes"][0];
+    assert_eq!(row["category"], "RACE_B");
+    assert_eq!(row["distance"], 21097.5);
+    assert!(row.get("moving_time").is_none());
+    args["dry_run"] = json!(false);
+    args["preview_id"] = preview.metadata.extra["preview_id"].clone();
+    let applied = handler.execute(args, client, None).await.unwrap();
+    assert_eq!(applied.metadata.extra["status"], "verified");
+    assert_eq!(
+        applied.metadata.extra["events"][0]["actual"]["distance"],
+        21097.5
     );
 }
 
@@ -396,6 +493,37 @@ async fn null_indoor_cannot_mask_the_library_setting() {
 }
 
 #[tokio::test]
+async fn library_distance_is_inherited_and_source_changes_invalidate_an_override() {
+    let library = |meters| {
+        let mut client = MockIntervalsClient::builder();
+        client.workout_library = serde_json::from_value(json!([{
+            "id":27,"name":"Race prep","type":"Run","distance":meters,"moving_time":2700
+        }]))
+        .unwrap();
+        Arc::new(client)
+    };
+    let handler = ModifyTrainingHandler::new();
+    let mut args = json!({"action":"create","new_date":"2027-02-02T18:00:00",
+        "library_workout_id":27,"dry_run":true,"idempotency_token":"library-distance"});
+    let initial = handler
+        .execute(args.clone(), library(8000), None)
+        .await
+        .unwrap();
+    assert_eq!(initial.metadata.extra["changes"][0]["distance"], 8000.0);
+    args["new_distance_m"] = json!(7500);
+    let preview = handler
+        .execute(args.clone(), library(8000), None)
+        .await
+        .unwrap();
+    assert_eq!(preview.metadata.extra["changes"][0]["distance"], 7500.0);
+    args["dry_run"] = json!(false);
+    args["preview_id"] = preview.metadata.extra["preview_id"].clone();
+    let stale = handler.execute(args, library(9000), None).await.unwrap();
+    assert_eq!(stale.metadata.extra["status"], "stale_preview");
+    assert_eq!(stale.metadata.events_created, Some(0));
+}
+
+#[tokio::test]
 async fn indoor_template_is_bound_to_preview_even_when_overridden() {
     let library = |indoor: bool| {
         let mut client = MockIntervalsClient::builder();
@@ -506,6 +634,7 @@ async fn workout_creation_requires_an_explicit_sport() {
 #[tokio::test]
 async fn delete_preview_cannot_expand_to_a_new_matching_event() {
     let event = Event {
+        distance: None,
         indoor: None,
         id: Some("4100".into()),
         start_date_local: "2026-02-02T18:00:00".into(),
@@ -549,6 +678,7 @@ async fn delete_preview_cannot_expand_to_a_new_matching_event() {
 #[tokio::test]
 async fn modified_selection_after_preview_sends_no_writes() {
     let event = Event {
+        distance: None,
         indoor: None,
         id: Some("4101".into()),
         start_date_local: "2027-02-02T18:00:00".into(),
@@ -591,6 +721,7 @@ async fn modified_selection_after_preview_sends_no_writes() {
 #[tokio::test]
 async fn modify_preview_selects_one_exact_event_id() {
     let client = MockIntervalsClient::builder().with_events(vec![Event {
+        distance: None,
         indoor: None,
         id: Some("4101".into()),
         start_date_local: "2027-02-02T18:00:00".into(),
@@ -789,6 +920,7 @@ fn test_resolve_target_scope_requires_both_range_bounds() {
 fn test_dedupe_events_keeps_unique_id_and_fallback_keys() {
     let deduped = dedupe_and_sort_events(vec![
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: Some("event-1".to_string()),
@@ -799,6 +931,7 @@ fn test_dedupe_events_keeps_unique_id_and_fallback_keys() {
             r#type: Some("Run".to_string()),
         },
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: Some("event-1".to_string()),
@@ -809,6 +942,7 @@ fn test_dedupe_events_keeps_unique_id_and_fallback_keys() {
             r#type: Some("Run".to_string()),
         },
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: None,
@@ -819,6 +953,7 @@ fn test_dedupe_events_keeps_unique_id_and_fallback_keys() {
             r#type: Some("Gym".to_string()),
         },
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: None,
@@ -829,6 +964,7 @@ fn test_dedupe_events_keeps_unique_id_and_fallback_keys() {
             r#type: Some("Gym".to_string()),
         },
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: None,
@@ -1288,6 +1424,7 @@ fn test_resolve_target_scope_invalid_single_date() {
 #[test]
 fn test_event_matches_description_by_name() {
     let event = Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: Some("e1".to_string()),
@@ -1315,6 +1452,7 @@ fn test_event_matches_description_by_name() {
 #[test]
 fn test_event_matches_description_by_description() {
     let event = Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: Some("e1".to_string()),
@@ -1340,6 +1478,7 @@ fn test_event_matches_description_by_description() {
 #[test]
 fn test_event_matches_description_case_insensitive() {
     let event = Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: Some("e1".to_string()),
@@ -1389,6 +1528,7 @@ fn test_dedupe_events_empty_list() {
 fn test_dedupe_events_all_unique() {
     let events = vec![
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: Some("e1".to_string()),
@@ -1399,6 +1539,7 @@ fn test_dedupe_events_all_unique() {
             r#type: None,
         },
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: Some("e2".to_string()),
@@ -1417,6 +1558,7 @@ fn test_dedupe_events_all_unique() {
 fn test_dedupe_events_fallback_key_uses_date_name_category() {
     let events = vec![
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: None,
@@ -1427,6 +1569,7 @@ fn test_dedupe_events_fallback_key_uses_date_name_category() {
             r#type: None,
         },
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: None,
@@ -1454,6 +1597,7 @@ use std::sync::Arc;
 async fn test_modify_training_update_action_dry_run() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: Some("event-123".to_string()),
@@ -1484,6 +1628,7 @@ async fn test_modify_training_update_action_dry_run() {
 async fn test_modify_training_update_action_apply() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: Some("event-123".to_string()),
@@ -1514,6 +1659,7 @@ async fn test_modify_training_update_action_apply() {
 async fn missing_id_in_later_match_prevents_all_updates() {
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: Some("event-1".into()),
@@ -1524,6 +1670,7 @@ async fn missing_id_in_later_match_prevents_all_updates() {
             r#type: None,
         },
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: None,
@@ -1560,6 +1707,7 @@ async fn blank_id_in_later_match_prevents_all_updates() {
     for invalid_id in ["", "   "] {
         let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
             Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: Some("event-1".into()),
@@ -1570,6 +1718,7 @@ async fn blank_id_in_later_match_prevents_all_updates() {
                 r#type: None,
             },
             Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: Some(invalid_id.into()),
@@ -1630,6 +1779,7 @@ async fn test_modify_training_with_description_filter() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: Some("event-123".to_string()),
@@ -1640,6 +1790,7 @@ async fn test_modify_training_with_description_filter() {
             r#type: None,
         },
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: Some("event-124".to_string()),
@@ -1670,6 +1821,7 @@ async fn test_modify_training_with_description_filter() {
 async fn test_modify_training_description_filter_no_match() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: Some("event-123".to_string()),
@@ -1701,6 +1853,7 @@ async fn test_modify_training_update_error() {
     let client = Arc::new(
         MockIntervalsClient::builder()
             .with_events(vec![Event {
+                distance: None,
                 indoor: None,
                 moving_time: None,
                 id: Some("event-123".to_string()),
@@ -1730,6 +1883,7 @@ async fn test_modify_training_range_scope() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: Some("event-123".to_string()),
@@ -1740,6 +1894,7 @@ async fn test_modify_training_range_scope() {
             r#type: None,
         },
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: Some("event-124".to_string()),
@@ -1999,6 +2154,7 @@ async fn test_create_training_rejects_duration_mismatch_before_writing() {
 async fn test_delete_training_dry_run_single() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: Some("event-123".to_string()),
@@ -2028,6 +2184,7 @@ async fn test_delete_training_dry_run_single() {
 async fn test_delete_training_apply_single() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: Some("event-123".to_string()),
@@ -2058,6 +2215,7 @@ async fn test_delete_training_dry_run_multiple() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: Some("event-123".to_string()),
@@ -2068,6 +2226,7 @@ async fn test_delete_training_dry_run_multiple() {
             r#type: None,
         },
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: Some("event-124".to_string()),
@@ -2098,6 +2257,7 @@ async fn test_delete_training_with_description_filter() {
     let handler = ModifyTrainingHandler::new();
     let client = Arc::new(MockIntervalsClient::builder().with_events(vec![
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: Some("event-123".to_string()),
@@ -2108,6 +2268,7 @@ async fn test_delete_training_with_description_filter() {
             r#type: None,
         },
         Event {
+            distance: None,
             indoor: None,
             moving_time: None,
             id: Some("event-124".to_string()),
@@ -2244,6 +2405,7 @@ async fn partial_modify_reports_progress_and_retry_does_not_restart_batch() {
         MockIntervalsClient::builder()
             .with_events(vec![
                 Event {
+                    distance: None,
                     indoor: None,
                     moving_time: None,
                     id: Some("event-1".into()),
@@ -2254,6 +2416,7 @@ async fn partial_modify_reports_progress_and_retry_does_not_restart_batch() {
                     r#type: None,
                 },
                 Event {
+                    distance: None,
                     indoor: None,
                     moving_time: None,
                     id: Some("event-2".into()),
@@ -2264,6 +2427,7 @@ async fn partial_modify_reports_progress_and_retry_does_not_restart_batch() {
                     r#type: None,
                 },
                 Event {
+                    distance: None,
                     indoor: None,
                     moving_time: None,
                     id: Some("event-3".into()),

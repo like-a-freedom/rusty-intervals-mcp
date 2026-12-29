@@ -159,6 +159,9 @@ impl ModifyTrainingHandler {
         if let Some(indoor) = input.get("new_indoor").and_then(Value::as_bool) {
             fields.insert("indoor".into(), Value::Bool(indoor));
         }
+        if let Some(distance) = input.get("new_distance_m").and_then(Value::as_f64) {
+            fields.insert("distance".into(), Value::from(distance));
+        }
 
         if let Some(new_date) = input.get("new_date").and_then(Value::as_str) {
             let normalized = normalize_event_start(new_date).ok_or_else(|| {
@@ -290,6 +293,14 @@ struct ModifyTrainingInput {
         skip_serializing_if = "Option::is_none"
     )]
     new_indoor: Option<bool>,
+    /// Planned distance in meters. For a race, omit duration if the finish time is unknown.
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    #[serde(
+        default,
+        deserialize_with = "crate::intents::schema::optional_distance_m",
+        skip_serializing_if = "Option::is_none"
+    )]
+    new_distance_m: Option<f64>,
     /// New duration (e.g., '1:30')
     #[serde(skip_serializing_if = "Option::is_none")]
     new_duration: Option<String>,
@@ -340,6 +351,7 @@ impl ModifyTrainingInput {
             name: self.new_name.as_deref(),
             sport: self.new_type.as_deref(),
             indoor: self.new_indoor,
+            distance_m: self.new_distance_m,
             description: self.new_description.as_deref(),
             duration: self.new_duration.as_deref(),
             duration_s: self.new_duration_s,

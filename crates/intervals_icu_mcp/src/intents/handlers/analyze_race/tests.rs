@@ -817,6 +817,7 @@ async fn test_execute_post_race_load_context_not_recovery() {
 async fn test_execute_compare_true_with_same_day_race_candidate() {
     let detail = json!({"distance": 42195.0, "moving_time": 14400});
     let plan_event = intervals_icu_client::Event {
+        distance: None,
         indoor: None,
         moving_time: None,
         id: Some("12".into()),
