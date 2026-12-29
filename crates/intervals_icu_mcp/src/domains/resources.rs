@@ -1,36 +1,16 @@
-use rmcp::model::{Annotations, Resource, ResourceTemplate, Role};
+// Compatibility exports for existing Rust callers; descriptor construction lives
+// at the protocol boundary. Payload helpers below remain protocol-independent.
+pub use crate::resource_descriptors::{activity_stream_resources, athlete_profile_resource};
 
 use crate::engines::analysis_fetch::normalize_streams_payload;
 
-/// Typed error for reading MCP resources so the protocol adapter can map
-/// missing resources/channels to `RESOURCE_NOT_FOUND` (`-32002`) and upstream
-/// failures to `INTERNAL_ERROR` (`-32603`).
+/// Distinguish missing resources or channels from upstream failures.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ResourceReadError {
     #[error("{0}")]
     NotFound(String),
     #[error("{0}")]
     Upstream(String),
-}
-
-fn assistant_annotations(priority: f32) -> Annotations {
-    Annotations::default()
-        .with_audience(vec![Role::Assistant])
-        .with_priority(priority)
-}
-
-/// Return a `Resource` descriptor for the athlete profile resource.
-/// Kept small so `lib.rs` can delegate to it.
-pub fn athlete_profile_resource() -> Resource {
-    Resource::new("intervals-icu://athlete/profile", "Athlete Profile")
-        .with_title("Athlete Profile")
-        .with_description(
-            "Athlete profile data including: profile (id, name), fitness metrics (ctl, atl, tsb, rampRate), \
-             sport settings (ftp, lthr, max_hr, power_zones, hr_zones, pace_zones). \
-             Returns JSON with fields: profile.id, profile.name, fitness.*, sport_settings[].",
-        )
-        .with_mime_type("application/json")
-        .with_annotations(assistant_annotations(0.8))
 }
 
 /// Build the textual JSON payload for the athlete profile resource by fetching
@@ -58,57 +38,6 @@ pub async fn build_athlete_profile_text(
 // =============================================================================
 
 const MAX_DOWNSAMPLE_POINTS: usize = 200;
-
-/// Return legacy stream descriptors for existing Rust callers.
-/// MCP discovery publishes these only as resource templates, never concrete URIs.
-pub fn activity_stream_resources() -> Vec<Resource> {
-    let stream_annotations = assistant_annotations(0.6);
-    vec![
-        Resource::new(
-            "activity://{activity_id}/streams/power",
-            "Activity Power Stream",
-        )
-        .with_title("Activity Power Stream")
-        .with_description("Recorded power in watts as a JSON array of up to 200 points.")
-        .with_mime_type("application/json")
-        .with_annotations(stream_annotations.clone()),
-        Resource::new(
-            "activity://{activity_id}/streams/hr",
-            "Activity Heart Rate Stream",
-        )
-        .with_title("Activity Heart Rate Stream")
-        .with_description(
-            "Recorded heart rate in beats per minute as a JSON array of up to 200 points.",
-        )
-        .with_mime_type("application/json")
-        .with_annotations(stream_annotations.clone()),
-        Resource::new(
-            "activity://{activity_id}/streams/pace",
-            "Activity Pace Stream",
-        )
-        .with_title("Activity Pace Stream")
-        .with_description(
-            "Recorded speed in meters per second as a JSON array of up to 200 points.",
-        )
-        .with_mime_type("application/json")
-        .with_annotations(stream_annotations),
-    ]
-}
-
-/// Return parameterized activity stream descriptors for MCP template discovery.
-pub(crate) fn activity_stream_resource_templates() -> Vec<ResourceTemplate> {
-    activity_stream_resources()
-        .into_iter()
-        .map(|resource| {
-            let mut template = ResourceTemplate::new(resource.uri, resource.name);
-            template.title = resource.title;
-            template.description = resource.description;
-            template.mime_type = resource.mime_type;
-            template.annotations = resource.annotations;
-            template
-        })
-        .collect()
-}
 
 /// Downsample a numeric stream to at most `max_points` points.
 /// Uses uniform sampling: keeps every Nth point.
@@ -264,99 +193,6 @@ mod tests {
         let result = downsample_stream(&data, 200);
         assert_eq!(result.len(), 199);
     }
-
-    // ── activity_stream_resources ──
-
-    #[test]
-    fn activity_stream_resources_returns_three_uris() {
-        let resources = activity_stream_resources();
-        assert_eq!(resources.len(), 3);
-        assert!(resources.iter().any(|r| r.uri.contains("power")));
-        assert!(resources.iter().any(|r| r.uri.contains("hr")));
-        assert!(resources.iter().any(|r| r.uri.contains("pace")));
-    }
-
-    #[test]
-    fn activity_stream_resources_all_have_descriptions_and_mime() {
-        use rmcp::model::Role;
-
-        let resources = activity_stream_resources();
-        for r in &resources {
-            assert!(r.title.is_some(), "resource {} missing title", r.uri);
-            assert!(
-                r.description.is_some(),
-                "resource {} missing description",
-                r.uri
-            );
-            assert_eq!(
-                r.mime_type,
-                Some("application/json".into()),
-                "resource {} missing mime type",
-                r.uri
-            );
-            let ann = r
-                .annotations
-                .as_ref()
-                .expect("resource missing annotations");
-            assert_eq!(ann.audience, Some(vec![Role::Assistant]));
-            assert!(ann.priority.is_some());
-        }
-        let templates = activity_stream_resource_templates();
-        for t in &templates {
-            assert!(
-                t.title.is_some(),
-                "template {} missing title",
-                t.uri_template
-            );
-            let ann = t
-                .annotations
-                .as_ref()
-                .expect("template missing annotations");
-            assert_eq!(ann.audience, Some(vec![Role::Assistant]));
-            assert!(ann.priority.is_some());
-        }
-    }
-
-    #[test]
-    fn activity_stream_resources_uri_templates() {
-        let resources = activity_stream_resources();
-        for r in &resources {
-            assert!(
-                r.uri.contains("{activity_id}"),
-                "URI doesn't contain template: {}",
-                r.uri
-            );
-        }
-    }
-
-    // ── athlete_profile_resource ──
-
-    #[test]
-    fn athlete_profile_resource_basic() {
-        use rmcp::model::Role;
-
-        let resource = athlete_profile_resource();
-        assert_eq!(resource.uri, "intervals-icu://athlete/profile");
-        assert_eq!(resource.name, "Athlete Profile");
-        assert_eq!(resource.title.as_deref(), Some("Athlete Profile"));
-        assert!(resource.description.is_some());
-        assert!(
-            resource
-                .description
-                .as_ref()
-                .unwrap()
-                .contains("Athlete profile data")
-        );
-        assert_eq!(resource.mime_type, Some("application/json".to_string()));
-        let ann = resource
-            .annotations
-            .as_ref()
-            .expect("profile resource missing annotations");
-        assert_eq!(ann.audience, Some(vec![Role::Assistant]));
-        assert!(ann.priority.is_some());
-    }
-
-    // ── resolve_stream_resource error cases ──
 
     #[tokio::test]
     async fn resolve_stream_uri_too_short() {

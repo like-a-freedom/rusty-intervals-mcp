@@ -63,6 +63,7 @@ pub mod token_registry;
 mod http_middleware;
 mod http_server;
 mod observability;
+mod resource_descriptors;
 mod skills;
 
 pub use http_middleware::{ClientIp, RequestId};
@@ -657,6 +658,11 @@ const SLOW_TOOL_CALL_MS: u128 = 10_000;
 /// `server/discover` under MCP `2026-07-28+`.
 const PUBLIC_DISCOVERY_TTL_MS: u64 = 300_000;
 
+/// Keep the requested URI when rmcp maps the error code for the negotiated protocol.
+fn missing_resource(uri: &str, message: impl Into<String>) -> ErrorData {
+    ErrorData::resource_not_found(message.into(), Some(serde_json::json!({ "uri": uri })))
+}
+
 /// Reject continuation tokens for catalogs that never issue another page.
 pub(crate) fn validate_single_page_request(
     request: Option<PaginatedRequestParams>,
@@ -1166,7 +1172,7 @@ impl ServerHandler for IntervalsMcpHandler {
     ) -> Result<ListResourcesResult, ErrorData> {
         metrics::record_mcp_method_call("resources/list");
         validate_single_page_request(request)?;
-        let mut resources = vec![domains::resources::athlete_profile_resource()];
+        let mut resources = vec![resource_descriptors::athlete_profile_resource()];
         resources.extend(skills::resources()?);
         Ok(ListResourcesResult::with_all_items(resources)
             .with_cache_scope(rmcp::model::CacheScope::Public)
@@ -1181,7 +1187,7 @@ impl ServerHandler for IntervalsMcpHandler {
         metrics::record_mcp_method_call("resources/templates/list");
         validate_single_page_request(request)?;
         Ok(ListResourceTemplatesResult::with_all_items(
-            domains::resources::activity_stream_resource_templates(),
+            resource_descriptors::activity_stream_resource_templates(),
         )
         .with_cache_scope(rmcp::model::CacheScope::Public)
         .with_ttl_ms(PUBLIC_DISCOVERY_TTL_MS))
@@ -1204,7 +1210,7 @@ impl ServerHandler for IntervalsMcpHandler {
                 .await
                 .map_err(|err| match err {
                     domains::resources::ResourceReadError::NotFound(msg) => {
-                        ErrorData::resource_not_found(msg, None)
+                        missing_resource(&request.uri, msg)
                     }
                     domains::resources::ResourceReadError::Upstream(msg) => {
                         ErrorData::internal_error(msg, None)
@@ -1222,7 +1228,7 @@ impl ServerHandler for IntervalsMcpHandler {
                 .await
                 .map_err(|e| {
                     if e.is_not_found() {
-                        ErrorData::resource_not_found(e.to_string(), None)
+                        missing_resource(&request.uri, e.to_string())
                     } else {
                         ErrorData::internal_error(e.to_string(), None)
                     }
@@ -1233,9 +1239,9 @@ impl ServerHandler for IntervalsMcpHandler {
             ])
             .into())
         } else {
-            Err(ErrorData::resource_not_found(
+            Err(missing_resource(
+                &request.uri,
                 format!("unknown resource URI: {}", request.uri),
-                None,
             ))
         }
     }

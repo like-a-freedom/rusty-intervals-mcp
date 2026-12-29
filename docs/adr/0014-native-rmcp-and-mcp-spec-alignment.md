@@ -52,8 +52,9 @@ At the same time, two important constraints emerged during verification against 
 
 5. **Align the error boundary without breaking token budgets or protocol contracts:**
    - Keep `IntentOutput` conversion `structuredContent`-only (`content: []`) on success (preserving `intents/types.rs` and token efficiency), with an opt-in `MCP_INCLUDE_TEXT_FALLBACK=true` compatibility escape hatch if a legacy client requires duplicated `TextContent`.
-   - Keep JSON-RPC `Err(ErrorData)` for `UnknownIntent`, `ValidationError` (`-32602`, matching `parse_json_object` in `raw_query`), `IdempotencyConflict`, and `InternalError` (including journal unknown-outcome guards).
-   - Convert `IntentError::ApiClientError` at the `lib.rs` `call_tool` boundary into `Ok(CallToolResult::structured_error(...))` (`isError: true`) so LLM clients receive actionable upstream failure details (such as `429` or `404`), while `IntentRouter` metrics continue recording `success = false`.
+   - Unknown tools (`-32602`), malformed protocol requests and internal failures including journal unknown-outcome guards use JSON-RPC errors.
+   - A missing resource includes the requested URI in `error.data.uri`. rmcp sends `-32602` for MCP `2026-07-28` and `-32002` for legacy sessions. Transport and upstream failures retain their separate error handling.
+   - Since v5.2.0, invalid arguments to a known tool and idempotency conflicts return a tool result with `isError: true` and structured codes `invalid_input` or `idempotency_conflict`. Partial annotations and upstream failures also use structured tool errors. The router counts failed intent executions as failures.
 
 6. **Enable `Prompts` and `Completions` capabilities (no new dependencies):**
    - Implement curated coaching workflows via `prompts/list` and `prompts/get` in a dedicated `intents/prompts.rs` module.
@@ -73,7 +74,7 @@ At the same time, two important constraints emerged during verification against 
 ## Consequences
 
 - **Positive:** Clients receive accurate `serverInfo`, safe `ToolAnnotations`, full `2026-07-28` stateless + `server/discover` compatibility, Origin-checked HTTP transport, clean shutdown of active MCP sessions, cooperative cancellation of long reads, progress updates, and native `Prompts`/`Completions`.
-- **Positive:** Zero new Cargo dependencies (`Cargo.toml` unchanged) and strict DDD isolation (`domains/` and `engines/` never import `rmcp`).
+- **Positive:** Resource descriptors and templates are built in the protocol adapter (`resource_descriptors.rs`). The legacy `domains::resources` paths re-export the public descriptor factories for Rust callers. Domain data processing and analysis engines do not import `rmcp` directly.
 - **Negative / Tradeoff:** Converting `IntentError::ApiClientError` into `CallToolResult::structured_error` changes the wire representation of upstream failures on the 9 curated intents from JSON-RPC `-32603` to `CallToolResult { isError: true }`; any caller matching JSON-RPC `-32603` for upstream failures must inspect `isError`. (No existing integration tests assert `unwrap_err()` on `ApiClientError`.)
-- **Release compatibility:** Ships as v4.0.0 because the upstream-error wire representation and browser Origin requirements change. Validation and journal safety errors retain their existing JSON-RPC contracts.
+- **Release compatibility:** v4.0.0 changed upstream error handling and browser Origin requirements. From v5.2.0 clients must check both JSON-RPC errors and `isError` on tool results, including during validation and replay.
 - **Neutral:** `Origin` validation with an empty `MCP_ALLOWED_ORIGINS` rejects requests that supply an `Origin` header while allowing non-browser MCP clients without `Origin`; browser-hosted MCP clients must configure `MCP_ALLOWED_ORIGINS`.

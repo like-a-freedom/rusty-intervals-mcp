@@ -174,7 +174,7 @@ pub(crate) fn read(uri: &str) -> Result<ReadResourceResult, ErrorData> {
         .files
         .iter()
         .find(|file| file.uri == uri)
-        .ok_or_else(|| ErrorData::resource_not_found("Unknown skill resource URI", None))?;
+        .ok_or_else(|| crate::missing_resource(uri, "Unknown skill resource URI"))?;
     Ok(ReadResourceResult::new(vec![
         ResourceContents::text(file.text, &file.uri).with_mime_type("text/markdown"),
     ])

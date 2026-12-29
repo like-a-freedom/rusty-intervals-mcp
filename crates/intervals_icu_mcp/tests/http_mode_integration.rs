@@ -2106,29 +2106,40 @@ async fn dual_era_2026_07_28_discover_cache_hints_and_resource_errors() {
     }
 
     // 3. Missing resource under 2026-07-28 translates RESOURCE_NOT_FOUND -> -32602
-    let modern_missing = http
-        .post(&url)
-        .header("Accept", "application/json, text/event-stream")
-        .header("MCP-Protocol-Version", "2026-07-28")
-        .header("Mcp-Method", "resources/read")
-        .header("Mcp-Name", "intervals-icu://does-not-exist")
-        .json(&serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 5,
-            "method": "resources/read",
-            "params": {
-                "uri": "intervals-icu://does-not-exist",
-                "_meta": modern_meta
-            }
-        }))
-        .send()
-        .await
-        .unwrap();
-    let modern_missing_json = parse_rpc(&modern_missing.text().await.unwrap());
-    assert_eq!(
-        modern_missing_json["error"]["code"], -32602,
-        "{modern_missing_json}"
-    );
+    for (id, uri) in [
+        (5, "intervals-icu://does-not-exist"),
+        (6, "activity://a1/streams/power"),
+        (7, "activity://a1/streams/unknown"),
+        (8, "skill://does-not-exist/SKILL.md"),
+    ] {
+        let modern_missing = http
+            .post(&url)
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", "2026-07-28")
+            .header("Mcp-Method", "resources/read")
+            .header("Mcp-Name", uri)
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "resources/read",
+                "params": {
+                    "uri": uri,
+                    "_meta": modern_meta
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        let modern_missing_json = parse_rpc(&modern_missing.text().await.unwrap());
+        assert_eq!(
+            modern_missing_json["error"]["code"], -32602,
+            "{modern_missing_json}"
+        );
+        assert_eq!(
+            modern_missing_json["error"]["data"]["uri"], uri,
+            "{modern_missing_json}"
+        );
+    }
 
     // 4. Legacy 2025-11-25 session receives -32002 RESOURCE_NOT_FOUND on missing resource & stream
     let init_resp = http
@@ -2170,6 +2181,7 @@ async fn dual_era_2026_07_28_discover_cache_hints_and_resource_errors() {
         (11, "intervals-icu://does-not-exist"),
         (12, "activity://a1/streams/power"),
         (13, "activity://a1/streams/unknown"),
+        (14, "skill://does-not-exist/SKILL.md"),
     ] {
         let resp = http
             .post(&url)
@@ -2186,6 +2198,7 @@ async fn dual_era_2026_07_28_discover_cache_hints_and_resource_errors() {
             .unwrap();
         let json = parse_rpc(&resp.text().await.unwrap());
         assert_eq!(json["error"]["code"], -32002, "{uri}: {json}");
+        assert_eq!(json["error"]["data"]["uri"], uri, "{json}");
     }
 
     server.abort();
