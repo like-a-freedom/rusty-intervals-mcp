@@ -18,6 +18,7 @@ pub(super) struct PlanningContext {
     pub(super) fitness_metrics: Option<FitnessMetrics>,
     pub(super) wellness_snapshot: WellnessSnapshot,
     pub(super) past_events: Vec<Event>,
+    pub(super) boundary_sessions: Vec<Event>,
     pub(super) historical_volume: Option<HistoricalVolume>,
 }
 
@@ -61,8 +62,9 @@ pub(super) async fn load_planning_context(
         .as_ref()
         .map_or_default(WellnessSnapshot::from_value);
 
-    let past_events = client
-        .get_events_range(inputs.start_date, inputs.end_date)
+    let (oldest, newest) = super::schedule::calendar_range(inputs)?;
+    let events = client
+        .get_events_range(oldest, newest)
         .await
         .map_err(|error| {
             IntentError::api(format!(
@@ -70,7 +72,14 @@ pub(super) async fn load_planning_context(
             ))
         })?;
 
-    if past_events
+    if events.len() >= 500
+        && (inputs.max_sessions_per_week.is_some() || inputs.min_recovery_hours.is_some())
+    {
+        return Err(IntentError::validation(
+            "Calendar coverage may be incomplete. Preview a shorter block to verify the limits.",
+        ));
+    }
+    if events
         .iter()
         .any(|e| parse_activity_date(&e.start_date_local).is_none())
     {
@@ -78,6 +87,16 @@ pub(super) async fn load_planning_context(
             "The calendar contains an event without a usable local date. Check it before scheduling.",
         ));
     }
+    let (past_events, mut boundary_sessions): (Vec<_>, Vec<_>) =
+        events.into_iter().partition(|event| {
+            parse_activity_date(&event.start_date_local)
+                .is_some_and(|date| (inputs.start_date..=inputs.end_date).contains(&date))
+        });
+    boundary_sessions.retain(|event| {
+        super::schedule::is_session(event)
+            && parse_activity_date(&event.start_date_local)
+                .is_some_and(|date| (oldest..=newest).contains(&date))
+    });
     let historical_volume = if inputs.adaptive {
         load_historical_volume(client).await
     } else {
@@ -90,6 +109,7 @@ pub(super) async fn load_planning_context(
         fitness_metrics,
         wellness_snapshot,
         past_events,
+        boundary_sessions,
         historical_volume,
     })
 }

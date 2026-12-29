@@ -44,6 +44,222 @@ fn plan() -> Value {
     ]})
 }
 
+fn single_day_plan() -> Value {
+    let mut args = plan();
+    args["sessions"].as_array_mut().unwrap().truncate(1);
+    args.as_object_mut().unwrap().remove("period_start");
+    args.as_object_mut().unwrap().remove("period_end");
+    args
+}
+
+#[tokio::test]
+async fn weekly_limit_counts_only_sessions_in_the_same_iso_week() {
+    let (api, router) = fixture(json!([
+        {"id":22,"name":"Race","category":"RACE_B","start_date_local":"2026-12-28T07:00:00"},
+        {"id":23,"name":"Workout","category":"WORKOUT","start_date_local":"2027-01-03T08:00:00"},
+        {"id":24,"name":"Next week","category":"WORKOUT","start_date_local":"2027-01-04T08:00:00"},
+        {"id":25,"name":"Reminder","category":"NOTE","start_date_local":"2027-01-02T08:00:00"}
+    ]))
+    .await;
+    let mut args = single_day_plan();
+    args["sessions"][0]["local_start"] = json!("2027-01-01T10:00:00");
+    args["max_sessions_per_week"] = json!(2);
+    let blocked = router
+        .route("plan_training", args.clone(), Some("i111"))
+        .await
+        .unwrap();
+    assert_eq!(blocked.metadata.extra["status"], "blocked");
+    assert_eq!(blocked.metadata.extra["writes"], 0);
+    assert!(!blocked.metadata.extra.contains_key("apply"));
+    assert!(format!("{:?}", blocked.content).contains("max_sessions_per_week"));
+    args["max_sessions_per_week"] = json!(3);
+    let preview = router
+        .route("plan_training", args, Some("i111"))
+        .await
+        .unwrap();
+    assert_eq!(preview.metadata.extra["status"], "preview");
+    assert_eq!(preview.metadata.extra["facts"]["rest_dates"], json!([]));
+    let calls = api.received_requests().await.unwrap();
+    assert!(calls.iter().all(|r| r.method.as_str() == "GET"));
+    let ranges: Vec<_> = calls
+        .iter()
+        .filter(|r| r.url.path().ends_with("/events"))
+        .collect();
+    assert_eq!(ranges.len(), 2);
+    for call in ranges {
+        assert_eq!(
+            call.url.query(),
+            Some("oldest=2026-12-28&newest=2027-01-03")
+        );
+    }
+}
+
+#[tokio::test]
+async fn weekly_limit_blocks_the_draft_itself_including_templates() {
+    let (_api, router) = fixture(json!([])).await;
+    let mut args = plan();
+    args["max_sessions_per_week"] = json!(1);
+    for template in [false, true] {
+        if template {
+            args.as_object_mut().unwrap().remove("sessions");
+        }
+        let blocked = router
+            .route("plan_training", args.clone(), Some("i111"))
+            .await
+            .unwrap();
+        assert_eq!(blocked.metadata.extra["status"], "blocked");
+        assert!(!blocked.metadata.extra.contains_key("preview_id"));
+    }
+}
+
+#[tokio::test]
+async fn min_recovery_hours_uses_the_previous_end_with_fractional_hours() {
+    let (_api, router) = fixture(json!([])).await;
+    let mut args = plan();
+    args["sessions"].as_array_mut().unwrap().truncate(2);
+    for (hours, status) in [(86.25, "preview"), (86.26, "blocked")] {
+        args["min_recovery_hours"] = json!(hours);
+        let result = router
+            .route("plan_training", args.clone(), Some("i111"))
+            .await
+            .unwrap();
+        assert_eq!(result.metadata.extra["status"], status);
+        if status == "blocked" {
+            assert!(format!("{:?}", result.content).contains("min_recovery_hours"));
+            assert!(!result.metadata.extra.contains_key("apply"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn min_recovery_hours_checks_both_edges_and_unknown_race_finish() {
+    for (start, duration, status) in [
+        ("2027-02-01T17:00:00", Some(3600), "preview"),
+        ("2027-02-01T17:00:00", Some(3601), "blocked"),
+        ("2027-02-01T08:00:00", None, "blocked"),
+        ("2027-02-03T18:44:59", None, "blocked"),
+        ("2027-02-03T18:45:00", None, "preview"),
+        ("2027-02-03", None, "blocked"),
+        ("2027-02-04", None, "preview"),
+        ("2027-02-01", Some(3600), "blocked"),
+        ("2027-01-31", Some(3600), "preview"),
+    ] {
+        let (api,router) = fixture(json!([
+            {"id":15,"name":"Race","category":"RACE_A","start_date_local":start,"moving_time":duration},
+            {"id":16,"name":"Note","category":"NOTE","start_date_local":"2027-02-01T23:59:59"}
+        ])).await;
+        let mut args = single_day_plan();
+        args["min_recovery_hours"] = json!(24);
+        let result = router
+            .route("plan_training", args, Some("i111"))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.metadata.extra["status"], status,
+            "{start} {duration:?}"
+        );
+        let calls = api.received_requests().await.unwrap();
+        assert!(calls.iter().all(|r| r.method.as_str() == "GET"));
+        let read = calls
+            .iter()
+            .find(|r| r.url.path().ends_with("/events"))
+            .unwrap();
+        assert_eq!(
+            read.url.query(),
+            Some("oldest=2027-01-25&newest=2027-02-10")
+        );
+    }
+}
+
+#[tokio::test]
+async fn changed_calendar_outside_the_day_invalidates_both_forms_of_apply() {
+    for shortcut in [false, true] {
+        let (api, router) = fixture(json!([])).await;
+        let mut args = single_day_plan();
+        args["max_sessions_per_week"] = json!(1);
+        args["min_recovery_hours"] = json!(12);
+        let preview = router
+            .route("plan_training", args.clone(), Some("i111"))
+            .await
+            .unwrap();
+        args["dry_run"] = json!(false);
+        args["preview_id"] = preview.metadata.extra["preview_id"].clone();
+        Mock::given(method("GET")).and(path("/api/v1/athlete/i111/events"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id":17,"category":"WORKOUT","name":"Earlier","start_date_local":"2027-02-01T10:00:00","moving_time":3600}
+            ]))).with_priority(1).expect(1).mount(&api).await;
+        let apply = if shortcut {
+            preview.metadata.extra["apply"].clone()
+        } else {
+            args
+        };
+        let result = router
+            .route("plan_training", apply, Some("i111"))
+            .await
+            .unwrap();
+        assert_eq!(result.metadata.extra["status"], "stale_preview");
+        assert_eq!(result.metadata.extra["writes"], 0);
+        assert!(
+            api.received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .all(|r| r.method.as_str() == "GET")
+        );
+    }
+}
+
+#[tokio::test]
+async fn plan_limits_validate_before_io_and_default_to_the_original_range() {
+    let (api, router) = fixture(json!([])).await;
+    for (key, value) in [
+        ("max_sessions_per_week", json!(0)),
+        ("max_sessions_per_week", json!(1.5)),
+        ("max_sessions_per_week", Value::Null),
+        ("min_recovery_hours", Value::Null),
+        ("min_recovery_hours", json!(-1)),
+        ("min_recovery_hours", json!(169)),
+    ] {
+        let mut args = single_day_plan();
+        args[key] = value;
+        assert!(
+            router
+                .route("plan_training", args, Some("i111"))
+                .await
+                .is_err(),
+            "{key}"
+        );
+    }
+    assert!(api.received_requests().await.unwrap().is_empty());
+    let result = router
+        .route("plan_training", single_day_plan(), Some("i111"))
+        .await
+        .unwrap();
+    assert_eq!(result.metadata.extra["status"], "preview");
+    let calls = api.received_requests().await.unwrap();
+    let calendar = calls
+        .iter()
+        .find(|r| r.url.path().ends_with("/events"))
+        .unwrap();
+    assert_eq!(
+        calendar.url.query(),
+        Some("oldest=2027-02-02&newest=2027-02-02")
+    );
+}
+
+#[tokio::test]
+async fn exact_decimal_recovery_is_not_rounded_up_an_extra_second() {
+    let (_api, router) = fixture(json!([])).await;
+    let mut args = plan();
+    args["sessions"][1]["local_start"] = json!("2027-02-03T10:45:36");
+    args["min_recovery_hours"] = json!(16.01);
+    let response = router
+        .route("plan_training", args, Some("i111"))
+        .await
+        .unwrap();
+    assert_eq!(response.metadata.extra["status"], "preview");
+}
+
 #[tokio::test]
 async fn race_day_is_protected_but_loading_a_coaching_note_never_requests_its_removal() {
     let (api,router)=fixture(json!([

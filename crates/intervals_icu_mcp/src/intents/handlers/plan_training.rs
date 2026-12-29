@@ -89,6 +89,19 @@ impl PlanTrainingHandler {
             return Err(IntentError::validation("sessions must be an array."));
         }
         let max_hours = request.max_hours_per_week.unwrap_or(10.0);
+        if request
+            .min_recovery_hours
+            .is_some_and(|hours| !(0.0..=168.0).contains(&hours))
+        {
+            return Err(IntentError::validation(
+                "min_recovery_hours must be between 0 and 168.",
+            ));
+        }
+        if request.max_sessions_per_week == Some(0) {
+            return Err(IntentError::validation(
+                "max_sessions_per_week must be positive.",
+            ));
+        }
         if !max_hours.is_finite() || !(0.0..=168.0).contains(&max_hours) || max_hours == 0.0 {
             return Err(IntentError::validation(
                 "max_hours_per_week must be positive and no greater than 168.",
@@ -110,6 +123,8 @@ impl PlanTrainingHandler {
             end_date,
             focus: request.focus.unwrap_or(TrainingFocus::AerobicBase),
             max_hours,
+            max_sessions_per_week: request.max_sessions_per_week,
+            min_recovery_hours: request.min_recovery_hours.filter(|h| *h > 0.0),
             adaptive: request.adaptive,
             weeks,
         })
@@ -170,6 +185,22 @@ struct PlanTrainingInput {
     /// Maximum draft hours per ISO week
     #[serde(skip_serializing_if = "Option::is_none")]
     max_hours_per_week: Option<f64>,
+    /// Draft and calendar workouts and races per ISO week.
+    #[schemars(range(min = 1, max = 65535))]
+    #[serde(
+        default,
+        deserialize_with = "crate::intents::schema::optional_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    max_sessions_per_week: Option<u16>,
+    /// Local hours from finish to next start, including races. Zero disables.
+    #[schemars(range(min = 0, max = 168))]
+    #[serde(
+        default,
+        deserialize_with = "crate::intents::schema::optional_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    min_recovery_hours: Option<f64>,
     /// Review recent fitness, wellness and volume.
     #[serde(default = "default_plan_adaptive")]
     adaptive: bool,
@@ -248,6 +279,7 @@ impl IntentHandler for PlanTrainingHandler {
         let timers_added = draft::add_timers(&mut draft, inputs.sessions.is_none())
             .map_err(rejected_before_dispatch)?;
         let mut calendar = context.past_events.clone();
+        calendar.extend_from_slice(&context.boundary_sessions);
         calendar.sort_by(|left, right| left.id.cmp(&right.id));
         let snapshot = serde_json::json!({"calendar": calendar, "draft": draft, "library_sources":library_sources});
         let dry_run = input.get("dry_run").and_then(Value::as_bool) == Some(true);
@@ -260,8 +292,28 @@ impl IntentHandler for PlanTrainingHandler {
             inputs.start_date,
             inputs.end_date,
         );
-        if !conflicts.is_empty() {
-            let mut output = report::render_conflict_output(&conflicts, &race_anchors);
+        let violation = schedule::limit_violation(&inputs, &calendar, &draft);
+        if !conflicts.is_empty() || violation.is_some() {
+            let mut output = if conflicts.is_empty() {
+                IntentOutput::new(Vec::new())
+                    .with_suggestions(vec![
+                        "Review the schedule against the athlete's limits.".into(),
+                    ])
+                    .with_next_actions(vec![
+                        "Adjust the proposed sessions and preview again.".into(),
+                    ])
+                    .with_metadata(OutputMetadata {
+                        events_created: Some(0),
+                        ..Default::default()
+                    })
+            } else {
+                report::render_conflict_output(&conflicts, &race_anchors)
+            };
+            if let Some(reason) = violation {
+                output
+                    .content
+                    .push(crate::content::ContentBlock::markdown(reason));
+            }
             let targets = conflicts.iter().map(|event|serde_json::json!({"id":event.id,"category":event.category,"local_start":event.start_date_local,"name":event.name})).collect::<Vec<_>>();
             output
                 .metadata
@@ -422,6 +474,8 @@ struct PlanInputs {
     end_date: chrono::NaiveDate,
     focus: TrainingFocus,
     max_hours: f64,
+    max_sessions_per_week: Option<u16>,
+    min_recovery_hours: Option<f64>,
     adaptive: bool,
     weeks: u32,
 }

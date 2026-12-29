@@ -14,17 +14,17 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct PlannedSession {
     /// Athlete-local date and time, YYYY-MM-DDTHH:MM:SS.
     local_start: String,
-    /// Explicit sport, for example Ride, Run, Swim or WeightTraining.
+    /// Sport, e.g. Ride, Run, Swim or WeightTraining.
     #[serde(skip_serializing_if = "Option::is_none")]
     sport: Option<String>,
-    /// Set indoor or outdoor explicitly. Omit to keep the library or calendar default.
+    /// True indoors, false outdoors. Omit to inherit.
     #[serde(
         default,
         deserialize_with = "crate::intents::schema::optional_non_null",
         skip_serializing_if = "Option::is_none"
     )]
     indoor: Option<bool>,
-    /// Planned distance in meters. Duration still determines the weekly time budget.
+    /// Meters. Duration still sets the time budget.
     #[schemars(extend("exclusiveMinimum" = 0))]
     #[serde(
         default,
@@ -39,12 +39,11 @@ pub(super) struct PlannedSession {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 604800))]
     duration_s: Option<i64>,
-    /// Copy an existing library workout, with its current content bound to the preview.
+    /// Copy a library workout as previewed.
     #[serde(skip_serializing_if = "Option::is_none")]
     library_workout_id: Option<i64>,
-    /// Use "- 5m Z2" lines for timed steps. A 3x header repeats the section.
-    /// Include every recovery. Separate the next group with a blank line or heading.
-    /// Omit for a duration-only timer. Put plain notes below the steps.
+    /// Use "- 5m Z2". A 3x header repeats all steps including recovery.
+    /// End with a blank line or heading. Put notes below. Omit for a timer.
     #[serde(skip_serializing_if = "Option::is_none")]
     steps_text: Option<String>,
     /// Coach estimate in training-load points, for review only.
@@ -145,10 +144,9 @@ pub(super) async fn build_draft(
                 !text.trim().is_empty()
                     && !crate::domains::workout_validator::has_workout_step(text)
             });
-            if event
-                .moving_time
-                .map_or(!needs_steps, |seconds| seconds <= 0 || seconds > 604800)
-            {
+            if event.moving_time.map_or(!needs_steps, |seconds| {
+                seconds <= 0 || seconds > super::schedule::MAX_SESSION_SECONDS
+            }) {
                 return Err(IntentError::validation(
                     "Each session needs a positive duration within the weekly budget.",
                 ));
