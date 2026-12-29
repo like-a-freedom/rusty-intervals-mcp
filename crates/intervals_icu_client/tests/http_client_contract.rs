@@ -512,6 +512,12 @@ async fn live_openapi_spec_contract_smoke() {
         "getIntervals"
     );
     let schemas = &spec["components"]["schemas"];
+    for model in ["Event", "EventEx", "Workout", "WorkoutEx"] {
+        assert_eq!(
+            schemas[model]["properties"]["indoor"]["type"], "boolean",
+            "{model}.indoor must distinguish indoor from outdoor workouts"
+        );
+    }
     assert_eq!(
         schemas["Activity"]["properties"]["strength"]["$ref"],
         "#/components/schemas/Strength"
@@ -932,6 +938,7 @@ async fn workout_selection_distinguishes_containers_with_the_same_numeric_id() {
         .unwrap();
     assert_eq!(workout.name, "Ride template");
     assert_eq!(workout.sport_type(), Some("Ride"));
+    assert_eq!(workout.indoor, Some(true));
     assert_eq!(rows.iter().filter(|row| row.is_container()).count(), 5);
     assert!(
         rows.iter()

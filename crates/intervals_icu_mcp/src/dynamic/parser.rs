@@ -1367,9 +1367,180 @@ mod tests {
     // ========================================================================
     // Integration Tests (Live API)
     // ========================================================================
+    // The local projection option exists even when the upstream query is absent.
+    fn has_fields_query(operation: &DynamicOperation) -> bool {
+        operation
+            .params
+            .iter()
+            .any(|p| p.location == ParamLocation::Query && p.name == "fields")
+    }
+
+    fn assert_fields_queries(registry: &DynamicRegistry) {
+        for id in ["listActivities", "listEvents", "showEvent"] {
+            let operation = registry
+                .operation(id)
+                .unwrap_or_else(|| panic!("missing {id}"));
+            assert!(
+                has_fields_query(operation),
+                "{id} must support the upstream fields query"
+            );
+        }
+    }
+
+    // Reduced from the public /api/v1/docs on 2026-12-29. The fixture retains
+    // operation IDs, paths, tags and parameter schemas; responses are placeholders.
+    fn assert_intervals_operation_contract(registry: &DynamicRegistry) {
+        let expected: &[(&str, &str, &[&str], &str)] = &[
+            ("getAthlete", "/api/v1/athlete/{id}", &[], "Athletes"),
+            (
+                "listActivities",
+                "/api/v1/athlete/{id}/activities",
+                &["oldest"],
+                "Activities",
+            ),
+            (
+                "getActivities",
+                "/api/v1/athlete/{athleteId}/activities/{ids}",
+                &["ids"],
+                "Activities",
+            ),
+            (
+                "listEvents",
+                "/api/v1/athlete/{id}/events{format}",
+                &[],
+                "Events",
+            ),
+            (
+                "showEvent",
+                "/api/v1/athlete/{id}/events/{eventId}",
+                &["eventId"],
+                "Events",
+            ),
+            (
+                "listFolderWorkouts",
+                "/api/v1/athlete/{id}/folders/{folderId}/workouts",
+                &["folderId"],
+                "Library",
+            ),
+            (
+                "getSFTAnalysis",
+                "/api/v1/activity/{id}/sft-analysis",
+                &["id"],
+                "Activities",
+            ),
+            (
+                "getAthleteTrainingPlan",
+                "/api/v1/athlete/{id}/training-plan",
+                &[],
+                "Athletes",
+            ),
+        ];
+        let tools = registry.list_tools();
+        for &(name, path, required, tag) in expected {
+            let op = registry
+                .operation(name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!(op.name, name);
+            assert_eq!(op.method, reqwest::Method::GET, "{name}");
+            assert_eq!(op.path_template, path, "{name}");
+            assert!(op.tags.iter().any(|value| value == tag), "{name}: {tag}");
+            let tool = tools
+                .iter()
+                .find(|tool| tool.name == name)
+                .expect("operation exposes a tool");
+            let required_fields: HashSet<_> = tool
+                .input_schema
+                .get("required")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|value| value.as_str().expect("required field name"))
+                .collect();
+            assert_eq!(
+                required_fields,
+                required.iter().copied().collect(),
+                "{name}"
+            );
+            let properties = tool.input_schema["properties"]
+                .as_object()
+                .expect("tool properties");
+            for field in required {
+                assert!(properties.contains_key(*field), "{name}: {field}");
+            }
+            for param in &op.params {
+                if param.auto_injected {
+                    assert!(
+                        !properties.contains_key(&param.name),
+                        "{name}: injected {}",
+                        param.name
+                    );
+                }
+            }
+        }
+        let schema = |name| &registry.operation(name).unwrap().tool.input_schema;
+        assert_eq!(
+            schema("listActivities")["properties"]["oldest"]["type"],
+            "string"
+        );
+        assert_eq!(
+            schema("listActivities")["properties"]["newest"]["type"],
+            "string"
+        );
+        assert_eq!(
+            schema("getActivities")["properties"]["ids"]["type"],
+            "array"
+        );
+        assert_eq!(
+            schema("getActivities")["properties"]["ids"]["items"]["type"],
+            "string"
+        );
+        assert_eq!(
+            schema("showEvent")["properties"]["eventId"]["type"],
+            "integer"
+        );
+        assert_eq!(
+            schema("listFolderWorkouts")["properties"]["folderId"]["type"],
+            "integer"
+        );
+        assert_eq!(schema("listEvents")["properties"]["format"]["default"], "");
+        assert_eq!(
+            schema("listEvents")["properties"]["category"]["type"],
+            "array"
+        );
+        assert_eq!(
+            schema("getSFTAnalysis")["properties"]["id"]["type"],
+            "string"
+        );
+    }
+
+    #[test]
+    fn test_offline_intervals_operation_contract() {
+        let spec: Value = serde_json::from_str(include_str!("fixtures/intervals_contract.json"))
+            .expect("valid reduced public OpenAPI fixture");
+        let registry = parse_openapi_spec(&spec, &HashSet::new(), &HashSet::new()).unwrap();
+        assert_eq!(registry.len(), 8);
+        assert_eq!(registry.list_tools().len(), 8);
+        assert_fields_queries(&registry);
+        assert_intervals_operation_contract(&registry);
+    }
+
+    #[test]
+    fn local_projection_cannot_mask_a_missing_upstream_fields_parameter() {
+        let mut spec: Value =
+            serde_json::from_str(include_str!("fixtures/intervals_contract.json")).unwrap();
+        spec["paths"]["/api/v1/athlete/{id}/events/{eventId}"]["get"]["parameters"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|p| p["name"] != "fields");
+        let registry = parse_openapi_spec(&spec, &HashSet::new(), &HashSet::new()).unwrap();
+        let op = registry.operation("showEvent").unwrap();
+        assert!(op.tool.input_schema["properties"].get("fields").is_some());
+        assert!(!has_fields_query(op));
+    }
+
     // These tests verify the parser works against the live Intervals.icu API.
     // They are marked with #[ignore] to skip by default.
-    // Run with: cargo test -- --ignored
+    // Run only these live tests with the dynamic::parser::tests::test_ filter and --ignored.
 
     #[tokio::test]
     #[ignore = "Requires network access to intervals.icu API"]
@@ -1397,12 +1568,7 @@ mod tests {
             registry.len()
         );
 
-        // Verify some expected operations exist
-        assert!(
-            registry.operation("get_activities").is_some()
-                || registry.operation("list_activities").is_some(),
-            "Expected to find activities endpoint"
-        );
+        assert_fields_queries(&registry);
     }
 
     #[tokio::test]
@@ -1454,25 +1620,7 @@ mod tests {
         let registry = parse_openapi_spec(&spec, &HashSet::new(), &HashSet::new())
             .expect("Failed to parse spec");
 
-        // Check for key endpoint categories
-        let tools = registry.list_tools();
-        let tool_names: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();
-
-        // Should have athlete endpoints
-        let has_athlete = tool_names.iter().any(|n| n.contains("athlete"));
-        assert!(has_athlete, "Should have athlete-related endpoints");
-
-        // Should have activity endpoints
-        let has_activity = tool_names
-            .iter()
-            .any(|n| n.contains("activity") || n.contains("activities"));
-        assert!(has_activity, "Should have activity-related endpoints");
-
-        // Should have workout/event endpoints
-        let has_workout_or_event = tool_names
-            .iter()
-            .any(|n| n.contains("workout") || n.contains("event"));
-        assert!(has_workout_or_event, "Should have workout/event endpoints");
+        assert_intervals_operation_contract(&registry);
     }
 
     #[test]
