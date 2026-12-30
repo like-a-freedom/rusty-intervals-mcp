@@ -549,35 +549,23 @@ fn test_parse_current_spec_sport_settings_apply_auto_injects_athlete_id() {
 #[tokio::test]
 #[ignore = "fetches the live intervals.icu OpenAPI spec; run explicitly with --ignored"]
 async fn test_dynamic_registry_from_real_api() {
-    // This test fetches real OpenAPI spec from intervals.icu.
-    // Skipped by default to avoid a network dependency and an unbounded request
-    // hang; run with: cargo test test_dynamic_registry_from_real_api -- --ignored
-
-    let client = reqwest::Client::new();
-    let response = client.get("https://intervals.icu/api/v1/docs").send().await;
-
-    if let Ok(resp) = response
-        && resp.status().is_success()
-    {
-        let spec: serde_json::Value = resp.json().await.unwrap();
-        let result = parse_openapi_spec(&spec, &empty_tags(), &empty_tags());
-
-        assert!(
-            result.is_ok(),
-            "Failed to parse real Intervals.icu OpenAPI spec"
-        );
-
-        let registry = result.unwrap();
-        assert!(
-            !registry.is_empty(),
-            "Real API spec should produce at least one tool"
-        );
-
-        println!(
-            "Successfully parsed {} tools from real Intervals.icu API",
-            registry.len()
-        );
-    }
+    let spec: serde_json::Value = reqwest::Client::new()
+        .get("https://intervals.icu/api/v1/docs")
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .expect("fetch live OpenAPI spec")
+        .error_for_status()
+        .expect("live OpenAPI HTTP status")
+        .json()
+        .await
+        .expect("decode live OpenAPI JSON");
+    let registry = parse_openapi_spec(&spec, &empty_tags(), &empty_tags())
+        .expect("parse live Intervals.icu OpenAPI spec");
+    assert!(
+        !registry.is_empty(),
+        "Real API spec should produce at least one tool"
+    );
 }
 
 #[test]

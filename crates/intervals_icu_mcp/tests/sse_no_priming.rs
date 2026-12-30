@@ -48,7 +48,10 @@ async fn session_sse_responses_have_no_empty_priming_event() {
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-    let http = reqwest::Client::new();
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap();
     let initialize = http
         .post(&url)
         .header("Accept", "application/json, text/event-stream")
@@ -81,6 +84,8 @@ async fn session_sse_responses_have_no_empty_priming_event() {
         .json(&serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
         .send()
         .await
+        .unwrap()
+        .error_for_status()
         .unwrap();
     let list = http
         .post(&url)
