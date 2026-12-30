@@ -547,10 +547,11 @@ fn test_parse_current_spec_sport_settings_apply_auto_injects_athlete_id() {
 }
 
 #[tokio::test]
+#[ignore = "fetches the live intervals.icu OpenAPI spec; run explicitly with --ignored"]
 async fn test_dynamic_registry_from_real_api() {
-    // This test fetches real OpenAPI spec from intervals.icu
-    // Skipped by default to avoid network dependency
-    // Run with: cargo test test_dynamic_registry_from_real_api -- --ignored
+    // This test fetches real OpenAPI spec from intervals.icu.
+    // Skipped by default to avoid a network dependency and an unbounded request
+    // hang; run with: cargo test test_dynamic_registry_from_real_api -- --ignored
 
     let client = reqwest::Client::new();
     let response = client.get("https://intervals.icu/api/v1/docs").send().await;
