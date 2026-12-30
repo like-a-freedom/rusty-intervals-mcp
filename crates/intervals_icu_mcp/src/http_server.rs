@@ -240,9 +240,7 @@ fn build_app_with_shutdown(
         ))
         .with_state(app_state.clone());
 
-    let session = Arc::new(crate::session::LoggingSessionManager::new(
-        rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default(),
-    ));
+    let session = Arc::new(build_session_manager());
 
     let mcp_rmcp_config = build_mcp_rmcp_config_with_origins(
         &config.allowed_hosts,
@@ -336,7 +334,15 @@ async fn serve_with_shutdown(
 }
 
 /// Build the rmcp `StreamableHttpServerConfig`, applying allowed hosts,
-/// allowed origins, `json_response: true`, and `max_request_body_bytes`.
+/// allowed origins, `json_response: true`, `sse_retry: None`, and
+/// `max_request_body_bytes`.
+///
+/// `sse_retry: None` disables rmcp's SEP-1699 priming event. With the default
+/// retry interval, rmcp prepends `data: \nid: 0\nretry: 3000` (empty `data:`)
+/// before every session SSE response. That event is legal SSE and tolerant
+/// clients skip it, but a client that JSON-parses the first `data:` payload
+/// fails on the empty string. The retry hint is optional, so omit it rather
+/// than emit a payload that looks like a response but is not one.
 ///
 /// - When `allowed_hosts_input` is empty, uses the rmcp default
 ///   (`localhost`, `127.0.0.1`, `::1`) for DNS-rebinding protection.
@@ -353,6 +359,7 @@ pub fn build_mcp_rmcp_config_with_origins(
     let mut cfg =
         rmcp::transport::streamable_http_server::tower::StreamableHttpServerConfig::default()
             .with_json_response(true)
+            .with_sse_retry(None)
             .with_max_request_body_bytes(max_body_size);
 
     let hosts: Vec<String> = allowed_hosts_input
@@ -388,6 +395,20 @@ pub fn build_mcp_rmcp_config(
     allowed_hosts_input: &str,
 ) -> rmcp::transport::streamable_http_server::tower::StreamableHttpServerConfig {
     build_mcp_rmcp_config_with_origins(allowed_hosts_input, "", 1024 * 1024)
+}
+
+/// Build the production session manager with SSE priming disabled.
+///
+/// `LocalSessionManager::default()` enables `session_config.sse_retry`, so
+/// the session worker prepends the same empty-`data:` priming event as the
+/// tower layer (see [`build_mcp_rmcp_config_with_origins`]). Clear it here
+/// so session requests never lead with a non-JSON `data:` payload either.
+/// Keepalive, completed-cache TTL and init timeout keep their defaults.
+pub fn build_session_manager() -> crate::session::LoggingSessionManager {
+    let mut inner =
+        rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default();
+    inner.session_config.sse_retry = None;
+    crate::session::LoggingSessionManager::new(inner)
 }
 
 /// Normalize a public base path from configuration.
@@ -935,6 +956,8 @@ mod tests {
     fn build_mcp_rmcp_config_with_origins_enforces_security_and_body_cap() {
         let cfg = super::build_mcp_rmcp_config_with_origins("", "", 256 * 1024);
         assert!(cfg.json_response);
+        // No SEP-1699 priming event: every `data:` payload must be JSON-RPC.
+        assert_eq!(cfg.sse_retry, None);
         assert_eq!(cfg.max_request_body_bytes, 256 * 1024);
         assert!(cfg.allowed_origins.is_empty());
 

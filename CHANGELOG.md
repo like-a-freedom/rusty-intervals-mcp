@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- Stop prepending an empty `data:` SSE priming event (`id: 0` / `retry: 3000`) before session responses. The SEP-1699 hint is now disabled in both the `StreamableHttpServerConfig` and the session manager, so every `data:` payload is JSON-RPC and strict clients no longer fail parsing the first event.
+
 ## [5.3.0] - 2026-12-30
 
 ### Added
