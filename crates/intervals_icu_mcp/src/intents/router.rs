@@ -80,15 +80,23 @@ impl IntentRouter {
         base_url: Option<&str>,
         owner: Option<&str>,
     ) -> Result<IntentOutput, IntentError> {
-        self.route_with_context(
-            name,
-            input,
-            athlete_id,
-            base_url,
-            owner,
-            &ExecutionContext::noop(),
-        )
-        .await
+        // Standalone router calls have no MCP response layer.
+        let start = std::time::Instant::now();
+        let result = self
+            .route_with_context(
+                name,
+                input,
+                athlete_id,
+                base_url,
+                owner,
+                &ExecutionContext::noop(),
+            )
+            .await;
+        metrics::record_tool_call(name, result.is_ok(), start.elapsed().as_secs_f64());
+        if let Some(aid) = athlete_id {
+            metrics::record_athlete_activity(aid);
+        }
+        result
     }
 
     pub(crate) async fn route_with_context(
@@ -274,16 +282,6 @@ impl IntentRouter {
         }
 
         let duration = start.elapsed().as_secs_f64();
-        let success = result.is_ok();
-
-        // Record metrics
-        metrics::record_tool_call(name, success, duration);
-
-        // Track athlete activity for observability (no high-cardinality labels)
-        if let Some(aid) = athlete_id {
-            metrics::record_athlete_activity(aid);
-        }
-
         debug!(
             tool = %crate::safe_log_text::free_text(name),
             athlete_id = %crate::safe_log_text::free_text(athlete_id.unwrap_or("unknown")),
@@ -467,6 +465,73 @@ mod tests {
         assert_eq!(other.metadata.extra["state"], "unavailable");
         assert!(!other.metadata.extra.contains_key("operation_id"));
     }
+
+    #[test]
+    fn unknown_intent_and_operation_status_record_tool_metrics() {
+        use crate::intents::{handlers::ManageProfileHandler, journal::OperationJournal};
+        use metrics_exporter_prometheus::PrometheusBuilder;
+        let recorder = PrometheusBuilder::new()
+            .set_buckets(&[1.0])
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        ::metrics::with_local_recorder(&recorder, || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let temp = tempfile::tempdir().unwrap();
+                    let db = crate::state_store::StateStore::open(
+                        temp.path().join("receipts.db"),
+                        [42; 32],
+                    )
+                    .unwrap();
+                    let router = IntentRouter::new(
+                        vec![
+                            Box::new(MockIntentHandler::new("record_note", true)),
+                            Box::new(ManageProfileHandler::new()),
+                        ],
+                        Arc::new(MockIntervalsClient::builder()),
+                        Arc::new(IdempotencyMiddleware::with_journal(OperationJournal::new(
+                            db,
+                        ))),
+                    );
+                    let result = router
+                        .route_with_base_url(
+                            "no_such_tool",
+                            json!({}),
+                            Some("i1"),
+                            Some("https://example.invalid"),
+                            Some("one"),
+                        )
+                        .await;
+                    assert!(result.is_err(), "unknown intent must fail");
+                    let status = router
+                        .route_with_base_url(
+                            "manage_profile",
+                            json!({"action": "operation_status", "idempotency_token": "k"}),
+                            Some("i1"),
+                            Some("https://example.invalid"),
+                            Some("one"),
+                        )
+                        .await;
+                    assert!(status.is_ok(), "operation_status must succeed: {status:?}");
+                })
+        });
+        let rendered = handle.render();
+        assert!(
+            rendered.contains(r#"tool="unknown",status="error""#)
+                || rendered.contains(r#"status="error",tool="unknown""#),
+            "unknown intent must be counted: {rendered}"
+        );
+        assert!(
+            rendered.contains(r#"tool="manage_profile",status="success""#)
+                || rendered.contains(r#"status="success",tool="manage_profile""#),
+            "operation_status must be counted: {rendered}"
+        );
+    }
+
     #[tokio::test]
     async fn router_rejects_raw_legacy_file_token_in_http_and_stdio() {
         let dir = tempfile::tempdir().unwrap();

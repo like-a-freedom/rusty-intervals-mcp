@@ -101,11 +101,67 @@ pub fn init_prometheus_recorder() -> Result<PrometheusHandle, Box<dyn std::error
     Ok(handle)
 }
 
+/// Keep the label set tied to the published intents, even on early errors.
+fn bounded_tool_label(tool: &str) -> &'static str {
+    static TOOLS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        crate::all_intent_handlers()
+            .iter()
+            .map(|h| h.name().to_owned())
+            .chain(["discover_raw_data".to_owned(), "query_raw_data".to_owned()])
+            .collect()
+    });
+    TOOLS
+        .iter()
+        .find(|name| name.as_str() == tool)
+        .map_or("unknown", String::as_str)
+}
+
+/// Count each MCP invocation once, even if its future is dropped before a response.
+pub(crate) struct ToolCall {
+    tool: &'static str,
+    started: std::time::Instant,
+    status: &'static str,
+}
+
+impl ToolCall {
+    pub(crate) fn start(tool: &str) -> Self {
+        Self {
+            tool: bounded_tool_label(tool),
+            started: std::time::Instant::now(),
+            status: "cancelled",
+        }
+    }
+
+    pub(crate) fn finish(
+        mut self,
+        result: &Result<rmcp::model::CallToolResponse, rmcp::ErrorData>,
+        cancelled: bool,
+    ) {
+        use rmcp::model::CallToolResponse;
+        self.status = match result {
+            Err(_) if cancelled => "cancelled",
+            Err(_) => "error",
+            Ok(CallToolResponse::Complete(output)) if output.is_error == Some(true) => "error",
+            Ok(_) => "success",
+        };
+    }
+}
+
+impl Drop for ToolCall {
+    fn drop(&mut self) {
+        record_tool_outcome(self.tool, self.status, self.started.elapsed().as_secs_f64());
+    }
+}
+
 /// Record a tool call with its duration.
 pub fn record_tool_call(tool: &str, success: bool, duration_secs: f64) {
+    let tool = bounded_tool_label(tool);
     let status = if success { "success" } else { "error" };
 
-    // Increment counter
+    record_tool_outcome(tool, status, duration_secs);
+}
+
+fn record_tool_outcome(tool: &'static str, status: &'static str, duration_secs: f64) {
     counter!(
         "intervals_icu_mcp_tool_calls_total",
         "tool" => tool.to_owned(),
@@ -295,7 +351,7 @@ pub fn record_dynamic_dispatch(method: &str, outcome: &str) {
 /// Record a read-only raw query seam invocation (`discover_raw_data` or `query_raw_data`).
 ///
 /// Outcomes: `success`, `policy_denied`, `too_large`, `validation_error`,
-/// `upstream_error`, `registry_unavailable`.
+/// `upstream_error`, `registry_unavailable`, `runtime_error`, `cancelled`.
 pub fn record_raw_query(tool: &str, outcome: &str) {
     counter!(
         "intervals_icu_mcp_raw_query_total",
@@ -495,6 +551,61 @@ mod tests {
     fn record_tool_call_does_not_panic() {
         record_tool_call("test_tool", true, 0.5);
         record_tool_call("test_tool", false, 1.2);
+    }
+
+    #[test]
+    fn tool_completion_records_final_response_or_dropped_future_once() {
+        let recorder = PrometheusBuilder::new()
+            .set_buckets(&[1.0])
+            .unwrap()
+            .build_recorder();
+        let _guard = ::metrics::set_default_local_recorder(&recorder);
+        drop(ToolCall::start("track_progress"));
+        ToolCall::start("track_progress").finish(
+            &Err(rmcp::ErrorData::internal_error("serialization", None)),
+            false,
+        );
+        ToolCall::start("track_progress").finish(
+            &Ok(rmcp::model::CallToolResult::structured_error(serde_json::json!({})).into()),
+            false,
+        );
+        let output = recorder.handle().render();
+        for sample in [
+            r#"intervals_icu_mcp_tool_duration_seconds_count{tool="track_progress"} 3"#,
+            r#"intervals_icu_mcp_tool_calls_total{tool="track_progress",status="error"} 2"#,
+            r#"intervals_icu_mcp_tool_calls_total{tool="track_progress",status="cancelled"} 1"#,
+        ] {
+            assert!(
+                output.lines().any(|line| line == sample),
+                "{sample} missing in {output}"
+            );
+        }
+    }
+
+    #[test]
+    fn record_tool_call_bounds_untrusted_tool_names_to_unknown() {
+        let recorder = PrometheusBuilder::new()
+            .set_buckets(&[1.0])
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        ::metrics::with_local_recorder(&recorder, || {
+            record_tool_call("track_progress", true, 0.1);
+            record_tool_call("bogus_1", false, 0.1);
+            record_tool_call("weird name; DROP TABLE", false, 0.1);
+            record_tool_call(&"x".repeat(200), false, 0.1);
+        });
+        let rendered = handle.render();
+        assert!(
+            rendered.contains(r#"tool="track_progress""#),
+            "known tool must keep its label: {rendered}"
+        );
+        assert!(
+            rendered.contains(r#"tool="unknown""#),
+            "untrusted names must collapse to unknown: {rendered}"
+        );
+        assert!(!rendered.contains("bogus_1"));
+        assert!(!rendered.contains("weird name"), "{rendered}");
     }
 
     #[test]

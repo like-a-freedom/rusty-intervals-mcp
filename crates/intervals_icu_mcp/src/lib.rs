@@ -507,6 +507,7 @@ impl IntervalsMcpHandler {
             let Some((runtime, credentials)) =
                 self.dynamic_runtime_for_request(&context.extensions)
             else {
+                metrics::record_raw_query(tool_name, "runtime_error");
                 return Err(
                     audit.internal_error("runtime", "failed to create request dynamic runtime")
                 );
@@ -521,7 +522,6 @@ impl IntervalsMcpHandler {
             Err(err) => {
                 let elapsed = started.elapsed();
                 metrics::record_raw_query(tool_name, "registry_unavailable");
-                metrics::record_tool_call(tool_name, false, elapsed.as_secs_f64());
                 audit.raw(
                     elapsed,
                     boundary_events::RawQueryOutcome::RegistryUnavailable { error: &err },
@@ -529,10 +529,6 @@ impl IntervalsMcpHandler {
                 return Err(err);
             }
         };
-
-        if let Some(aid) = audit.athlete_id {
-            metrics::record_athlete_activity(aid);
-        }
 
         match tool_name {
             "discover_raw_data" => {
@@ -553,11 +549,6 @@ impl IntervalsMcpHandler {
                         };
                         let outcome = if is_error { "policy_denied" } else { "success" };
                         metrics::record_raw_query(tool_name, outcome);
-                        metrics::record_tool_call(
-                            tool_name,
-                            outcome == "success",
-                            elapsed.as_secs_f64(),
-                        );
                         audit.raw(
                             elapsed,
                             boundary_events::RawQueryOutcome::DiscoverCompleted {
@@ -570,7 +561,6 @@ impl IntervalsMcpHandler {
                     }
                     Err(err) => {
                         metrics::record_raw_query(tool_name, "validation_error");
-                        metrics::record_tool_call(tool_name, false, elapsed.as_secs_f64());
                         audit.raw(
                             elapsed,
                             boundary_events::RawQueryOutcome::DiscoverFailed {
@@ -606,10 +596,7 @@ impl IntervalsMcpHandler {
                 match result {
                     Ok((response, telemetry)) => {
                         let outcome = telemetry.outcome.as_str();
-                        let success =
-                            telemetry.outcome == dynamic::raw_query::RawQueryOutcome::Success;
                         metrics::record_raw_query(tool_name, outcome);
-                        metrics::record_tool_call(tool_name, success, elapsed.as_secs_f64());
                         audit.raw(
                             elapsed,
                             boundary_events::RawQueryOutcome::QueryCompleted {
@@ -629,7 +616,6 @@ impl IntervalsMcpHandler {
                             "upstream_error"
                         };
                         metrics::record_raw_query(tool_name, outcome);
-                        metrics::record_tool_call(tool_name, false, elapsed.as_secs_f64());
                         audit.raw(
                             elapsed,
                             boundary_events::RawQueryOutcome::QueryFailed {
@@ -667,6 +653,9 @@ impl IntervalsMcpHandler {
         let intent_name = request.name.as_ref();
         let args: rmcp::model::JsonObject = request.arguments.unwrap_or_default();
 
+        if let Some(aid) = athlete_id.as_deref() {
+            metrics::record_athlete_activity(aid);
+        }
         let audit = boundary_events::ToolAuditContext {
             tool: intent_name,
             athlete_id: athlete_id.as_deref(),
@@ -679,9 +668,12 @@ impl IntervalsMcpHandler {
         {
             return tokio::select! {
                 biased;
-                () = context.ct.cancelled() => Err(audit.internal_error(
-                    "cancelled", format!("Request cancelled: raw query '{intent_name}'"),
-                )),
+                () = context.ct.cancelled() => {
+                    metrics::record_raw_query(intent_name, "cancelled");
+                    Err(audit.internal_error(
+                        "cancelled", format!("Request cancelled: raw query '{intent_name}'"),
+                    ))
+                }
                 res = self.call_raw_query_tool(args, &context, &audit) => res,
             };
         }
@@ -977,9 +969,13 @@ impl ServerHandler for IntervalsMcpHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let scope = self.begin_request_scope(&context.extensions, Some(request.name.as_ref()));
-        scope
+        let call = metrics::ToolCall::start(request.name.as_ref());
+        let cancellation = context.ct.clone();
+        let result = scope
             .instrument(self.call_tool_in_scope(request, context))
-            .await
+            .await;
+        call.finish(&result, cancellation.is_cancelled());
+        result
     }
 
     fn get_tool(&self, name: &str) -> Option<rmcp::model::Tool> {
