@@ -486,7 +486,7 @@ impl ReqwestIntervalsClient {
     }
 
     fn truncate_error_body(body: &str) -> String {
-        body.chars().take(ERROR_BODY_MAX).collect()
+        crate::utils::single_line(body, ERROR_BODY_MAX)
     }
 
     /// Download a file from a URL, optionally saving to disk.
@@ -1389,6 +1389,26 @@ mod tests {
                 assert_eq!(api.raw_body.chars().count(), super::ERROR_BODY_MAX);
                 assert_eq!(api.message, "é".repeat(super::ERROR_BODY_MAX));
                 assert_eq!(api.raw_body, "é".repeat(super::ERROR_BODY_MAX));
+            }
+            other => panic!("expected API error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn error_body_snippet_strips_line_breaks_and_control_characters() {
+        let malicious = "bad\nWARN fake injected line\r\n\u{0000}";
+        let err = ReqwestIntervalsClient::error_from_response_parts(500, malicious);
+
+        assert!(
+            !err.to_string().contains('\n'),
+            "error display must stay one line: {err}"
+        );
+        match err {
+            IntervalsError::Api(api) => {
+                assert!(!api.message.contains('\n'));
+                assert!(!api.message.contains('\r'));
+                assert!(!api.message.contains('\u{0000}'));
+                assert!(api.message.contains("WARN fake injected line"));
             }
             other => panic!("expected API error, got {other:?}"),
         }

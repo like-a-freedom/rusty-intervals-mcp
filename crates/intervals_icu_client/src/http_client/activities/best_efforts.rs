@@ -123,9 +123,9 @@ impl ReqwestIntervalsClient {
                     tracing::trace!(
                         "best-efforts returned {} for stream={} params={:?} body={}",
                         status_code,
-                        candidate,
+                        crate::utils::log_preview(candidate, 80),
                         params,
-                        text
+                        crate::utils::log_preview(&text, 500)
                     );
                 }
                 continue;

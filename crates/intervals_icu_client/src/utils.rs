@@ -132,6 +132,46 @@ pub fn normalize_event_start(s: &str) -> Option<String> {
     None
 }
 
+/// Collapse untrusted text to trimmed single-line content: control characters
+/// become spaces and whitespace runs collapse to one space. No truncation.
+pub(crate) fn collapse_single_line(value: &str) -> String {
+    if value.is_empty() {
+        return String::new();
+    }
+    let without_controls: String = value
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    without_controls
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Collapse to one line and truncate on a character boundary to exactly
+/// `max_chars` characters (no ellipsis), suitable for stored error snippets.
+pub(crate) fn single_line(value: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    collapse_single_line(value)
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+/// Collapse an untrusted upstream payload into a bounded single-line preview
+/// safe to include in trace logs, marking truncation with an ellipsis.
+pub(crate) fn log_preview(value: &str, max_chars: usize) -> String {
+    let collapsed = collapse_single_line(value);
+    if collapsed.chars().count() <= max_chars {
+        return collapsed;
+    }
+    let mut preview: String = collapsed.chars().take(max_chars).collect();
+    preview.push('…');
+    preview
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +245,18 @@ mod tests {
     fn normalize_event_start_rejects_invalid() {
         let result = normalize_event_start("not-a-date");
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn log_preview_collapses_and_bounds_untrusted_body() {
+        let body = "line1\nline2\r\n\t\u{0000}  ".to_owned() + &"x".repeat(1000);
+        let preview = log_preview(&body, 100);
+        assert!(!preview.contains('\n'));
+        assert!(!preview.contains('\r'));
+        assert!(!preview.contains('\u{0000}'));
+        assert!(preview.chars().count() <= 101);
+        assert!(preview.ends_with('…'));
+        assert!(log_preview("short", 100) == "short");
+        assert_eq!(log_preview("", 100), "");
     }
 }
