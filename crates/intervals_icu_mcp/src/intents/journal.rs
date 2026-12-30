@@ -116,7 +116,9 @@ impl OperationJournal {
     ) -> Result<Option<OperationStatus>, OperationJournalError> {
         let key = digest(SCOPE_HASH_DOMAIN, token.as_bytes());
         let owner_hash = owner.map(|v| digest(OWNER_HASH_DOMAIN, v.as_bytes()).to_vec());
-        let row=self.store.run(move |db| {
+        let row = self
+            .store
+            .run(move |db| {
                 Ok(db
                     .query_row(
                         "SELECT state,annotation_nonce,annotation_ciphertext FROM idempotency_operations
@@ -126,16 +128,29 @@ impl OperationJournal {
                     )
                     .optional()?)
             })
-            .await?;
+            .await
+            .map_err(|error| {
+                metrics::record_operation_journal_error();
+                OperationJournalError::Store(error)
+            })?;
         let Some((state, nonce, ciphertext)) = row else {
             return Ok(None);
         };
         let partial = match (nonce, ciphertext) {
             (Some(n), Some(c)) if state == "unknown" => {
-                Some(PartialWrite::decode(self.store.decrypt(&key, &n, &c)?)?)
+                let plaintext = self.store.decrypt(&key, &n, &c).map_err(|error| {
+                    metrics::record_operation_journal_error();
+                    OperationJournalError::Store(error)
+                })?;
+                Some(PartialWrite::decode(plaintext).inspect_err(|_| {
+                    metrics::record_operation_journal_error();
+                })?)
             }
             (None, None) => None,
-            _ => return Err(OperationJournalError::InvalidResult),
+            _ => {
+                metrics::record_operation_journal_error();
+                return Err(OperationJournalError::InvalidResult);
+            }
         };
         Ok(Some(OperationStatus { state, partial }))
     }
@@ -358,9 +373,16 @@ impl OperationJournal {
 
         let (nonce, ciphertext) = partial
             .map(PartialWrite::encode)
-            .transpose()?
+            .transpose()
+            .inspect_err(|_| {
+                metrics::record_operation_journal_error();
+            })?
             .map(|bytes| self.store.encrypt(&scope_hash, &bytes))
-            .transpose()?
+            .transpose()
+            .map_err(|error| {
+                metrics::record_operation_journal_error();
+                OperationJournalError::Store(error)
+            })?
             .unzip();
         self.store
             .run(move |connection| {
@@ -583,6 +605,59 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn status_decrypt_failure_records_journal_error_metric() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new()
+            .set_buckets(&[1.0])
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        ::metrics::with_local_recorder(&recorder, || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let directory = tempfile::tempdir().unwrap();
+                    let store =
+                        StateStore::open(directory.path().join("operations.sqlite3"), [3; 32])
+                            .unwrap();
+                    let journal = OperationJournal::new(store.clone());
+                    journal
+                        .reserve("key", "body", Some("alice"), Some("tenant"), None)
+                        .await
+                        .unwrap();
+                    journal
+                        .record_uncertain(
+                            "key",
+                            "body",
+                            Some("alice"),
+                            Some(&PartialWrite::Annotation("i7001".into())),
+                        )
+                        .await
+                        .unwrap();
+                    store
+                        .run(|db| {
+                            db.execute(
+                                "UPDATE idempotency_operations SET annotation_ciphertext = X'00'",
+                                [],
+                            )?;
+                            Ok(())
+                        })
+                        .await
+                        .unwrap();
+                    assert!(journal.status("key", Some("alice")).await.is_err());
+                })
+        });
+        let rendered = handle.render();
+        assert!(
+            rendered
+                .lines()
+                .any(|line| line == "intervals_icu_mcp_operation_journal_errors_total 1"),
+            "corrupt journal read must be counted: {rendered}"
+        );
     }
 
     #[tokio::test]
