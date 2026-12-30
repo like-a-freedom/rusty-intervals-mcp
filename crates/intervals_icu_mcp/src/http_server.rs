@@ -1032,6 +1032,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ui_access_log_excludes_browser_session_cookie() {
+        let logs = crate::test_support::logging::LogCapture::new();
+        let _guard = logs.install();
+        let addr = spawn_app(build_test_app("")).await;
+        let response = no_redirect_client()
+            .get(format!("http://{addr}/ui"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let cookie = response.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .split_once('=')
+            .unwrap()
+            .1;
+        assert!(!cookie.is_empty());
+        let access = logs.find_by_message("http request completed").unwrap();
+        assert_eq!(access["path"], "/ui");
+        assert!(
+            !logs
+                .events()
+                .iter()
+                .any(|event| event.to_string().contains(cookie))
+        );
+    }
+
+    #[tokio::test]
     async fn build_app_serves_health_and_redirects_root_to_ui() {
         let addr = spawn_app(build_test_app("")).await;
         let client = no_redirect_client();

@@ -533,12 +533,32 @@ impl IntoResponse for AuthError {
 /// POST /auth - get JWT token
 pub async fn auth_endpoint(
     State(state): State<Arc<AppState>>,
+    axum::extract::ConnectInfo(client_addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    request_id: Option<axum::Extension<crate::RequestId>>,
+    client_ip_ext: Option<axum::Extension<crate::ClientIp>>,
     Json(req): Json<AuthRequest>,
 ) -> Result<Json<AuthResponse>, AuthError> {
     if let Some(scope) = crate::request_scope::RequestScope::current() {
         scope.annotate_athlete(&req.athlete_id);
+        return issue_token(state, req).await;
     }
+    let scope = {
+        let ip = client_ip_ext
+            .map(|axum::Extension(ip)| ip.0)
+            .unwrap_or_else(|| client_addr.to_string());
+        crate::request_scope::RequestScope::http(
+            request_id.as_ref().map(|axum::Extension(id)| id.0.as_str()),
+            &ip,
+        )
+    };
+    scope.annotate_athlete(&req.athlete_id);
+    scope.instrument(issue_token(state, req)).await
+}
 
+async fn issue_token(
+    state: Arc<AppState>,
+    req: AuthRequest,
+) -> Result<Json<AuthResponse>, AuthError> {
     // Validate credentials against intervals.icu API
     let client = intervals_icu_client::http_client::ReqwestIntervalsClient::new(
         &state.base_url,
@@ -1348,12 +1368,18 @@ mod tests {
 
     #[tokio::test]
     async fn test_auth_endpoint_invalid_credentials() {
+        let upstream = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(401))
+            .expect(1)
+            .mount(&upstream)
+            .await;
         let secret = b"test_secret_key_for_jwt_signing_12345678901234567890123456789012";
         let jwt_manager = Arc::new(JwtManager::new(secret, [0u8; 32]));
         let state = Arc::new(AppState {
             jwt_manager,
             jwt_ttl_seconds: 3600,
-            base_url: "https://intervals.icu".to_string(),
+            base_url: upstream.uri(),
             tokens: TokenRegistry::in_memory(),
         });
 
@@ -1362,9 +1388,14 @@ mod tests {
             api_key: "invalid_key".to_string(),
         };
 
-        // Use wiremock or mock to test this properly
-        // For now, test that it returns the right error type
-        let result = auth_endpoint(State(state), Json(req)).await;
+        let result = auth_endpoint(
+            State(state),
+            axum::extract::ConnectInfo(([127, 0, 0, 1], 8080).into()),
+            None,
+            None,
+            Json(req),
+        )
+        .await;
 
         std::assert_matches!(result, Err(AuthError::InvalidCredentials));
     }

@@ -368,9 +368,6 @@ fn test_ui_error_copy_is_human_readable() {
         !src.contains("Token+generation+failed"),
         "the internal error must not be interpolated into the URL"
     );
-    // The internal-error log event itself is asserted behaviorally in
-    // `boundary_events` unit tests and `auth_endpoint_emits_classified_warn_event`.
-
     // Every user-facing error must read as a sentence, not a slug.
     for copy in [
         "Your session has expired. Reload the page and try again.",
@@ -929,6 +926,7 @@ fn test_token_success_renders_token_and_copy_control() {
     assert!(body.contains(r#"href="/intervals/ui/tokens""#));
 }
 
+#[cfg(feature = "test-support")]
 #[tokio::test]
 async fn auth_endpoint_emits_classified_warn_event() {
     use intervals_icu_mcp::test_support::logging::LogCapture;
@@ -936,13 +934,18 @@ async fn auth_endpoint_emits_classified_warn_event() {
     let logs = LogCapture::new();
     let _guard = logs.install();
 
+    let upstream = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(wiremock::ResponseTemplate::new(401))
+        .expect(1)
+        .mount(&upstream)
+        .await;
     let secret = b"test_secret_key_for_jwt_signing_12345678901234567890123456789012";
     let jwt_manager = Arc::new(auth::JwtManager::new(secret, [0u8; 32]));
     let state = Arc::new(AppState {
         jwt_manager,
         jwt_ttl_seconds: 3600,
-        // Closed local port: credential validation fails fast without network.
-        base_url: "http://127.0.0.1:1".to_string(),
+        base_url: upstream.uri(),
         tokens: TokenRegistry::in_memory(),
     });
 
@@ -953,7 +956,12 @@ async fn auth_endpoint_emits_classified_warn_event() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
     });
 
     let client = reqwest::Client::builder()

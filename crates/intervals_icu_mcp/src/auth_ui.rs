@@ -111,9 +111,6 @@ pub async fn ui_home(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let session = ui.session_context(&headers).await;
-    if let Some(scope) = crate::request_scope::RequestScope::current() {
-        scope.annotate_session(&session.session_id);
-    }
     let _ = &query; // reserved for future non-flash query params
     let html = page_shell(
         "Token Setup",
@@ -192,9 +189,6 @@ pub async fn ui_create_token(
 ) -> Response {
     let session = ui.session_context(&headers).await;
     let scope = crate::request_scope::RequestScope::current();
-    if let Some(scope) = &scope {
-        scope.annotate_session(&session.session_id);
-    }
     let submitted_csrf = form._csrf.clone().unwrap_or_default();
     if !ui.csrf_matches(&session.session_id, &submitted_csrf).await {
         return redirect_with_flash(
@@ -365,9 +359,6 @@ pub async fn ui_list_tokens(
 ) -> Response {
     let session = ui.session_context(&headers).await;
     let scope = crate::request_scope::RequestScope::current();
-    if let Some(scope) = &scope {
-        scope.annotate_session(&session.session_id);
-    }
 
     // The registry is the inventory; the browser session only supplies a
     // default filter. An explicit `?athlete=` always wins, and with neither we
@@ -440,13 +431,8 @@ pub async fn ui_revoke_token(
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
     let session = ui.session_context(&headers).await;
-    let scope = crate::request_scope::RequestScope::current();
-    if let Some(scope) = &scope {
-        scope.annotate_session(&session.session_id);
-        if let Some(athlete) = session.athlete_id.as_deref() {
-            scope.annotate_athlete(athlete);
-        }
-    }
+    // The browser cookie is secret. The default athlete filter does not
+    // identify the owner of the token being revoked.
     let submitted_csrf = form.get("_csrf").map(|value| value.as_str()).unwrap_or("");
     if !ui.csrf_matches(&session.session_id, submitted_csrf).await {
         return redirect_with_flash(
@@ -533,6 +519,67 @@ mod tests {
         });
 
         UiState::new(app_state, false, base.to_string())
+    }
+
+    #[tokio::test]
+    async fn ui_token_insert_failure_is_logged_and_redirect_stays_generic() {
+        let upstream = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"athlete":{"id":"i42"}})),
+            )
+            .expect(1)
+            .mount(&upstream)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            crate::state_store::StateStore::open(dir.path().join("ui.sqlite3"), [8; 32]).unwrap();
+        store
+            .run(|db| {
+                db.execute_batch(
+                    "CREATE TRIGGER reject_token_insert BEFORE INSERT ON token_registry
+                BEGIN SELECT RAISE(ABORT, 'injected insert failure'); END;",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let mut ui = test_ui_state();
+        let state = Arc::get_mut(&mut ui.app_state).unwrap();
+        state.tokens = TokenRegistry::from_store(store);
+        state.base_url = upstream.uri();
+        let mut headers = HeaderMap::new();
+        let session = ui.session_context(&headers).await;
+        headers.insert(
+            header::COOKIE,
+            format!("{SESSION_COOKIE_NAME}={}", session.session_id)
+                .parse()
+                .unwrap(),
+        );
+        let form = TokenForm {
+            _csrf: Some(session.csrf_token),
+            athlete_id: Some("i42".into()),
+            api_key: Some("test-ui-key".into()),
+            email: None,
+            password: None,
+            ttl_days: None,
+        };
+        let logs = crate::test_support::logging::LogCapture::new();
+        let _guard = logs.install();
+        let response = ui_create_token(State(ui.clone()), headers, Form(form)).await;
+        assert_eq!(response.headers()[header::LOCATION], "/ui");
+        assert_eq!(
+            ui.take_flash(&session.session_id).await.unwrap().message,
+            "Could not create the token. Please try again."
+        );
+        let event = logs
+            .find_by_message("token generation failed in UI")
+            .unwrap();
+        assert_eq!(event["level"], "WARN");
+        assert!(event["error"].is_string());
+        assert!(!event.to_string().contains("test-ui-key"));
+        assert!(ui.app_state.tokens.all().await.unwrap().is_empty());
     }
 
     #[test]
