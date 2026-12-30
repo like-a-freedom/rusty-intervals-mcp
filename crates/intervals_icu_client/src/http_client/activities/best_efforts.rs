@@ -124,7 +124,7 @@ impl ReqwestIntervalsClient {
                         "best-efforts returned {} for stream={} params={:?} body={}",
                         status_code,
                         crate::utils::log_preview(candidate, 80),
-                        params,
+                        &params[1..], // stream is already logged above, with a length cap
                         crate::utils::log_preview(&text, 500)
                     );
                 }

@@ -132,43 +132,26 @@ pub fn normalize_event_start(s: &str) -> Option<String> {
     None
 }
 
-/// Collapse untrusted text to trimmed single-line content: control characters
-/// become spaces and whitespace runs collapse to one space. No truncation.
-pub(crate) fn collapse_single_line(value: &str) -> String {
-    if value.is_empty() {
-        return String::new();
-    }
-    let without_controls: String = value
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    without_controls
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+/// Normalize lazily so short previews never allocate a copy of the full body.
+fn normalized_chars(value: &str) -> impl Iterator<Item = char> + '_ {
+    value.split(|c: char| c.is_whitespace() || c.is_control() ||
+        matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .filter(|word| !word.is_empty())
+        .flat_map(|word| std::iter::once(' ').chain(word.chars()))
+        .skip(1)
 }
 
-/// Collapse to one line and truncate on a character boundary to exactly
-/// `max_chars` characters (no ellipsis), suitable for stored error snippets.
 pub(crate) fn single_line(value: &str, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
-    }
-    collapse_single_line(value)
-        .chars()
-        .take(max_chars)
-        .collect()
+    normalized_chars(value).take(max_chars).collect()
 }
 
-/// Collapse an untrusted upstream payload into a bounded single-line preview
-/// safe to include in trace logs, marking truncation with an ellipsis.
+/// Mark truncation only when another normalized character exists.
 pub(crate) fn log_preview(value: &str, max_chars: usize) -> String {
-    let collapsed = collapse_single_line(value);
-    if collapsed.chars().count() <= max_chars {
-        return collapsed;
+    let mut chars = normalized_chars(value);
+    let mut preview: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        preview.push('…');
     }
-    let mut preview: String = collapsed.chars().take(max_chars).collect();
-    preview.push('…');
     preview
 }
 
@@ -256,7 +239,10 @@ mod tests {
         assert!(!preview.contains('\u{0000}'));
         assert!(preview.chars().count() <= 101);
         assert!(preview.ends_with('…'));
-        assert!(log_preview("short", 100) == "short");
+        assert_eq!(log_preview("short", 100), "short");
+        assert_eq!(log_preview("a\u{202e}b \n", 3), "a b");
+        assert_eq!(log_preview("🏃\u{200f}x", 1), "🏃…");
+        assert_eq!(single_line("a\u{2067}b", 3), "a b");
         assert_eq!(log_preview("", 100), "");
     }
 }

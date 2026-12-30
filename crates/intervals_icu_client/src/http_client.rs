@@ -246,7 +246,7 @@ impl ReqwestIntervalsClient {
         let error_kind = Self::upstream_error_type(err);
         if matches!(error_kind, "not_found" | "4xx" | "other") && status != Some(429) {
             tracing::debug!(
-                athlete_id = %self.athlete_id,
+                athlete_id = %crate::utils::single_line(&self.athlete_id, 200),
                 %method,
                 %path,
                 latency_ms,
@@ -257,7 +257,7 @@ impl ReqwestIntervalsClient {
             );
         } else {
             tracing::warn!(
-                athlete_id = %self.athlete_id,
+                athlete_id = %crate::utils::single_line(&self.athlete_id, 200),
                 %method,
                 %path,
                 latency_ms,
@@ -295,7 +295,7 @@ impl ReqwestIntervalsClient {
         loop {
             let Some(permit) = self.circuit_breaker.acquire() else {
                 tracing::warn!(
-                    athlete_id = %self.athlete_id,
+                    athlete_id = %crate::utils::single_line(&self.athlete_id, 200),
                     %method,
                     %path,
                     error_kind = "circuit_open",
@@ -358,7 +358,7 @@ impl ReqwestIntervalsClient {
                     .await;
                 if let Some(next_request) = retry_clone {
                     tracing::debug!(
-                        athlete_id = %self.athlete_id,
+                        athlete_id = %crate::utils::single_line(&self.athlete_id, 200),
                         %method,
                         %path,
                         attempt = attempt + 1,
@@ -396,7 +396,7 @@ impl ReqwestIntervalsClient {
                 ) {
                     Self::record_upstream_error(e);
                     tracing::warn!(
-                        athlete_id = %self.athlete_id,
+                        athlete_id = %crate::utils::single_line(&self.athlete_id, 200),
                         %method,
                         error_kind = "decode",
                         error = %e,
