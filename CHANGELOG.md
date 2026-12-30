@@ -4,8 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [5.4.0] - 2026-12-30
+
+### Added
+- Correlate HTTP and STDIO requests with one `request_scope` span keyed by `X-Request-ID` (or a generated ID on STDIO). Logs carry `request_id`, `surface`, `client_ip`, `athlete_id`, `tool` and `session_id`, including when `RUST_LOG=warn`, and JSON logs lift scope fields to the top level for querying.
+- Add Prometheus metrics for cancelled and unknown tool calls, upstream transport and decode errors, live circuit-breaker states/transitions/rejections, actual 429 retry backoffs, admission waits and journal recovery errors; align the example Grafana dashboard with the emitted series.
+
+### Changed
+- Emit HTTP access, auth, UI, tool, raw-query, rate-limit and session audit events through one typed boundary-events module with stable levels and field names (`latency_ms` and `lifetime_ms` are now numeric).
+- Bound and single-line normalize untrusted log text (User-Agent, client name/version, activity names, filters and upstream error-body previews) and keep web UI session cookie values out of logs, preventing log line forging.
+- Record each MCP tool call once after response preparation with one final status (`success`, `error` or `cancelled`), and count send attempts in `client_upstream_requests_total`, including transport failures.
+
 ### Fixed
 - Stop prepending an empty `data:` SSE priming event (`id: 0` / `retry: 3000`) before session responses. The SEP-1699 hint is now disabled in both the `StreamableHttpServerConfig` and the session manager, so every `data:` payload is JSON-RPC and strict clients no longer fail parsing the first event.
+- Retain request correlation and audit events on cancelled calls, early tool errors and response serialization failures, and keep `request_id` when `RUST_LOG=warn`.
+- Classify malformed 2xx upstream bodies as `decode` errors instead of transport errors, measure only actual retry backoffs after 429, and separate HTTP 5xx from network failures in Grafana panels.
+
+### Other
+- No MCP tool-surface, configuration or wire-format changes, no new dependencies, and `intervals_icu_client` remains `2.23.0`.
 
 ## [5.3.0] - 2026-12-30
 
