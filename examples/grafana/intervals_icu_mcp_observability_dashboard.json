@@ -45,7 +45,7 @@
       },
       "id": 1,
       "options": {
-        "content": "# Intervals.icu MCP Observability\n\nThis dashboard is optimized for **HTTP mode** (`MCP_TRANSPORT=http`) and follows an operator-friendly flow: **overview \u2192 HTTP transport \u2192 upstream dependency \u2192 MCP/tools \u2192 auth/security \u2192 activity & concurrency**.\n\n**Recommended workflow**\n- Start with the top summary stats to spot regressions quickly.\n- Use `Job` / `Instance` to scope a server, then narrow by `Path` or `Tool` for diagnosis.\n- Look for correlation between HTTP errors, upstream latency, and auth/rate-limit spikes.\n\n**Metrics covered**\n- HTTP requests, latency, status mix, active requests\n- intervals.icu upstream request/error behavior, circuit breaker state\n- Tool calls, tool duration, MCP method and session activity\n- Token verification, auth failures, rate limiting\n- Active athletes and athlete activity observations\n- Idempotency cache hit/miss/conflict rate\n\n**Datasource mapping**: bind `DS_PROMETHEUS` during import. Scrape labels such as `job` and `instance` are used for filtering.",
+        "content": "# Intervals.icu MCP Observability\n\nThis dashboard is optimized for **HTTP mode** (`MCP_TRANSPORT=http`) and follows an operator-friendly flow: **overview \u2192 HTTP transport \u2192 upstream dependency \u2192 MCP/tools \u2192 auth/security \u2192 activity & concurrency**.\n\n**Recommended workflow**\n- Start with the top summary stats to spot regressions quickly.\n- Use `Job` / `Instance` to scope a server, then narrow by `Path` or `Tool` for diagnosis.\n- Look for correlation between HTTP errors, upstream latency, and auth/rate-limit spikes.\n\n**Metrics covered**\n- HTTP requests, latency, status mix, active requests\n- intervals.icu upstream request/error behavior, live circuit breakers, admission waits and retries\n- Tool calls, tool duration, MCP method and session activity\n- Token verification, auth failures, rate limiting\n- Active athletes and athlete activity observations\n- Idempotency cache hit/miss/conflict rate and unresolved mutations\n\n**Datasource mapping**: bind `DS_PROMETHEUS` during import. Scrape labels such as `job` and `instance` are used for filtering.",
         "mode": "markdown"
       },
       "pluginVersion": "11.0.0",
@@ -286,7 +286,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Upstream intervals.icu error rate relative to total upstream requests.",
+      "description": "5xx responses divided by received HTTP responses. Send failures have no HTTP status and are shown separately.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -343,14 +343,14 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "sum(rate(intervals_icu_client_upstream_errors_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) / clamp_min(sum(rate(intervals_icu_client_upstream_requests_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])), 0.001)",
+          "expr": "(sum(rate(intervals_icu_client_upstream_requests_total{job=~\"$job\",instance=~\"$instance\",status=~\"5..\"}[$__rate_interval])) or vector(0)) / (sum(rate(intervals_icu_client_upstream_requests_total{job=~\"$job\",instance=~\"$instance\",status=~\"[1-5]..\"}[$__rate_interval])) > 0)",
           "instant": true,
-          "legendFormat": "upstream error ratio",
+          "legendFormat": "HTTP 5xx",
           "range": false,
           "refId": "A"
         }
       ],
-      "title": "Upstream error rate",
+      "title": "Upstream HTTP 5xx share",
       "type": "stat"
     },
     {
@@ -865,7 +865,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Upstream request throughput split by HTTP status.",
+      "description": "HTTP response codes and transport_error for attempts without a response.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -907,7 +907,7 @@
           "refId": "A"
         }
       ],
-      "title": "Upstream requests by status",
+      "title": "Upstream attempts by status",
       "type": "timeseries"
     },
     {
@@ -1061,71 +1061,33 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Circuit breaker state: 0=Closed (healthy), 1=Open (rejecting), 2=HalfOpen (testing recovery)",
+      "description": "Number of live breakers in each state across selected instances.",
       "fieldConfig": {
         "defaults": {
           "color": {
-            "mode": "thresholds"
-          },
-          "mappings": [
-            {
-              "options": {
-                "0": {
-                  "text": "Closed"
-                },
-                "1": {
-                  "color": "red",
-                  "text": "Open"
-                },
-                "2": {
-                  "color": "yellow",
-                  "text": "HalfOpen"
-                }
-              },
-              "type": "value"
-            }
-          ],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "red",
-                "value": 1
-              },
-              {
-                "color": "yellow",
-                "value": 2
-              }
-            ]
+            "mode": "palette-classic"
           },
           "unit": "short"
         },
         "overrides": []
       },
       "gridPos": {
-        "h": 5,
-        "w": 6,
+        "h": 8,
+        "w": 12,
         "x": 0,
         "y": 51
       },
       "id": 100,
       "options": {
-        "colorMode": "background",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
         },
-        "textMode": "value_and_name"
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
       },
       "pluginVersion": "11.0.0",
       "targets": [
@@ -1135,15 +1097,14 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "max(intervals_icu_client_circuit_state{job=~\"$job\",instance=~\"$instance\"})",
-          "instant": true,
-          "legendFormat": "state",
-          "range": false,
+          "expr": "sum by (state) (intervals_icu_client_circuit_breakers{job=~\"$job\",instance=~\"$instance\"})",
+          "legendFormat": "{{state}}",
+          "range": true,
           "refId": "A"
         }
       ],
-      "title": "Circuit breaker state",
-      "type": "stat"
+      "title": "Live circuit breakers",
+      "type": "timeseries"
     },
     {
       "datasource": {
@@ -1247,8 +1208,8 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 18,
-        "x": 6,
+        "w": 12,
+        "x": 12,
         "y": 51
       },
       "id": 101,
@@ -1281,12 +1242,384 @@
       "type": "timeseries"
     },
     {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "description": "Failures before a response divided by all send attempts. Breaker rejections are excluded.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 59
+      },
+      "id": 102,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "11.0.0",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "expr": "(sum(rate(intervals_icu_client_upstream_requests_total{job=~\"$job\",instance=~\"$instance\",status=~\"transport_error\"}[$__rate_interval])) or vector(0)) / (sum(rate(intervals_icu_client_upstream_requests_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0)",
+          "legendFormat": "Send failures",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Transport failures",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "description": "Rejections and transitions per second.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 59
+      },
+      "id": 103,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "11.0.0",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(intervals_icu_client_circuit_breaker_rejections_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "Rejected",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (from,to) (rate(intervals_icu_client_circuit_breaker_transitions_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{from}} \u2192 {{to}}",
+          "range": true,
+          "refId": "B"
+        }
+      ],
+      "title": "Circuit breaker activity",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "description": "Admission includes concurrency, pacing and cooldown. Retry pauses are measured separately. Do not add percentiles.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 67
+      },
+      "id": 104,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "11.0.0",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(intervals_icu_client_upstream_acquire_wait_seconds_bucket{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "Admission",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(intervals_icu_client_upstream_429_retry_delay_seconds_bucket{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "Retry pause",
+          "range": true,
+          "refId": "B"
+        }
+      ],
+      "title": "Upstream wait p95",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "description": "Responses and actual retries per second. Writes are never automatically retried.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 67
+      },
+      "id": 105,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "11.0.0",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(intervals_icu_client_upstream_429_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "HTTP 429",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(intervals_icu_client_upstream_retries_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "Retry attempts",
+          "range": true,
+          "refId": "B"
+        }
+      ],
+      "title": "Rate limits and retries",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "description": "Check the upstream effect before any further write. Age is in seconds on the right axis.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Oldest (s)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 75
+      },
+      "id": 106,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "11.0.0",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "expr": "sum(intervals_icu_mcp_operation_journal_unknown_operations{job=~\"$job\",instance=~\"$instance\"})",
+          "legendFormat": "Unknown",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "expr": "max(intervals_icu_mcp_operation_journal_oldest_unknown_age_seconds{job=~\"$job\",instance=~\"$instance\"})",
+          "legendFormat": "Oldest (s)",
+          "range": true,
+          "refId": "B"
+        }
+      ],
+      "title": "Unresolved mutations",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "description": "Storage failures and quota rejections per second.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 75
+      },
+      "id": 107,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "11.0.0",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(intervals_icu_mcp_operation_journal_errors_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "Errors",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (quota) (rate(intervals_icu_mcp_operation_journal_quota_rejections_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "Quota \u00b7 {{quota}}",
+          "range": true,
+          "refId": "B"
+        }
+      ],
+      "title": "Mutation journal failures",
+      "type": "timeseries"
+    },
+    {
       "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 51
+        "y": 83
       },
       "id": 21,
       "panels": [],
@@ -1312,7 +1645,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 52
+        "y": 84
       },
       "id": 22,
       "options": {
@@ -1362,7 +1695,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 52
+        "y": 84
       },
       "id": 23,
       "options": {
@@ -1429,7 +1762,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 60
+        "y": 92
       },
       "id": 24,
       "options": {
@@ -1475,7 +1808,7 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 60
+        "y": 92
       },
       "id": 25,
       "options": {
@@ -1525,7 +1858,7 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 60
+        "y": 92
       },
       "id": 26,
       "options": {
@@ -1562,7 +1895,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 68
+        "y": 100
       },
       "id": 27,
       "panels": [],
@@ -1588,7 +1921,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 69
+        "y": 101
       },
       "id": 28,
       "options": {
@@ -1638,7 +1971,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 69
+        "y": 101
       },
       "id": 29,
       "options": {
@@ -1688,7 +2021,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 77
+        "y": 109
       },
       "id": 30,
       "options": {
@@ -1755,7 +2088,7 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 77
+        "y": 109
       },
       "id": 31,
       "options": {
@@ -1826,7 +2159,7 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 77
+        "y": 109
       },
       "id": 32,
       "options": {
@@ -1867,7 +2200,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 85
+        "y": 117
       },
       "id": 33,
       "panels": [],
@@ -1893,7 +2226,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 86
+        "y": 118
       },
       "id": 34,
       "options": {
@@ -1943,7 +2276,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 86
+        "y": 118
       },
       "id": 35,
       "options": {
@@ -1993,7 +2326,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 86
+        "y": 118
       },
       "id": 36,
       "options": {

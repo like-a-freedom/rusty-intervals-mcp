@@ -118,13 +118,19 @@ The standard HTTP server publishes Prometheus metrics at `GET /metrics`; STDIO d
 | Rate limit | `mcp_rate_limited_total{scope}` |
 | Athletes | `mcp_active_athletes` (distinct athletes active in the last 300 seconds), `mcp_athlete_activity_bucket` (active count sampled on athlete activity) |
 | Auth | `mcp_tokens_issued_total{source}` (`jwt` or `ui`), `mcp_token_verifications_total{status}`, `mcp_auth_failures_total{reason}` |
-| Tool calls | `mcp_tool_calls_total{tool,status}` (`success` or `error`), `mcp_tool_duration_seconds{tool}` |
+| Tool calls | `mcp_tool_calls_total{tool,status}` (`success`, `error` or `cancelled`), `mcp_tool_duration_seconds{tool}` |
 | MCP sessions and methods | `mcp_mcp_sessions_total{status}` (`started` or `ended`), `mcp_mcp_method_calls_total{method}` |
-| Upstream intervals.icu | `client_upstream_requests_total{status}`, `client_upstream_errors_total{error_type}`, `client_upstream_request_duration_seconds`, `client_circuit_state` |
+| Upstream intervals.icu | `client_upstream_requests_total{status}`, `client_upstream_errors_total{error_type}` (incl. `decode`), `client_upstream_request_duration_seconds`, `client_circuit_state`, `client_circuit_breaker_transitions_total{from,to}`, `client_circuit_breaker_rejections_total`, `client_circuit_breakers{state}`, `client_upstream_retries_total`, `client_upstream_429_total`, `client_upstream_429_retry_delay_seconds`, `client_upstream_acquire_wait_seconds` |
 | Idempotency | `mcp_idempotency_total{result}` |
 | Mutation journal | `mcp_operation_journal_errors_total`, `mcp_operation_journal_quota_rejections_total{quota}`, `mcp_operation_journal_unknown_operations`, `mcp_operation_journal_oldest_unknown_age_seconds` |
 | Dynamic dispatch | `mcp_dynamic_dispatch_total{method, outcome}` |
 | Read-only query seam | `mcp_raw_query_total{tool, outcome}` |
+
+Each MCP tool call records one duration and one final status after response preparation. Dropped calls count as cancelled. Unknown tool names share the `unknown` label. The raw query counter also distinguishes `runtime_error` and `cancelled`.
+
+`client_upstream_requests_total` counts send attempts, including `transport_error` when no response arrives. Use HTTP status codes alone for the 5xx share. Body and decode errors can follow a successful HTTP status. Admission wait includes pacing and cooldown. Retry delay measures completed backoff sleeps. Only actual retry attempts increment `client_upstream_retries_total`.
+
+Use `client_circuit_breakers{state}` to count live breakers. The legacy `client_circuit_state` reports the last state recorded by any breaker. Rejections include attempts blocked during a half-open probe.
 
 Each scrape refreshes the active athlete count and expires old entries without adding activity samples. HTTP metrics use the matched route template or `unknown`. The active request gauge and latency histogram track requests until a response is produced. UI actions also use `mcp_ui_action_total{action}` (without the `intervals_icu_` prefix).
 

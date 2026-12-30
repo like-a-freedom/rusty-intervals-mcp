@@ -739,7 +739,7 @@ Optional authentication via `PROMETHEUS_METRICS_TOKEN` env var:
 
 | Group | Example metrics |
 |-------|-----------------|
-| **Upstream API** | `intervals_icu_client_upstream_requests_total{status}`, `intervals_icu_client_upstream_errors_total{error_type}`, `intervals_icu_client_upstream_request_duration_seconds` |
+| **Upstream API** | `intervals_icu_client_upstream_requests_total{status}` (`transport_error` for send failures), `intervals_icu_client_upstream_errors_total{error_type}` (`decode` for malformed 2xx bodies), `intervals_icu_client_upstream_request_duration_seconds`, `intervals_icu_client_circuit_breakers{state}`, `intervals_icu_client_upstream_retries_total`, `intervals_icu_client_upstream_429_total`, `intervals_icu_client_upstream_429_retry_delay_seconds`, `intervals_icu_client_upstream_acquire_wait_seconds`, `intervals_icu_client_circuit_breaker_transitions_total{from,to}`, `intervals_icu_client_circuit_breaker_rejections_total` |
 | **MCP Protocol** | `intervals_icu_mcp_tool_calls_total{tool,status}`, `intervals_icu_mcp_tool_duration_seconds{tool}`, `intervals_icu_mcp_mcp_method_calls_total{method}` |
 | **HTTP Transport** | `intervals_icu_mcp_http_requests_total{method,path,status}`, `intervals_icu_mcp_http_request_duration_seconds{method,path}`, `intervals_icu_mcp_active_requests` |
 | **Auth & Security** | `intervals_icu_mcp_tokens_issued_total{source}`, `intervals_icu_mcp_token_verifications_total{status}`, `intervals_icu_mcp_auth_failures_total{reason}` |
