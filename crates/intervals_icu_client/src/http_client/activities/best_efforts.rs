@@ -73,7 +73,7 @@ impl ReqwestIntervalsClient {
                 .execute_raw_with_method(self.request(reqwest::Method::GET, url).query(&query))
                 .await?;
             if response.status().is_success() {
-                let value = response.json().await?;
+                let value = self.decode_json_response(response, &method).await?;
                 let stream = params
                     .iter()
                     .find(|(key, _)| *key == "stream")
@@ -110,7 +110,7 @@ impl ReqwestIntervalsClient {
                 .execute_raw_with_method(self.request(reqwest::Method::GET, url).query(&query))
                 .await?;
             if response.status().is_success() {
-                let value = response.json().await?;
+                let value = self.decode_json_response(response, &method).await?;
                 let stream = params
                     .iter()
                     .find(|(key, _)| *key == "stream")

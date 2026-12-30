@@ -315,6 +315,9 @@ impl ReqwestIntervalsClient {
                 .and_then(|_| current.try_clone());
 
             let start = std::time::Instant::now();
+            if attempt > 0 {
+                counter!("intervals_icu_client_upstream_retries_total").increment(1);
+            }
             let resp = current.send().await;
             let duration = start.elapsed().as_secs_f64();
             let latency_ms = start.elapsed().as_millis();
@@ -329,6 +332,11 @@ impl ReqwestIntervalsClient {
                     permit.complete(false);
                     histogram!("intervals_icu_client_upstream_request_duration_seconds")
                         .record(duration);
+                    counter!(
+                        "intervals_icu_client_upstream_requests_total",
+                        "status" => "transport_error"
+                    )
+                    .increment(1);
                     let err = IntervalsError::Transport(e.into());
                     Self::record_upstream_error(&err);
                     self.log_upstream_error(&method, &path, Some(latency_ms), None, &err);
@@ -365,7 +373,10 @@ impl ReqwestIntervalsClient {
                         delay_ms = delay.as_millis() as u64,
                         "upstream rate-limited (429); backing off before retry"
                     );
+                    let paused = std::time::Instant::now();
                     tokio::time::sleep(delay).await;
+                    histogram!("intervals_icu_client_upstream_429_retry_delay_seconds")
+                        .record(paused.elapsed().as_secs_f64());
                     current = next_request;
                     attempt += 1;
                     continue;
@@ -385,25 +396,42 @@ impl ReqwestIntervalsClient {
         request: reqwest::RequestBuilder,
     ) -> Result<T> {
         let (resp, method) = self.execute_raw_with_method(request).await?;
-        self.handle_response_with_method(resp, &method)
-            .await
-            .inspect_err(|e| {
-                // Status failures were already recorded in error_from_response_with_method;
-                // this arm only fires for 2xx bodies that fail to decode.
-                if matches!(
-                    e,
-                    IntervalsError::JsonDecode(_) | IntervalsError::Decode { .. }
-                ) {
-                    Self::record_upstream_error(e);
-                    tracing::warn!(
-                        athlete_id = %crate::utils::single_line(&self.athlete_id, 200),
-                        %method,
-                        error_kind = "decode",
-                        error = %e,
-                        "upstream response decode failed"
-                    );
-                }
-            })
+        self.decode_json_response(resp, &method).await
+    }
+
+    fn body_error(&self, method: &str, error: reqwest::Error) -> IntervalsError {
+        let err = IntervalsError::from(error);
+        Self::record_upstream_error(&err);
+        tracing::warn!(%method, error_kind = Self::upstream_error_type(&err), "upstream response body read failed");
+        err
+    }
+
+    /// Decode a 2xx JSON body, recording decode failures exactly once.
+    ///
+    /// `Response::json` maps every failure (including malformed bodies) to a
+    /// transport error, which used to hide decode failures from the upstream
+    /// error metric; decoding from bytes keeps them as `JsonDecode`.
+    async fn decode_json_response<T: serde::de::DeserializeOwned>(
+        &self,
+        resp: reqwest::Response,
+        method: &str,
+    ) -> Result<T> {
+        if !resp.status().is_success() {
+            return Err(self.error_from_response_with_method(resp, method).await);
+        }
+        let bytes = resp.bytes().await.map_err(|e| self.body_error(method, e))?;
+        serde_json::from_slice(&bytes).map_err(|e| {
+            let err = IntervalsError::JsonDecode(e);
+            Self::record_upstream_error(&err);
+            tracing::warn!(
+                athlete_id = %crate::utils::single_line(&self.athlete_id, 200),
+                %method,
+                error_kind = "decode",
+                error = %err,
+                "upstream response decode failed"
+            );
+            err
+        })
     }
 
     /// Execute a request and expect a text response.
@@ -412,7 +440,7 @@ impl ReqwestIntervalsClient {
         if !resp.status().is_success() {
             return Err(self.error_from_response_with_method(resp, &method).await);
         }
-        Ok(resp.text().await?)
+        resp.text().await.map_err(|e| self.body_error(&method, e))
     }
 
     /// Execute a request with no expected response body.
@@ -441,24 +469,12 @@ impl ReqwestIntervalsClient {
             IntervalsError::Transport(_) => "network",
             IntervalsError::Auth(_) => "auth",
             IntervalsError::NotFound(_) => "not_found",
+            IntervalsError::JsonDecode(_) | IntervalsError::Decode { .. } => "decode",
             IntervalsError::Api(api) if api.status == 429 => "rate_limited",
             IntervalsError::Api(api) if api.status >= 500 => "5xx",
             IntervalsError::Api(api) if api.status >= 400 => "4xx",
             _ => "other",
         }
-    }
-
-    /// Handle a response, converting status codes to appropriate errors.
-    async fn handle_response_with_method<T: serde::de::DeserializeOwned>(
-        &self,
-        resp: reqwest::Response,
-        method: &str,
-    ) -> Result<T> {
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(self.error_from_response_with_method(resp, method).await);
-        }
-        Ok(resp.json::<T>().await?)
     }
 
     /// Extract error information from a failed response.
@@ -1459,6 +1475,24 @@ mod tests {
         });
 
         assert_eq!(ReqwestIntervalsClient::upstream_error_type(&err), "other");
+    }
+
+    #[test]
+    fn upstream_error_type_classifies_decode_failures() {
+        let json_err =
+            IntervalsError::JsonDecode(serde_json::from_str::<serde_json::Value>("{").unwrap_err());
+        assert_eq!(
+            ReqwestIntervalsClient::upstream_error_type(&json_err),
+            "decode"
+        );
+        let schema_err = IntervalsError::Decode {
+            message: "bad schema".into(),
+            snippet: "{}".into(),
+        };
+        assert_eq!(
+            ReqwestIntervalsClient::upstream_error_type(&schema_err),
+            "decode"
+        );
     }
 
     #[test]

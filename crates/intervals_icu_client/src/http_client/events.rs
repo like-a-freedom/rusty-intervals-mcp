@@ -41,10 +41,7 @@ impl ReqwestIntervalsClient {
         let (resp, method) = self
             .execute_raw_with_method(self.request(reqwest::Method::POST, &url).json(&ev))
             .await?;
-        if !resp.status().is_success() {
-            return Err(self.error_from_response_with_method(resp, &method).await);
-        }
-        Ok(resp.json().await?)
+        self.decode_json_response(resp, &method).await
     }
 
     pub(crate) async fn fetch_event(&self, event_id: &str) -> Result<crate::Event> {
@@ -55,13 +52,22 @@ impl ReqwestIntervalsClient {
         if !resp.status().is_success() {
             return Err(self.error_from_response_with_method(resp, &method).await);
         }
-        let text = resp.text().await?;
-        serde_json::from_str::<crate::Event>(&text).map_err(|e| {
-            let body_snippet: String = text.chars().take(super::DECODE_BODY_SNIPPET_MAX).collect();
-            IntervalsError::Decode {
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| self.body_error(&method, e))?;
+        serde_json::from_slice::<crate::Event>(&bytes).map_err(|e| {
+            let body_snippet = crate::utils::single_line(
+                &String::from_utf8_lossy(&bytes),
+                super::DECODE_BODY_SNIPPET_MAX,
+            );
+            tracing::warn!(%method, error_kind="decode", "upstream event decode failed");
+            let err = IntervalsError::Decode {
                 message: format!("decoding event: {e}"),
                 snippet: body_snippet,
-            }
+            };
+            Self::record_upstream_error(&err);
+            err
         })
     }
 

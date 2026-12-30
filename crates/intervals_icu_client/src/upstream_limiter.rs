@@ -5,6 +5,7 @@
 //! share a single [`UpstreamRateLimiter`] so bursts queue smoothly instead of
 //! flooding Intervals.icu and triggering `429` cascades.
 
+use metrics::{counter, histogram};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, Semaphore, SemaphorePermit};
@@ -116,6 +117,7 @@ impl UpstreamRateLimiter {
             return UpstreamPermit { _permit: None };
         }
 
+        let waited_from = std::time::Instant::now();
         let permit = self.semaphore.acquire().await.ok();
         loop {
             let sleep_until = {
@@ -142,6 +144,11 @@ impl UpstreamRateLimiter {
             }
         }
 
+        // One histogram for the whole admission wait (concurrency + cooldown +
+        // pacing): splitting it would need a clock inside the schedule loop
+        // and would mislead, since the three waits overlap.
+        histogram!("intervals_icu_client_upstream_acquire_wait_seconds")
+            .record(waited_from.elapsed().as_secs_f64());
         UpstreamPermit { _permit: permit }
     }
 
@@ -155,6 +162,7 @@ impl UpstreamRateLimiter {
     /// Compute the bounded retry delay and advance the transport-wide cooldown deadline.
     pub async fn record_rate_limit(&self, retry_after: Option<&str>, attempt: u32) -> Duration {
         let delay = self.compute_retry_delay(retry_after, attempt);
+        counter!("intervals_icu_client_upstream_429_total").increment(1);
         if self.config.enabled && !delay.is_zero() {
             let deadline = Instant::now() + delay;
             let mut state = self.schedule.lock().await;

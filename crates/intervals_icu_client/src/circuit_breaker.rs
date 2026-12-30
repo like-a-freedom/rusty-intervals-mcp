@@ -6,7 +6,7 @@
 //! - `Open`: upstream failing, requests rejected immediately
 //! - `HalfOpen`: probe state, one request allowed to test recovery
 
-use metrics::gauge;
+use metrics::{counter, gauge};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,7 @@ pub enum CircuitState {
 }
 
 struct CircuitBreakerInner {
+    live_state: metrics::Gauge,
     state: CircuitState,
     failure_count: u32,
     last_failure_at: Option<Instant>,
@@ -29,6 +30,12 @@ pub struct CircuitBreaker {
     inner: Mutex<CircuitBreakerInner>,
     failure_threshold: u32,
     reset_timeout: Duration,
+}
+
+impl Drop for CircuitBreakerInner {
+    fn drop(&mut self) {
+        self.live_state.decrement(1.0);
+    }
 }
 
 impl std::fmt::Debug for CircuitBreaker {
@@ -49,6 +56,7 @@ impl CircuitBreaker {
         Self {
             inner: Mutex::new(CircuitBreakerInner {
                 state: CircuitState::Closed,
+                live_state: Self::register_state(CircuitState::Closed),
                 failure_count: 0,
                 last_failure_at: None,
                 generation: 0,
@@ -69,7 +77,7 @@ impl CircuitBreaker {
             && let Some(last) = inner.last_failure_at
             && last.elapsed() >= self.reset_timeout
         {
-            inner.state = CircuitState::HalfOpen;
+            Self::transition(&mut inner, CircuitState::HalfOpen);
             return CircuitState::HalfOpen;
         }
         inner.state
@@ -88,11 +96,17 @@ impl CircuitBreaker {
                 .last_failure_at
                 .is_some_and(|last| last.elapsed() >= self.reset_timeout)
         {
-            inner.state = CircuitState::HalfOpen;
+            Self::transition(&mut inner, CircuitState::HalfOpen);
         }
         let probe = match inner.state {
-            CircuitState::Open => return None,
-            CircuitState::HalfOpen if inner.probe_in_flight => return None,
+            CircuitState::Open => {
+                counter!("intervals_icu_client_circuit_breaker_rejections_total").increment(1);
+                return None;
+            }
+            CircuitState::HalfOpen if inner.probe_in_flight => {
+                counter!("intervals_icu_client_circuit_breaker_rejections_total").increment(1);
+                return None;
+            }
             CircuitState::HalfOpen => {
                 inner.probe_in_flight = true;
                 true
@@ -116,6 +130,38 @@ impl CircuitBreaker {
         gauge!("intervals_icu_client_circuit_state").set(value);
     }
 
+    fn state_label(state: CircuitState) -> &'static str {
+        match state {
+            CircuitState::Closed => "closed",
+            CircuitState::Open => "open",
+            CircuitState::HalfOpen => "half_open",
+        }
+    }
+
+    // Retain the handle so a transition or drop decrements the same recorder.
+    fn register_state(state: CircuitState) -> metrics::Gauge {
+        let gauge =
+            gauge!("intervals_icu_client_circuit_breakers", "state" => Self::state_label(state));
+        gauge.increment(1.0);
+        gauge
+    }
+
+    fn transition(inner: &mut CircuitBreakerInner, to: CircuitState) {
+        let from = inner.state;
+        Self::record_state(to); // legacy last-state gauge
+        if from != to {
+            inner.live_state.decrement(1.0);
+            inner.live_state = Self::register_state(to);
+            inner.state = to;
+            counter!(
+                "intervals_icu_client_circuit_breaker_transitions_total",
+                "from" => Self::state_label(from),
+                "to" => Self::state_label(to)
+            )
+            .increment(1);
+        }
+    }
+
     /// Records a successful request without tracking its admission generation.
     /// Prefer [`Self::acquire`] for concurrent requests.
     ///
@@ -128,8 +174,7 @@ impl CircuitBreaker {
             inner.generation = inner.generation.wrapping_add(1);
         }
         inner.probe_in_flight = false;
-        inner.state = CircuitState::Closed;
-        Self::record_state(CircuitState::Closed);
+        Self::transition(&mut inner, CircuitState::Closed);
     }
 
     /// Records a failed request without tracking its admission generation.
@@ -147,8 +192,7 @@ impl CircuitBreaker {
                 inner.generation = inner.generation.wrapping_add(1);
             }
             inner.probe_in_flight = false;
-            inner.state = CircuitState::Open;
-            Self::record_state(CircuitState::Open);
+            Self::transition(&mut inner, CircuitState::Open);
         }
     }
 
@@ -182,19 +226,17 @@ impl RequestPermit<'_> {
             if success {
                 inner.failure_count = 0;
                 if inner.state != CircuitState::Closed {
-                    inner.state = CircuitState::Closed;
                     inner.generation = inner.generation.wrapping_add(1);
-                    CircuitBreaker::record_state(CircuitState::Closed);
+                    CircuitBreaker::transition(&mut inner, CircuitState::Closed);
                 }
                 inner.probe_in_flight = false;
             } else {
                 inner.failure_count = inner.failure_count.saturating_add(1);
                 inner.last_failure_at = Some(Instant::now());
                 if inner.failure_count >= self.breaker.failure_threshold {
-                    inner.state = CircuitState::Open;
                     inner.generation = inner.generation.wrapping_add(1);
                     inner.probe_in_flight = false;
-                    CircuitBreaker::record_state(CircuitState::Open);
+                    CircuitBreaker::transition(&mut inner, CircuitState::Open);
                 }
             }
         }

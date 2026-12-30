@@ -25,12 +25,7 @@ impl ReqwestIntervalsClient {
         let (resp, method) = self
             .execute_raw_with_method(self.request(reqwest::Method::GET, &url))
             .await?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(self.error_from_response_with_method(resp, &method).await);
-        }
-
-        let payload: ProfilePayload = resp.json().await?;
+        let payload: ProfilePayload = self.decode_json_response(resp, &method).await?;
         payload
             .athlete
             .map(|a| AthleteProfile {
