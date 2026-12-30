@@ -127,16 +127,10 @@ impl IntentRouter {
             base_url,
             owner,
         } = scope;
-        if let Some(request_scope) = crate::request_scope::RequestScope::current() {
-            request_scope.annotate_tool(name);
-            if let Some(athlete_id) = athlete_id {
-                request_scope.annotate_athlete(athlete_id);
-            }
-        }
         let start = std::time::Instant::now();
         debug!(
-            tool = name,
-            athlete_id = athlete_id.unwrap_or("unknown"),
+            tool = %crate::safe_log_text::free_text(name),
+            athlete_id = %crate::safe_log_text::free_text(athlete_id.unwrap_or("unknown")),
             "Tool call started"
         );
 
@@ -291,8 +285,8 @@ impl IntentRouter {
         }
 
         debug!(
-            tool = name,
-            athlete_id = athlete_id.unwrap_or("unknown"),
+            tool = %crate::safe_log_text::free_text(name),
+            athlete_id = %crate::safe_log_text::free_text(athlete_id.unwrap_or("unknown")),
             duration_secs = duration,
             "Tool call completed"
         );

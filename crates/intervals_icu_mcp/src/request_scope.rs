@@ -91,15 +91,18 @@ impl RequestScope {
     }
 
     pub(crate) fn annotate_athlete(&self, athlete_id: &str) {
-        self.span.record("athlete_id", athlete_id);
+        self.span
+            .record("athlete_id", crate::safe_log_text::free_text(athlete_id));
     }
 
     pub(crate) fn annotate_tool(&self, tool: &str) {
-        self.span.record("tool", tool);
+        self.span
+            .record("tool", crate::safe_log_text::free_text(tool));
     }
 
     pub(crate) fn annotate_session(&self, session_id: &str) {
-        self.span.record("session_id", session_id);
+        self.span
+            .record("session_id", crate::safe_log_text::free_text(session_id));
     }
 
     /// Instrument an async future with this scope.

@@ -495,25 +495,21 @@ impl IntervalsMcpHandler {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn call_raw_query_tool(
         &self,
-        tool_name: &str,
         args: rmcp::model::JsonObject,
         context: &RequestContext<RoleServer>,
-        athlete_id: Option<&str>,
-        client_name: &str,
-        client_version: &str,
-        started: std::time::Instant,
+        audit: &boundary_events::ToolAuditContext<'_>,
     ) -> Result<CallToolResponse, ErrorData> {
+        let tool_name = audit.tool;
+        let started = audit.started;
         let (runtime, credentials) = if Self::request_credentials(&context.extensions).is_some() {
             let Some((runtime, credentials)) =
                 self.dynamic_runtime_for_request(&context.extensions)
             else {
-                return Err(ErrorData::internal_error(
-                    "failed to create request dynamic runtime",
-                    None,
-                ));
+                return Err(
+                    audit.internal_error("runtime", "failed to create request dynamic runtime")
+                );
             };
             (runtime, Some(credentials))
         } else {
@@ -526,20 +522,15 @@ impl IntervalsMcpHandler {
                 let elapsed = started.elapsed();
                 metrics::record_raw_query(tool_name, "registry_unavailable");
                 metrics::record_tool_call(tool_name, false, elapsed.as_secs_f64());
-                boundary_events::RawQueryAudit {
-                    tool: tool_name,
-                    athlete_id: athlete_id.unwrap_or("unknown"),
-                    client_name,
-                    client_version,
-                    latency_ms: elapsed.as_millis() as u64,
-                    outcome: boundary_events::RawQueryOutcome::RegistryUnavailable { error: &err },
-                }
-                .emit();
+                audit.raw(
+                    elapsed,
+                    boundary_events::RawQueryOutcome::RegistryUnavailable { error: &err },
+                );
                 return Err(err);
             }
         };
 
-        if let Some(aid) = athlete_id {
+        if let Some(aid) = audit.athlete_id {
             metrics::record_athlete_activity(aid);
         }
 
@@ -551,7 +542,6 @@ impl IntervalsMcpHandler {
                     Some(args),
                 );
                 let elapsed = started.elapsed();
-                let latency_ms = elapsed.as_millis() as u64;
                 match result {
                     Ok(response) => {
                         let (is_error, response_bytes) = match &response {
@@ -568,37 +558,27 @@ impl IntervalsMcpHandler {
                             outcome == "success",
                             elapsed.as_secs_f64(),
                         );
-                        boundary_events::RawQueryAudit {
-                            tool: tool_name,
-                            athlete_id: athlete_id.unwrap_or("unknown"),
-                            client_name,
-                            client_version,
-                            latency_ms,
-                            outcome: boundary_events::RawQueryOutcome::DiscoverCompleted {
+                        audit.raw(
+                            elapsed,
+                            boundary_events::RawQueryOutcome::DiscoverCompleted {
                                 spec_source: spec_source.as_str(),
                                 outcome,
                                 response_bytes,
                             },
-                        }
-                        .emit();
+                        );
                         Ok(response)
                     }
                     Err(err) => {
                         metrics::record_raw_query(tool_name, "validation_error");
                         metrics::record_tool_call(tool_name, false, elapsed.as_secs_f64());
-                        boundary_events::RawQueryAudit {
-                            tool: tool_name,
-                            athlete_id: athlete_id.unwrap_or("unknown"),
-                            client_name,
-                            client_version,
-                            latency_ms,
-                            outcome: boundary_events::RawQueryOutcome::DiscoverFailed {
+                        audit.raw(
+                            elapsed,
+                            boundary_events::RawQueryOutcome::DiscoverFailed {
                                 spec_source: spec_source.as_str(),
                                 outcome: "validation_error",
                                 error: &err,
                             },
-                        }
-                        .emit();
+                        );
                         raw_execution_error(err)
                     }
                 }
@@ -623,7 +603,6 @@ impl IntervalsMcpHandler {
                         .await;
                 }
                 let elapsed = started.elapsed();
-                let latency_ms = elapsed.as_millis() as u64;
                 match result {
                     Ok((response, telemetry)) => {
                         let outcome = telemetry.outcome.as_str();
@@ -631,22 +610,16 @@ impl IntervalsMcpHandler {
                             telemetry.outcome == dynamic::raw_query::RawQueryOutcome::Success;
                         metrics::record_raw_query(tool_name, outcome);
                         metrics::record_tool_call(tool_name, success, elapsed.as_secs_f64());
-                        boundary_events::RawQueryAudit {
-                            tool: tool_name,
-                            athlete_id: athlete_id.unwrap_or("unknown"),
-                            client_name,
-                            client_version,
-                            latency_ms,
-                            outcome: boundary_events::RawQueryOutcome::QueryCompleted {
+                        audit.raw(
+                            elapsed,
+                            boundary_events::RawQueryOutcome::QueryCompleted {
                                 spec_source: telemetry.spec_source.as_str(),
                                 outcome,
                                 operation_id: &telemetry.operation_id,
                                 response_bytes: telemetry.response_bytes,
                                 redacted_count: telemetry.redacted_count,
-                                successful: success,
                             },
-                        }
-                        .emit();
+                        );
                         Ok(response)
                     }
                     Err(err) => {
@@ -657,19 +630,14 @@ impl IntervalsMcpHandler {
                         };
                         metrics::record_raw_query(tool_name, outcome);
                         metrics::record_tool_call(tool_name, false, elapsed.as_secs_f64());
-                        boundary_events::RawQueryAudit {
-                            tool: tool_name,
-                            athlete_id: athlete_id.unwrap_or("unknown"),
-                            client_name,
-                            client_version,
-                            latency_ms,
-                            outcome: boundary_events::RawQueryOutcome::QueryFailed {
+                        audit.raw(
+                            elapsed,
+                            boundary_events::RawQueryOutcome::QueryFailed {
                                 spec_source: spec_source.as_str(),
                                 outcome,
                                 error: &err,
                             },
-                        }
-                        .emit();
+                        );
                         raw_execution_error(err)
                     }
                 }
@@ -699,33 +667,28 @@ impl IntervalsMcpHandler {
         let intent_name = request.name.as_ref();
         let args: rmcp::model::JsonObject = request.arguments.unwrap_or_default();
 
+        let audit = boundary_events::ToolAuditContext {
+            tool: intent_name,
+            athlete_id: athlete_id.as_deref(),
+            client_name: &client_name,
+            client_version: &client_version,
+            started,
+        };
         if read_only_query_enabled()
             && matches!(intent_name, "discover_raw_data" | "query_raw_data")
         {
             return tokio::select! {
                 biased;
-                () = context.ct.cancelled() => Err(ErrorData::internal_error(
-                    format!("Request cancelled: raw query '{intent_name}'"),
-                    None,
+                () = context.ct.cancelled() => Err(audit.internal_error(
+                    "cancelled", format!("Request cancelled: raw query '{intent_name}'"),
                 )),
-                res = self.call_raw_query_tool(
-                    intent_name,
-                    args,
-                    &context,
-                    athlete_id.as_deref(),
-                    &client_name,
-                    &client_version,
-                    started,
-                ) => res,
+                res = self.call_raw_query_tool(args, &context, &audit) => res,
             };
         }
 
         let client_for_request = self.client_for_extensions(&context.extensions);
         if request_athlete_id.is_some() && client_for_request.is_none() {
-            return Err(ErrorData::internal_error(
-                "failed to create request client",
-                None,
-            ));
+            return Err(audit.internal_error("client", "failed to create request client"));
         }
 
         let (exec_ctx, cancel_bridge_task) = execution_context_from_request(&context);
@@ -740,7 +703,7 @@ impl IntervalsMcpHandler {
                     .and_then(|parts| parts.extensions.get::<auth::IdempotencyOwner>())
                     .ok_or_else(|| {
                         cancel_bridge_task.abort();
-                        ErrorData::internal_error("missing authenticated identity", None)
+                        audit.internal_error("identity", "missing authenticated identity")
                     })?;
                 self.intent_router
                     .route_with_client_and_context(
@@ -773,10 +736,6 @@ impl IntervalsMcpHandler {
         };
         cancel_bridge_task.abort();
 
-        // Business audit event: who ran which tool, from which client, with
-        // what outcome, latency and response budget.
-        let latency_ms = started.elapsed().as_millis() as u64;
-        let athlete_label = athlete_id.as_deref().unwrap_or("unknown");
         match intent_result {
             Ok(output) => {
                 let result = match intent_output_to_call_tool_result_with_fallback(
@@ -785,57 +744,21 @@ impl IntervalsMcpHandler {
                 ) {
                     Ok(result) => result,
                     Err(e) => {
-                        boundary_events::ToolCallAudit {
-                            tool: intent_name,
-                            athlete_id: athlete_label,
-                            client_name: &client_name,
-                            client_version: &client_version,
-                            latency_ms,
-                            outcome: boundary_events::ToolCallOutcome::SerializationFailed {
-                                error: &e,
-                            },
-                        }
-                        .emit();
+                        audit.emit(boundary_events::ToolCallOutcome::SerializationFailed {
+                            error: &e,
+                        });
                         return Err(ErrorData::internal_error(e.to_string(), None));
                     }
                 };
                 let response_bytes = intents::types::structured_response_bytes(&result);
-                if boundary_events::tool_call_is_slow(latency_ms) {
-                    boundary_events::ToolCallAudit {
-                        tool: intent_name,
-                        athlete_id: athlete_label,
-                        client_name: &client_name,
-                        client_version: &client_version,
-                        latency_ms,
-                        outcome: boundary_events::ToolCallOutcome::Slow { response_bytes },
-                    }
-                    .emit();
-                } else {
-                    boundary_events::ToolCallAudit {
-                        tool: intent_name,
-                        athlete_id: athlete_label,
-                        client_name: &client_name,
-                        client_version: &client_version,
-                        latency_ms,
-                        outcome: boundary_events::ToolCallOutcome::Completed { response_bytes },
-                    }
-                    .emit();
-                }
+                audit.emit(boundary_events::ToolCallOutcome::Completed { response_bytes });
                 Ok(CallToolResponse::from(result))
             }
             Err(e) => {
-                boundary_events::ToolCallAudit {
-                    tool: intent_name,
-                    athlete_id: athlete_label,
-                    client_name: &client_name,
-                    client_version: &client_version,
-                    latency_ms,
-                    outcome: boundary_events::ToolCallOutcome::Failed {
-                        error_kind: e.kind(),
-                        error: &e,
-                    },
-                }
-                .emit();
+                audit.emit(boundary_events::ToolCallOutcome::Failed {
+                    error_kind: e.kind(),
+                    error: &e,
+                });
                 if let Some(tool_err) = intent_error_to_call_tool_result(&e) {
                     Ok(CallToolResponse::from(tool_err))
                 } else {

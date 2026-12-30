@@ -39,7 +39,7 @@ pub(crate) struct HttpAccess<'a> {
     pub path: &'a str,
     pub status: u16,
     pub latency: Duration,
-    pub user_agent: &'a str,
+    pub user_agent: Option<&'a HeaderValue>,
 }
 
 impl HttpAccess<'_> {
@@ -49,7 +49,7 @@ impl HttpAccess<'_> {
             tracing::warn!(
                 method = %self.method,
                 path = %self.path,
-                user_agent = %self.user_agent,
+                user_agent = %crate::safe_log_text::user_agent(self.user_agent),
                 status = self.status,
                 latency_ms,
                 "http request failed"
@@ -58,7 +58,7 @@ impl HttpAccess<'_> {
             tracing::info!(
                 method = %self.method,
                 path = %self.path,
-                user_agent = %self.user_agent,
+                user_agent = %crate::safe_log_text::user_agent(self.user_agent),
                 status = self.status,
                 latency_ms,
                 "http request completed"
@@ -80,7 +80,7 @@ impl HttpAccess<'_> {
 /// A JWT was issued by the `/auth` endpoint.
 pub(crate) fn auth_token_issued(athlete_id: &str, jti: &str) {
     tracing::info!(
-        athlete_id = %athlete_id,
+        athlete_id = %crate::safe_log_text::free_text(athlete_id),
         jti = %jti,
         "Issued JWT token"
     );
@@ -89,7 +89,7 @@ pub(crate) fn auth_token_issued(athlete_id: &str, jti: &str) {
 /// Client creation failed while handling `/auth`.
 pub(crate) fn auth_client_creation_failed(athlete_id: &str, error: &dyn fmt::Display) {
     tracing::warn!(
-        athlete_id = %athlete_id,
+        athlete_id = %crate::safe_log_text::free_text(athlete_id),
         error = %error,
         "Failed to create client at /auth"
     );
@@ -98,7 +98,7 @@ pub(crate) fn auth_client_creation_failed(athlete_id: &str, error: &dyn fmt::Dis
 /// Credential validation against Intervals.icu failed at `/auth`.
 pub(crate) fn auth_invalid_credentials(athlete_id: &str, error: &dyn fmt::Display) {
     tracing::warn!(
-        athlete_id = %athlete_id,
+        athlete_id = %crate::safe_log_text::free_text(athlete_id),
         error = %error,
         "Invalid credentials at /auth"
     );
@@ -112,7 +112,7 @@ pub(crate) fn auth_token_rejected(
     error: &dyn fmt::Display,
 ) {
     tracing::warn!(
-        athlete_id = athlete_id.unwrap_or("unknown"),
+        athlete_id = %crate::safe_log_text::free_text(athlete_id.unwrap_or("unknown")),
         error_kind,
         error = %error,
         "Failed JWT verification"
@@ -127,7 +127,7 @@ pub(crate) fn auth_missing_header() {
 /// A token was created through the operator UI.
 pub(crate) fn ui_token_created(athlete_id: &str, jti: &str) {
     tracing::info!(
-        athlete_id = %athlete_id,
+        athlete_id = %crate::safe_log_text::free_text(athlete_id),
         jti = %jti,
         ui_action = "token_created",
         "Token created via web UI"
@@ -142,12 +142,58 @@ pub(crate) fn ui_token_generation_failed(error: &dyn fmt::Display) {
 
 // ── MCP tool-call audit ────────────────────────────────────────────────────
 
+/// Identity and clock shared by curated and raw calls, including early exits.
+pub(crate) struct ToolAuditContext<'a> {
+    pub tool: &'a str,
+    pub athlete_id: Option<&'a str>,
+    pub client_name: &'a str,
+    pub client_version: &'a str,
+    pub started: std::time::Instant,
+}
+
+impl ToolAuditContext<'_> {
+    pub(crate) fn emit(&self, outcome: ToolCallOutcome<'_>) {
+        ToolCallAudit {
+            tool: self.tool,
+            athlete_id: self.athlete_id.unwrap_or("unknown"),
+            client_name: self.client_name,
+            client_version: self.client_version,
+            latency_ms: self.started.elapsed().as_millis() as u64,
+            outcome,
+        }
+        .emit();
+    }
+
+    pub(crate) fn raw(&self, elapsed: Duration, outcome: RawQueryOutcome<'_>) {
+        RawQueryAudit {
+            tool: self.tool,
+            athlete_id: self.athlete_id.unwrap_or("unknown"),
+            client_name: self.client_name,
+            client_version: self.client_version,
+            latency_ms: elapsed.as_millis() as u64,
+            outcome,
+        }
+        .emit();
+    }
+
+    pub(crate) fn internal_error(
+        &self,
+        error_kind: &'static str,
+        message: impl Into<String>,
+    ) -> rmcp::ErrorData {
+        let error = rmcp::ErrorData::internal_error(message.into(), None);
+        self.emit(ToolCallOutcome::Failed {
+            error_kind,
+            error: &error,
+        });
+        error
+    }
+}
+
 /// How a tool call ended, carrying the outcome-specific fields.
 pub(crate) enum ToolCallOutcome<'a> {
-    /// Successful call under the slow-call threshold.
+    /// Successful call. The event level depends on elapsed time.
     Completed { response_bytes: usize },
-    /// Successful call that exceeded the slow-call threshold.
-    Slow { response_bytes: usize },
     /// Intent execution failed with a classified error.
     Failed {
         error_kind: &'a str,
@@ -170,31 +216,35 @@ pub(crate) struct ToolCallAudit<'a> {
 impl ToolCallAudit<'_> {
     pub(crate) fn emit(self) {
         match self.outcome {
-            ToolCallOutcome::Completed { response_bytes } => tracing::info!(
-                athlete_id = %self.athlete_id,
+            ToolCallOutcome::Completed { response_bytes }
+                if !tool_call_is_slow(self.latency_ms) =>
+            {
+                tracing::info!(
+                    athlete_id = %crate::safe_log_text::free_text(self.athlete_id),
+                    client_name = %self.client_name,
+                    client_version = %self.client_version,
+                    tool = %crate::safe_log_text::free_text(self.tool),
+                    outcome = OUTCOME_OK,
+                    latency_ms = self.latency_ms,
+                    response_bytes,
+                    "tool call completed"
+                )
+            }
+            ToolCallOutcome::Completed { response_bytes } => tracing::warn!(
+                athlete_id = %crate::safe_log_text::free_text(self.athlete_id),
                 client_name = %self.client_name,
                 client_version = %self.client_version,
-                tool = %self.tool,
-                outcome = OUTCOME_OK,
-                latency_ms = self.latency_ms,
-                response_bytes,
-                "tool call completed"
-            ),
-            ToolCallOutcome::Slow { response_bytes } => tracing::warn!(
-                athlete_id = %self.athlete_id,
-                client_name = %self.client_name,
-                client_version = %self.client_version,
-                tool = %self.tool,
+                tool = %crate::safe_log_text::free_text(self.tool),
                 outcome = OUTCOME_SLOW,
                 latency_ms = self.latency_ms,
                 response_bytes,
                 "tool call slow"
             ),
             ToolCallOutcome::Failed { error_kind, error } => tracing::warn!(
-                athlete_id = %self.athlete_id,
+                athlete_id = %crate::safe_log_text::free_text(self.athlete_id),
                 client_name = %self.client_name,
                 client_version = %self.client_version,
-                tool = %self.tool,
+                tool = %crate::safe_log_text::free_text(self.tool),
                 outcome = OUTCOME_ERROR,
                 error_kind,
                 latency_ms = self.latency_ms,
@@ -202,10 +252,10 @@ impl ToolCallAudit<'_> {
                 "tool call completed"
             ),
             ToolCallOutcome::SerializationFailed { error } => tracing::warn!(
-                athlete_id = %self.athlete_id,
+                athlete_id = %crate::safe_log_text::free_text(self.athlete_id),
                 client_name = %self.client_name,
                 client_version = %self.client_version,
-                tool = %self.tool,
+                tool = %crate::safe_log_text::free_text(self.tool),
                 outcome = OUTCOME_ERROR,
                 error_kind = "serialization",
                 latency_ms = self.latency_ms,
@@ -242,7 +292,6 @@ pub(crate) enum RawQueryOutcome<'a> {
         operation_id: &'a str,
         response_bytes: usize,
         redacted_count: usize,
-        successful: bool,
     },
     /// `query_raw_data` failed before producing a response.
     QueryFailed {
@@ -263,13 +312,46 @@ pub(crate) struct RawQueryAudit<'a> {
 }
 
 impl RawQueryAudit<'_> {
-    pub(crate) fn emit(self) {
+    fn completed(
+        &self,
+        spec_source: &str,
+        outcome: &str,
+        response_bytes: usize,
+        operation_id: Option<&str>,
+        redacted_count: Option<usize>,
+    ) {
+        macro_rules! completed {
+            ($level:expr) => {
+                tracing::event!(
+                    $level,
+                    athlete_id = %crate::safe_log_text::free_text(self.athlete_id),
+                    client_name = %self.client_name,
+                    client_version = %self.client_version,
+                    tool = %crate::safe_log_text::free_text(self.tool),
+                    operation_id,
+                    spec_source = %spec_source,
+                    outcome,
+                    latency_ms = self.latency_ms,
+                    response_bytes,
+                    redacted_count,
+                    "raw query tool completed"
+                )
+            };
+        }
+        if outcome == "success" && !tool_call_is_slow(self.latency_ms) {
+            completed!(tracing::Level::INFO);
+        } else {
+            completed!(tracing::Level::WARN);
+        }
+    }
+
+    pub(crate) fn emit(&self) {
         match self.outcome {
             RawQueryOutcome::RegistryUnavailable { error } => tracing::warn!(
-                athlete_id = %self.athlete_id,
+                athlete_id = %crate::safe_log_text::free_text(self.athlete_id),
                 client_name = %self.client_name,
                 client_version = %self.client_version,
-                tool = %self.tool,
+                tool = %crate::safe_log_text::free_text(self.tool),
                 outcome = "registry_unavailable",
                 latency_ms = self.latency_ms,
                 error = ?error,
@@ -279,26 +361,18 @@ impl RawQueryAudit<'_> {
                 spec_source,
                 outcome,
                 response_bytes,
-            } => tracing::info!(
-                athlete_id = %self.athlete_id,
-                client_name = %self.client_name,
-                client_version = %self.client_version,
-                tool = %self.tool,
-                spec_source = %spec_source,
-                outcome,
-                latency_ms = self.latency_ms,
-                response_bytes,
-                "raw query tool completed"
-            ),
+            } => {
+                self.completed(spec_source, outcome, response_bytes, None, None);
+            }
             RawQueryOutcome::DiscoverFailed {
                 spec_source,
                 outcome,
                 error,
             } => tracing::warn!(
-                athlete_id = %self.athlete_id,
+                athlete_id = %crate::safe_log_text::free_text(self.athlete_id),
                 client_name = %self.client_name,
                 client_version = %self.client_version,
-                tool = %self.tool,
+                tool = %crate::safe_log_text::free_text(self.tool),
                 spec_source = %spec_source,
                 outcome,
                 latency_ms = self.latency_ms,
@@ -311,47 +385,24 @@ impl RawQueryAudit<'_> {
                 operation_id,
                 response_bytes,
                 redacted_count,
-                successful,
             } => {
-                if successful && self.latency_ms < SLOW_TOOL_CALL_MS {
-                    tracing::info!(
-                        athlete_id = %self.athlete_id,
-                        client_name = %self.client_name,
-                        client_version = %self.client_version,
-                        tool = %self.tool,
-                        operation_id = %operation_id,
-                        spec_source = %spec_source,
-                        outcome,
-                        latency_ms = self.latency_ms,
-                        response_bytes,
-                        redacted_count,
-                        "raw query tool completed"
-                    );
-                } else {
-                    tracing::warn!(
-                        athlete_id = %self.athlete_id,
-                        client_name = %self.client_name,
-                        client_version = %self.client_version,
-                        tool = %self.tool,
-                        operation_id = %operation_id,
-                        spec_source = %spec_source,
-                        outcome,
-                        latency_ms = self.latency_ms,
-                        response_bytes,
-                        redacted_count,
-                        "raw query tool completed"
-                    );
-                }
+                self.completed(
+                    spec_source,
+                    outcome,
+                    response_bytes,
+                    Some(operation_id),
+                    Some(redacted_count),
+                );
             }
             RawQueryOutcome::QueryFailed {
                 spec_source,
                 outcome,
                 error,
             } => tracing::warn!(
-                athlete_id = %self.athlete_id,
+                athlete_id = %crate::safe_log_text::free_text(self.athlete_id),
                 client_name = %self.client_name,
                 client_version = %self.client_version,
-                tool = %self.tool,
+                tool = %crate::safe_log_text::free_text(self.tool),
                 spec_source = %spec_source,
                 outcome,
                 latency_ms = self.latency_ms,
@@ -408,7 +459,7 @@ mod tests {
             path: "/x",
             status: 503,
             latency: Duration::from_millis(12),
-            user_agent: "ua",
+            user_agent: Some(&HeaderValue::from_static("ua")),
         }
         .emit();
         HttpAccess {
@@ -416,7 +467,7 @@ mod tests {
             path: "/x",
             status: 404,
             latency: Duration::from_millis(3),
-            user_agent: "ua",
+            user_agent: Some(&HeaderValue::from_static("ua")),
         }
         .emit();
         HttpAccess {
@@ -424,7 +475,7 @@ mod tests {
             path: "/health",
             status: 200,
             latency: Duration::from_millis(1),
-            user_agent: "ua",
+            user_agent: Some(&HeaderValue::from_static("ua")),
         }
         .emit();
 
@@ -490,7 +541,11 @@ mod tests {
         };
 
         common(ToolCallOutcome::Completed { response_bytes: 42 }).emit();
-        common(ToolCallOutcome::Slow { response_bytes: 42 }).emit();
+        ToolCallAudit {
+            latency_ms: SLOW_TOOL_CALL_MS,
+            ..common(ToolCallOutcome::Completed { response_bytes: 42 })
+        }
+        .emit();
         common(ToolCallOutcome::Failed {
             error_kind: "validation",
             error: &"bad args",
@@ -522,6 +577,57 @@ mod tests {
     }
 
     #[test]
+    fn early_failure_is_audited_once_with_bounded_identifiers() {
+        let (logs, _guard) = capture();
+        let tool = "bad\n".to_owned() + &"x".repeat(500);
+        let audit = ToolAuditContext {
+            tool: &tool,
+            athlete_id: Some("i\u{202e}42"),
+            client_name: "c",
+            client_version: "v",
+            started: std::time::Instant::now(),
+        };
+        let error = audit.internal_error("cancelled", "cancelled probe");
+        assert_eq!(error.message, "cancelled probe");
+        let event = logs.single_event();
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["error_kind"], "cancelled");
+        assert_eq!(event["athlete_id"], "i 42");
+        assert_eq!(event["tool"], "bad ".to_owned() + &"x".repeat(196));
+    }
+
+    #[test]
+    fn discovery_warns_on_denial_and_slow_success() {
+        let (logs, _guard) = capture();
+        let audit = ToolAuditContext {
+            tool: "discover_raw_data",
+            athlete_id: None,
+            client_name: "c",
+            client_version: "v",
+            started: std::time::Instant::now(),
+        };
+        for (ms, outcome) in [
+            (0, "policy_denied"),
+            (SLOW_TOOL_CALL_MS, "success"),
+            (1, "success"),
+        ] {
+            audit.raw(
+                Duration::from_millis(ms),
+                RawQueryOutcome::DiscoverCompleted {
+                    spec_source: "openapi",
+                    outcome,
+                    response_bytes: 1,
+                },
+            );
+        }
+        let events = logs.events();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0]["level"], "WARN");
+        assert_eq!(events[1]["level"], "WARN");
+        assert_eq!(events[2]["level"], "INFO");
+    }
+
+    #[test]
     fn raw_query_completed_level_depends_on_success_and_latency() {
         let (logs, _guard) = capture();
 
@@ -537,7 +643,6 @@ mod tests {
                 operation_id: "op",
                 response_bytes: 7,
                 redacted_count: 0,
-                successful: true,
             },
         };
 
@@ -611,7 +716,6 @@ mod tests {
                 operation_id: "op",
                 response_bytes: 1,
                 redacted_count: 0,
-                successful,
             },
         };
 

@@ -85,7 +85,10 @@ pub async fn request_id_middleware(
 ) -> axum::response::Response {
     let method = request.method().clone();
     let path = resolved_request_path(&request);
-    let user_agent = crate::safe_log_text::user_agent(request.headers());
+    let user_agent = request
+        .headers()
+        .get(axum::http::header::USER_AGENT)
+        .cloned();
     let client_ip = match request
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
@@ -121,7 +124,7 @@ pub async fn request_id_middleware(
                 path: &path,
                 status: status.as_u16(),
                 latency: started.elapsed(),
-                user_agent: &user_agent,
+                user_agent: user_agent.as_ref(),
             }
             .emit();
         });

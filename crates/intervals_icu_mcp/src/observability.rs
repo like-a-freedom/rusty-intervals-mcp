@@ -90,6 +90,14 @@ fn collect_scope_fields(
     fields
 }
 
+// Keep the correlation span even when only warnings or errors are enabled.
+fn log_filter(log_env: &str) -> tracing_subscriber::EnvFilter {
+    let combined =
+        format!("{log_env},rmcp=warn,serve_inner=warn,intervals_icu_mcp::request_scope=info");
+    tracing_subscriber::EnvFilter::try_new(combined)
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,rmcp=warn,serve_inner=warn"))
+}
+
 /// Initialize tracing/logging with sensible defaults.
 ///
 /// Text mode (default): single-line compact events with UTC RFC 3339
@@ -108,9 +116,7 @@ fn collect_scope_fields(
 /// events. Panics are process-fatal incidents and must appear in the log.
 pub fn init_tracing() {
     let log_env = std::env::var("RUST_LOG").unwrap_or_else(|_| "info".to_string());
-    let combined_filter = format!("{},rmcp=warn,serve_inner=warn", log_env);
-    let env_filter = tracing_subscriber::EnvFilter::try_new(&combined_filter)
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,rmcp=warn,serve_inner=warn"));
+    let env_filter = log_filter(&log_env);
 
     let json_output =
         std::env::var("RUST_LOG_FORMAT").is_ok_and(|v| v.eq_ignore_ascii_case("json"));
@@ -366,6 +372,27 @@ mod tests {
                 .with_ansi(false)
                 .with_target(false),
         )
+    }
+
+    #[test]
+    fn warnings_keep_scope_when_info_events_are_disabled() {
+        let buffer = LogBuffer::default();
+        let writer = buffer.0.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .event_format(scope_json_format())
+            .with_writer(move || LogWriter(writer.clone()))
+            .with_env_filter(log_filter("warn"))
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        crate::request_scope::RequestScope::http(Some("req-warn"), "127.0.0.1").in_scope(|| {
+            tracing::info!("filtered");
+            crate::boundary_events::auth_missing_header();
+        });
+        let event = buffer.single();
+        assert_eq!(event["request_id"], "req-warn");
+        assert_eq!(event["client_ip"], "127.0.0.1");
+        assert_eq!(event["level"], "WARN");
     }
 
     fn test_subscriber(buffer: &LogBuffer) -> impl tracing::Subscriber + Send + Sync + 'static {

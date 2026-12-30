@@ -71,8 +71,8 @@ impl LoggingSessionManager {
         let client = match message {
             rmcp::model::JsonRpcMessage::Request(request) => match &request.request {
                 rmcp::model::ClientRequest::InitializeRequest(init) => Some((
-                    init.params.client_info.name.clone(),
-                    init.params.client_info.version.clone(),
+                    crate::safe_log_text::client_identity(&init.params.client_info.name),
+                    crate::safe_log_text::client_identity(&init.params.client_info.version),
                 )),
                 _ => None,
             },
@@ -82,8 +82,8 @@ impl LoggingSessionManager {
             && let Ok(mut sessions) = self.sessions.lock()
             && let Some(meta) = sessions.get_mut(id)
         {
-            meta.client_name = crate::safe_log_text::client_identity(&name);
-            meta.client_version = crate::safe_log_text::client_identity(&version);
+            meta.client_name = name;
+            meta.client_version = version;
         }
     }
 }
@@ -116,7 +116,11 @@ impl SessionManager for LoggingSessionManager {
     }
 
     async fn has_session(&self, id: &SessionId) -> Result<bool, Self::Error> {
-        self.inner.has_session(id).await
+        let exists = self.inner.has_session(id).await?;
+        if exists && let Some(scope) = crate::request_scope::RequestScope::current() {
+            scope.annotate_session(id);
+        }
+        Ok(exists)
     }
 
     async fn close_session(&self, id: &SessionId) -> Result<(), Self::Error> {
@@ -125,22 +129,15 @@ impl SessionManager for LoggingSessionManager {
             && let Some(meta) = self.take_meta(id)
         {
             crate::metrics::record_mcp_session("ended");
-            let scope = crate::request_scope::RequestScope::current();
-            if let Some(scope) = &scope {
+            if let Some(scope) = crate::request_scope::RequestScope::current() {
                 scope.annotate_session(id);
             }
-            let log = || {
-                crate::boundary_events::session_closed(
-                    id,
-                    &meta.client_name,
-                    &meta.client_version,
-                    meta.started.elapsed().as_millis() as u64,
-                );
-            };
-            match scope {
-                Some(scope) => scope.in_scope(log),
-                None => log(),
-            }
+            crate::boundary_events::session_closed(
+                id,
+                &meta.client_name,
+                &meta.client_version,
+                meta.started.elapsed().as_millis() as u64,
+            );
         }
         result
     }
@@ -194,6 +191,25 @@ mod tests {
             ClientRequest::InitializeRequest(InitializeRequest::new(params)),
             RequestId::Number(1),
         )
+    }
+
+    #[tokio::test]
+    async fn existing_session_is_correlated_after_lookup() {
+        let manager = LoggingSessionManager::new(LocalSessionManager::default());
+        let (id, _transport) = manager.create_session().await.unwrap();
+        let logs = crate::test_support::logging::LogCapture::new();
+        let _guard = logs.install();
+        crate::request_scope::RequestScope::http(None, "127.0.0.1")
+            .instrument(async {
+                assert!(manager.has_session(&id).await.unwrap());
+                tracing::info!("lookup");
+            })
+            .await;
+        let event = logs.find_by_message("lookup").unwrap();
+        assert_eq!(
+            crate::test_support::logging::request_scope_span(&event).unwrap()["session_id"],
+            id.as_ref()
+        );
     }
 
     #[tokio::test]
