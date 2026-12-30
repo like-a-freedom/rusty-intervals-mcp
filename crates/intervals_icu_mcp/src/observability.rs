@@ -1,6 +1,95 @@
 //! Process observability bootstrap: tracing subscriber setup, panic hook,
 //! and UTC RFC 3339 millisecond timestamp formatting for log records.
 
+use tracing_subscriber::fmt::format::{Format, Json, Writer};
+use tracing_subscriber::fmt::time::FormatTime;
+use tracing_subscriber::registry::LookupSpan;
+
+/// JSON event formatter that lifts `request_scope` span fields to the top
+/// level of each record so correlation fields are queryable without walking
+/// the nested span list.
+struct ScopeJsonFormat<T> {
+    inner: Format<Json, T>,
+}
+
+impl<T> ScopeJsonFormat<T> {
+    fn new(inner: Format<Json, T>) -> Self {
+        Self { inner }
+    }
+}
+
+impl<S, N, T> tracing_subscriber::fmt::FormatEvent<S, N> for ScopeJsonFormat<T>
+where
+    S: tracing::Subscriber + for<'lookup> LookupSpan<'lookup>,
+    N: for<'writer> tracing_subscriber::fmt::FormatFields<'writer> + 'static,
+    T: FormatTime,
+{
+    fn format_event(
+        &self,
+        ctx: &tracing_subscriber::fmt::FmtContext<'_, S, N>,
+        mut writer: Writer<'_>,
+        event: &tracing::Event<'_>,
+    ) -> std::fmt::Result {
+        let mut buffer = String::new();
+        let inner_writer = Writer::new(&mut buffer);
+        self.inner.format_event(ctx, inner_writer, event)?;
+        if let Some(flattened) = flatten_scope_fields(&buffer) {
+            writer.write_str(&flattened)?;
+            writer.write_str("\n")
+        } else {
+            writer.write_str(&buffer)
+        }
+    }
+}
+
+/// Merge `request_scope` span fields into a JSON log line's top level.
+///
+/// Existing event fields win over scope fields, and the original nested
+/// `span`/`spans` objects stay untouched. Returns `None` when the line has no
+/// scope span or is not a JSON object, letting the caller write it verbatim.
+fn flatten_scope_fields(raw: &str) -> Option<String> {
+    let mut record: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let record = record.as_object_mut()?;
+    let scope_fields = collect_scope_fields(record);
+    if scope_fields.is_empty() {
+        return None;
+    }
+    for (key, value) in scope_fields {
+        record.entry(key).or_insert(value);
+    }
+    serde_json::to_string(&record).ok()
+}
+
+fn collect_scope_fields(
+    record: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut fields = serde_json::Map::new();
+    let mut merge_span = |span: &serde_json::Value| {
+        let Some(span) = span.as_object() else {
+            return;
+        };
+        if span.get("name").and_then(serde_json::Value::as_str)
+            != Some(crate::request_scope::REQUEST_SCOPE_SPAN_NAME)
+        {
+            return;
+        }
+        for (key, value) in span {
+            if key != "name" {
+                fields.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+        }
+    };
+    if let Some(span) = record.get("span") {
+        merge_span(span);
+    }
+    if let Some(spans) = record.get("spans").and_then(serde_json::Value::as_array) {
+        for span in spans {
+            merge_span(span);
+        }
+    }
+    fields
+}
+
 /// Initialize tracing/logging with sensible defaults.
 ///
 /// Text mode (default): single-line compact events with UTC RFC 3339
@@ -32,16 +121,20 @@ pub fn init_tracing() {
 
     if json_output {
         // Structured records: one JSON object per event with the event
-        // fields flattened into the record for pipeline-friendly querying.
-        let format = tracing_subscriber::fmt::format()
-            .json()
-            .flatten_event(true)
-            .with_timer(UtcMillisTime)
-            .with_ansi(false);
+        // fields and request-scope correlation fields flattened into the
+        // record for pipeline-friendly querying.
+        let format = ScopeJsonFormat::new(
+            tracing_subscriber::fmt::format()
+                .json()
+                .flatten_event(true)
+                .with_timer(UtcMillisTime)
+                .with_ansi(false)
+                .with_target(true),
+        );
         tracing_subscriber::fmt()
+            .json()
             .event_format(format)
             .with_writer(std::io::stderr)
-            .with_target(true)
             .with_env_filter(env_filter)
             .init();
     } else {
@@ -203,5 +296,156 @@ mod tests {
         assert!(!use_ansi_colors(None, false));
         assert!(use_ansi_colors(Some("rainbow"), true));
         assert!(!use_ansi_colors(Some("rainbow"), false));
+    }
+
+    #[test]
+    fn flatten_scope_fields_handles_missing_scope_and_malformed_json() {
+        assert!(flatten_scope_fields("not json").is_none());
+        assert!(flatten_scope_fields("[]").is_none());
+        assert!(
+            flatten_scope_fields(r#"{"message":"plain event","spans":[{"name":"other"}]}"#)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn flatten_scope_fields_merges_only_top_level_absent_fields() {
+        let raw = r#"{"timestamp":"t","level":"INFO","message":"event","tool":"event_tool","span":{"name":"child","child_field":"x"},"spans":[{"name":"request_scope","request_id":"req-1","client_ip":"203.0.113.7","surface":"http","tool":"scope_tool"},{"name":"child","child_field":"x"}]}"#;
+        let flattened: serde_json::Value =
+            serde_json::from_str(&flatten_scope_fields(raw).expect("scope fields merged"))
+                .expect("valid json");
+        assert_eq!(flattened["request_id"], "req-1");
+        assert_eq!(flattened["client_ip"], "203.0.113.7");
+        assert_eq!(flattened["surface"], "http");
+        assert_eq!(flattened["tool"], "event_tool");
+        assert_eq!(flattened["message"], "event");
+        assert_eq!(flattened["spans"][0]["name"], "request_scope");
+        assert_eq!(flattened["spans"][0]["client_ip"], "203.0.113.7");
+        assert_eq!(flattened["span"]["name"], "child");
+        assert_eq!(flattened["spans"][1]["child_field"], "x");
+    }
+
+    #[derive(Clone, Default)]
+    struct LogBuffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("lock").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl LogBuffer {
+        fn lines(&self) -> Vec<serde_json::Value> {
+            let bytes = self.0.lock().expect("lock").clone();
+            let text = String::from_utf8(bytes).expect("utf-8 log output");
+            text.lines()
+                .map(|line| serde_json::from_str(line).expect("valid json log line"))
+                .collect()
+        }
+
+        fn single(&self) -> serde_json::Value {
+            let lines = self.lines();
+            assert_eq!(lines.len(), 1, "expected one log line, got {lines:?}");
+            lines.into_iter().next().expect("line")
+        }
+    }
+
+    fn scope_json_format() -> ScopeJsonFormat<UtcMillisTime> {
+        ScopeJsonFormat::new(
+            tracing_subscriber::fmt::format()
+                .json()
+                .flatten_event(true)
+                .with_timer(UtcMillisTime)
+                .with_ansi(false)
+                .with_target(false),
+        )
+    }
+
+    fn test_subscriber(buffer: &LogBuffer) -> impl tracing::Subscriber + Send + Sync + 'static {
+        let buffer = std::sync::Arc::clone(&buffer.0);
+        tracing_subscriber::fmt()
+            .json()
+            .event_format(scope_json_format())
+            .with_writer(move || LogWriter(std::sync::Arc::clone(&buffer)))
+            .with_max_level(tracing::Level::TRACE)
+            .finish()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn scope_fields_are_flattened_at_top_level_in_json_logs() {
+        let buffer = LogBuffer::default();
+        let _guard = tracing::subscriber::set_default(test_subscriber(&buffer));
+
+        let scope = crate::request_scope::RequestScope::http(Some("req-json"), "203.0.113.7");
+        scope.annotate_athlete("i42");
+        scope.annotate_tool("scope_tool");
+        scope.annotate_session("sess-1");
+        scope
+            .instrument(async {
+                tracing::info!(tool = "event_tool", outcome = "ok", "tool call started");
+            })
+            .await;
+
+        let line = buffer.single();
+        assert_eq!(line["level"], "INFO");
+        assert_eq!(line["message"], "tool call started");
+        assert_eq!(line["outcome"], "ok");
+        assert_eq!(line["request_id"], "req-json");
+        assert_eq!(line["client_ip"], "203.0.113.7");
+        assert_eq!(line["surface"], "http");
+        assert_eq!(line["athlete_id"], "i42");
+        assert_eq!(line["tool"], "event_tool");
+        assert_eq!(line["session_id"], "sess-1");
+        assert_eq!(line["spans"][0]["name"], "request_scope");
+        assert_eq!(line["spans"][0]["tool"], "scope_tool");
+        assert_eq!(line["span"]["name"], "request_scope");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn nested_spans_keep_scope_fields_flattened_and_span_list_intact() {
+        let buffer = LogBuffer::default();
+        let _guard = tracing::subscriber::set_default(test_subscriber(&buffer));
+
+        let scope = crate::request_scope::RequestScope::http(Some("req-nested"), "127.0.0.1");
+        scope
+            .instrument(async {
+                let child = tracing::info_span!("intent_dispatch", intent = "track_progress");
+                child.in_scope(|| {
+                    tracing::warn!(error_kind = "upstream", "intent failed");
+                });
+            })
+            .await;
+
+        let line = buffer.single();
+        assert_eq!(line["level"], "WARN");
+        assert_eq!(line["request_id"], "req-nested");
+        assert_eq!(line["client_ip"], "127.0.0.1");
+        assert_eq!(line["surface"], "http");
+        assert_eq!(line["spans"][0]["name"], "request_scope");
+        assert_eq!(line["spans"][1]["name"], "intent_dispatch");
+        assert_eq!(line["spans"][1]["intent"], "track_progress");
+        assert_eq!(line["span"]["name"], "intent_dispatch");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn events_outside_scope_keep_plain_json_shape() {
+        let buffer = LogBuffer::default();
+        let _guard = tracing::subscriber::set_default(test_subscriber(&buffer));
+
+        tracing::info!(outcome = "ok", "standalone event");
+
+        let line = buffer.single();
+        assert_eq!(line["message"], "standalone event");
+        assert_eq!(line["outcome"], "ok");
+        assert!(line.get("request_id").is_none());
+        assert!(line.get("spans").is_none());
+        assert!(line.get("span").is_none());
     }
 }

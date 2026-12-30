@@ -263,7 +263,7 @@ pub(crate) async fn resolve_single_activity(
         tracing::debug!(
             "Activity: id={}, name={}, date={}",
             a.id,
-            a.name.as_deref().unwrap_or("N/A"),
+            crate::safe_log_text::free_text(a.name.as_deref().unwrap_or("N/A")),
             a.start_date_local
         );
     }
@@ -327,7 +327,7 @@ fn select_single_activity(
         });
         tracing::debug!(
             "After description filter '{}': {} activities remain",
-            desc,
+            crate::safe_log_text::free_text(desc),
             matching.len()
         );
     }

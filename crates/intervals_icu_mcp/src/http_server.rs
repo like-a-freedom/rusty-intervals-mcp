@@ -534,7 +534,9 @@ where
         let response = governor_response(err);
         if response.status() == axum::http::StatusCode::TOO_MANY_REQUESTS {
             metrics::record_rate_limited("mcp");
-            tracing::warn!(wait_time = ?response.headers().get(axum::http::header::RETRY_AFTER), "MCP rate limit exceeded");
+            crate::boundary_events::mcp_rate_limited(
+                response.headers().get(axum::http::header::RETRY_AFTER),
+            );
         }
         response
     });
@@ -1051,6 +1053,87 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), 404);
+    }
+
+    #[tokio::test]
+    async fn request_id_middleware_echoes_adopted_or_generated_id_and_correlates_access_log() {
+        use crate::test_support::logging::{LogCapture, request_scope_span};
+
+        let logs = LogCapture::new();
+        let _guard = logs.install();
+
+        let addr = spawn_app(build_test_app("")).await;
+        let client = no_redirect_client();
+
+        let inbound = "req-abc_123.9";
+        let resp = client
+            .get(format!("http://{addr}/correlation-probe-missing-route"))
+            .header("x-request-id", inbound)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 404);
+        assert_eq!(
+            resp.headers()
+                .get("x-request-id")
+                .and_then(|value| value.to_str().ok()),
+            Some(inbound),
+            "well-formed inbound request id must be echoed"
+        );
+
+        let resp = client
+            .get(format!("http://{addr}/correlation-probe-missing-route"))
+            .header("x-request-id", "bad id!")
+            .send()
+            .await
+            .unwrap();
+        let generated = resp
+            .headers()
+            .get("x-request-id")
+            .and_then(|value| value.to_str().ok())
+            .expect("x-request-id header present")
+            .to_owned();
+        assert_eq!(generated.len(), 32);
+        assert!(
+            generated.chars().all(|c| c.is_ascii_hexdigit()),
+            "fallback id must be hex: {generated}"
+        );
+        assert_ne!(generated, "bad id!");
+
+        let resp = client
+            .get(format!("http://{addr}/health"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let health_id = resp
+            .headers()
+            .get("x-request-id")
+            .and_then(|value| value.to_str().ok())
+            .expect("health response carries request id");
+        assert_eq!(health_id.len(), 32);
+
+        let access = logs
+            .events()
+            .into_iter()
+            .find(|event| {
+                event.get("message").and_then(|value| value.as_str())
+                    == Some("http request completed")
+                    && request_scope_span(event)
+                        .and_then(|span| span.get("request_id"))
+                        .and_then(|value| value.as_str())
+                        == Some(inbound)
+            })
+            .expect("the 404 access event must be logged inside the inbound request scope");
+        let scope = request_scope_span(&access).expect("access event carries request_scope span");
+        assert_eq!(scope["surface"], "http");
+        assert!(
+            scope
+                .get("client_ip")
+                .and_then(|value| value.as_str())
+                .is_some(),
+            "http scope records client_ip"
+        );
     }
 
     #[tokio::test]

@@ -31,7 +31,7 @@ pub(super) async fn modify_training_with_context(
             .retain(|event| ModifyTrainingHandler::event_matches_description(event, description));
         tracing::debug!(
             "After description filter '{}': {} events remain",
-            description,
+            crate::safe_log_text::free_text(description),
             matching.len()
         );
     }

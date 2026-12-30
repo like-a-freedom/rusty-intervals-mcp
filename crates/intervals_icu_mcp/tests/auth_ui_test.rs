@@ -368,10 +368,8 @@ fn test_ui_error_copy_is_human_readable() {
         !src.contains("Token+generation+failed"),
         "the internal error must not be interpolated into the URL"
     );
-    assert!(
-        src.contains(r#"tracing::warn!(%e, "token generation failed in UI")"#),
-        "the internal error belongs in the log, not the page"
-    );
+    // The internal-error log event itself is asserted behaviorally in
+    // `boundary_events` unit tests and `auth_endpoint_emits_classified_warn_event`.
 
     // Every user-facing error must read as a sentence, not a slug.
     for copy in [
@@ -929,4 +927,61 @@ fn test_token_success_renders_token_and_copy_control() {
     }
     assert!(body.contains(r#"href="/intervals/ui""#));
     assert!(body.contains(r#"href="/intervals/ui/tokens""#));
+}
+
+#[tokio::test]
+async fn auth_endpoint_emits_classified_warn_event() {
+    use intervals_icu_mcp::test_support::logging::LogCapture;
+
+    let logs = LogCapture::new();
+    let _guard = logs.install();
+
+    let secret = b"test_secret_key_for_jwt_signing_12345678901234567890123456789012";
+    let jwt_manager = Arc::new(auth::JwtManager::new(secret, [0u8; 32]));
+    let state = Arc::new(AppState {
+        jwt_manager,
+        jwt_ttl_seconds: 3600,
+        // Closed local port: credential validation fails fast without network.
+        base_url: "http://127.0.0.1:1".to_string(),
+        tokens: TokenRegistry::in_memory(),
+    });
+
+    let app = Router::new()
+        .route("/auth", post(auth::auth_endpoint))
+        .with_state(state);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    let resp = client
+        .post(format!("http://{addr}/auth"))
+        .json(&serde_json::json!({
+            "athlete_id": "i-auth-probe",
+            "api_key": "bad-key"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let event = logs
+        .find_by_message("Invalid credentials at /auth")
+        .expect("invalid-credentials boundary event must be captured");
+    assert_eq!(event["level"], "WARN");
+    assert_eq!(event["athlete_id"], "i-auth-probe");
+    assert!(
+        event
+            .get("error")
+            .and_then(|value| value.as_str())
+            .is_some(),
+        "the internal error must be carried in the structured error field"
+    );
 }

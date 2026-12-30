@@ -24,7 +24,6 @@ use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::HashSet;
-use std::net::SocketAddr;
 use std::sync::Arc;
 use thiserror::Error;
 use uuid::Uuid;
@@ -534,17 +533,11 @@ impl IntoResponse for AuthError {
 /// POST /auth - get JWT token
 pub async fn auth_endpoint(
     State(state): State<Arc<AppState>>,
-    axum::extract::ConnectInfo(client_addr): axum::extract::ConnectInfo<SocketAddr>,
-    request_id: Option<axum::Extension<crate::RequestId>>,
-    client_ip_ext: Option<axum::Extension<crate::ClientIp>>,
     Json(req): Json<AuthRequest>,
 ) -> Result<Json<AuthResponse>, AuthError> {
-    let client_ip = client_ip_ext
-        .map(|axum::Extension(ip)| ip.0)
-        .unwrap_or_else(|| client_addr.to_string());
-    let request_id = request_id
-        .map(|axum::Extension(id)| id.0)
-        .unwrap_or_else(|| "unknown".to_string());
+    if let Some(scope) = crate::request_scope::RequestScope::current() {
+        scope.annotate_athlete(&req.athlete_id);
+    }
 
     // Validate credentials against intervals.icu API
     let client = intervals_icu_client::http_client::ReqwestIntervalsClient::new(
@@ -553,24 +546,13 @@ pub async fn auth_endpoint(
         SecretString::new(req.api_key.clone().into()),
     )
     .map_err(|e| {
-        tracing::warn!(
-            client_ip = %client_ip,
-            athlete_id = %req.athlete_id,
-            error = %e,
-            "Failed to create client at /auth"
-        );
+        crate::boundary_events::auth_client_creation_failed(&req.athlete_id, &e);
         AuthError::ServerConfig
     })?;
 
     // Simple validation call - get_athlete_profile
     client.get_athlete_profile().await.map_err(|e| {
-        tracing::warn!(
-            client_ip = %client_ip,
-            request_id = %request_id,
-            athlete_id = %req.athlete_id,
-            error = %e,
-            "Invalid credentials at /auth"
-        );
+        crate::boundary_events::auth_invalid_credentials(&req.athlete_id, &e);
         AuthError::InvalidCredentials
     })?;
 
@@ -582,13 +564,7 @@ pub async fn auth_endpoint(
     // Record token issuance metric
     metrics::record_token_issued();
 
-    tracing::info!(
-        client_ip = %client_ip,
-        request_id = %request_id,
-        athlete_id = %req.athlete_id,
-        jti = %issued.jti,
-        "Issued JWT token"
-    );
+    crate::boundary_events::auth_token_issued(&req.athlete_id, &issued.jti);
 
     Ok(Json(AuthResponse {
         token: issued.token,
@@ -603,35 +579,18 @@ pub async fn auth_middleware(
     mut request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    use axum::extract::ConnectInfo;
     use axum::http::header::AUTHORIZATION;
-    use std::net::SocketAddr;
 
     let auth_header = request
         .headers()
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "));
-
-    // Real client IP resolved by the outer middleware; the socket peer is
-    // only reachable when the middleware is bypassed (e.g. direct calls).
-    let client_ip = request
+    let scope = request
         .extensions()
-        .get::<crate::ClientIp>()
-        .map(|ip| ip.0.clone())
-        .or_else(|| {
-            request
-                .extensions()
-                .get::<ConnectInfo<SocketAddr>>()
-                .map(|ci| ci.0.to_string())
-        })
-        .unwrap_or_else(|| "unknown".to_string());
-    // Correlation id assigned/upstream by the outer request-id middleware.
-    let request_id = request
-        .extensions()
-        .get::<crate::RequestId>()
-        .map(|id| id.0.clone())
-        .unwrap_or_else(|| "unknown".to_string());
+        .get::<crate::request_scope::RequestScope>()
+        .cloned()
+        .or_else(crate::request_scope::RequestScope::current);
 
     let credentials = if let Some(token) = auth_header {
         match app_state.authenticate(token).await {
@@ -644,6 +603,9 @@ pub async fn auth_middleware(
                 // Attribute the rejection when the token is authentic but
                 // expired/revoked, so operators can tell whose token it was.
                 let athlete_id = app_state.jwt_manager.identify_rejected_token(token);
+                if let (Some(scope), Some(athlete_id)) = (&scope, athlete_id.as_deref()) {
+                    scope.annotate_athlete(athlete_id);
+                }
                 let status = match &e {
                     AuthError::TokenExpired => "expired",
                     AuthError::TokenRevoked => "revoked",
@@ -655,14 +617,7 @@ pub async fn auth_middleware(
                 } else {
                     StatusCode::UNAUTHORIZED
                 };
-                tracing::warn!(
-                    client_ip = %client_ip,
-                    request_id = %request_id,
-                    athlete_id = athlete_id.as_deref().unwrap_or("unknown"),
-                    error_kind = status,
-                    error = %e,
-                    "Failed JWT verification"
-                );
+                crate::boundary_events::auth_token_rejected(athlete_id.as_deref(), status, &e);
                 metrics::record_token_verification(status);
                 if response_status == StatusCode::UNAUTHORIZED {
                     metrics::record_auth_failure("invalid_token");
@@ -671,16 +626,16 @@ pub async fn auth_middleware(
             }
         }
     } else {
-        tracing::warn!(
-            client_ip = %client_ip,
-            request_id = %request_id,
-            "Missing Authorization header"
-        );
+        crate::boundary_events::auth_missing_header();
         // Record failed verification (missing token)
         metrics::record_token_verification("invalid");
         metrics::record_auth_failure("missing_token");
         return Err(StatusCode::UNAUTHORIZED);
     };
+
+    if let Some(scope) = &scope {
+        scope.annotate_athlete(&credentials.athlete_id);
+    }
 
     // Per-request routine already covered by the access log; keep it quiet.
     tracing::debug!(athlete_id = %credentials.athlete_id, "Authenticated request");
@@ -1409,14 +1364,7 @@ mod tests {
 
         // Use wiremock or mock to test this properly
         // For now, test that it returns the right error type
-        let result = auth_endpoint(
-            State(state),
-            axum::extract::ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 8080))),
-            None,
-            None,
-            Json(req),
-        )
-        .await;
+        let result = auth_endpoint(State(state), Json(req)).await;
 
         std::assert_matches!(result, Err(AuthError::InvalidCredentials));
     }

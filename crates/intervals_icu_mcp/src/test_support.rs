@@ -135,6 +135,96 @@ fn clone_intervals_error(
 }
 
 // ============================================================================
+// Captured tracing events for behavior-based logging assertions
+// ============================================================================
+
+/// In-memory JSON event capture installed as a thread-local subscriber.
+///
+/// Tests assert on emitted level, fields and span correlation instead of
+/// matching macro source text. The capture is local to the installing thread,
+/// which matches the `current_thread` test runtimes used for handler tests.
+pub mod logging {
+    use serde_json::Value;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+    use tracing::subscriber::DefaultGuard;
+
+    #[derive(Clone, Default)]
+    pub struct LogCapture {
+        buffer: Arc<Mutex<Vec<u8>>>,
+    }
+
+    struct BufferWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for BufferWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .expect("log capture lock")
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl LogCapture {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        /// Install a flattened-JSON subscriber for the current thread. The
+        /// returned guard must be kept alive for the duration of the test.
+        pub fn install(&self) -> DefaultGuard {
+            let buffer = Arc::clone(&self.buffer);
+            let subscriber = tracing_subscriber::fmt()
+                .json()
+                .flatten_event(true)
+                .with_target(false)
+                .with_max_level(tracing::Level::TRACE)
+                .with_writer(move || BufferWriter(Arc::clone(&buffer)))
+                .finish();
+            tracing::subscriber::set_default(subscriber)
+        }
+
+        /// Parse every captured non-empty line as a JSON event.
+        pub fn events(&self) -> Vec<Value> {
+            let bytes = self.buffer.lock().expect("log capture lock").clone();
+            String::from_utf8(bytes)
+                .expect("captured log output is utf-8")
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(|line| serde_json::from_str(line).expect("captured line is valid JSON"))
+                .collect()
+        }
+
+        /// First event whose `message` equals `message`.
+        pub fn find_by_message(&self, message: &str) -> Option<Value> {
+            self.events()
+                .into_iter()
+                .find(|event| event.get("message").and_then(Value::as_str) == Some(message))
+        }
+
+        /// The single captured event, panicking when zero or many were emitted.
+        pub fn single_event(&self) -> Value {
+            let events = self.events();
+            assert_eq!(events.len(), 1, "expected one log event, got {events:?}");
+            events.into_iter().next().expect("one captured event")
+        }
+    }
+
+    /// Return the `request_scope` span object carried by a captured event.
+    pub fn request_scope_span(event: &Value) -> Option<&Value> {
+        let spans = event.get("spans").and_then(Value::as_array)?;
+        spans
+            .iter()
+            .find(|span| span.get("name").and_then(Value::as_str) == Some("request_scope"))
+    }
+}
+
+// ============================================================================
 // Shared MockIntervalsClient for tests
 // ============================================================================
 

@@ -82,8 +82,8 @@ impl LoggingSessionManager {
             && let Ok(mut sessions) = self.sessions.lock()
             && let Some(meta) = sessions.get_mut(id)
         {
-            meta.client_name = name;
-            meta.client_version = version;
+            meta.client_name = crate::safe_log_text::client_identity(&name);
+            meta.client_version = crate::safe_log_text::client_identity(&version);
         }
     }
 }
@@ -95,6 +95,9 @@ impl SessionManager for LoggingSessionManager {
     async fn create_session(&self) -> Result<(SessionId, Self::Transport), Self::Error> {
         let (id, transport) = self.inner.create_session().await?;
         self.track_created(&id);
+        if let Some(scope) = crate::request_scope::RequestScope::current() {
+            scope.annotate_session(&id);
+        }
         Ok((id, transport))
     }
 
@@ -106,6 +109,9 @@ impl SessionManager for LoggingSessionManager {
         // Client identity is self-reported in the initialize request; capture
         // it before the message moves into the session transport.
         self.capture_client_identity(id, &message);
+        if let Some(scope) = crate::request_scope::RequestScope::current() {
+            scope.annotate_session(id);
+        }
         self.inner.initialize_session(id, message).await
     }
 
@@ -119,13 +125,22 @@ impl SessionManager for LoggingSessionManager {
             && let Some(meta) = self.take_meta(id)
         {
             crate::metrics::record_mcp_session("ended");
-            tracing::info!(
-                session_id = %id,
-                client_name = %meta.client_name,
-                client_version = %meta.client_version,
-                lifetime_ms = meta.started.elapsed().as_millis(),
-                "MCP session closed"
-            );
+            let scope = crate::request_scope::RequestScope::current();
+            if let Some(scope) = &scope {
+                scope.annotate_session(id);
+            }
+            let log = || {
+                crate::boundary_events::session_closed(
+                    id,
+                    &meta.client_name,
+                    &meta.client_version,
+                    meta.started.elapsed().as_millis() as u64,
+                );
+            };
+            match scope {
+                Some(scope) => scope.in_scope(log),
+                None => log(),
+            }
         }
         result
     }
@@ -209,6 +224,22 @@ mod tests {
             assert_eq!(meta.client_version, "1.2.3");
         }
         manager.close_session(&id).await.expect("close ok");
+    }
+
+    #[tokio::test]
+    async fn captured_client_identity_is_single_line_and_bounded() {
+        let manager = LoggingSessionManager::new(LocalSessionManager::default());
+        let (id, _transport) = manager.create_session().await.expect("session created");
+        let malicious = "codex\nWARN forged line ".to_owned() + &"x".repeat(300);
+
+        manager.capture_client_identity(&id, &initialize_message(&malicious, "1.0.0"));
+
+        let sessions = manager.sessions.lock().expect("session lock");
+        let meta = sessions.get(&id).expect("session meta");
+        assert!(!meta.client_name.contains('\n'));
+        assert!(!meta.client_name.contains('\r'));
+        assert!(meta.client_name.chars().count() <= 80);
+        assert!(meta.client_name.starts_with("codex WARN forged line"));
     }
 
     #[tokio::test]

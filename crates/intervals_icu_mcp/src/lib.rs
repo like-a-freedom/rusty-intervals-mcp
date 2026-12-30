@@ -60,10 +60,13 @@ pub mod token_registry;
 // Infrastructure modules: kept private at the crate root, with the
 // previously root-level public items re-exported below so existing
 // `intervals_icu_mcp::…` paths stay stable.
+mod boundary_events;
 mod http_middleware;
 mod http_server;
 mod observability;
+mod request_scope;
 mod resource_descriptors;
+mod safe_log_text;
 mod skills;
 
 pub use http_middleware::{ClientIp, RequestId};
@@ -316,13 +319,69 @@ impl IntervalsMcpHandler {
             .map(|request_id| request_id.0.clone())
     }
 
+    /// Reuse the HTTP request scope attached by the outer middleware, rebuild
+    /// one from transport parts when middleware was bypassed, or open a fresh
+    /// per-request scope for STDIO calls.
+    fn request_scope(&self, extensions: &rmcp::model::Extensions) -> request_scope::RequestScope {
+        if let Some(parts) = Self::request_parts(extensions) {
+            if let Some(scope) = parts.extensions.get::<request_scope::RequestScope>() {
+                return scope.clone();
+            }
+            let request_id = Self::request_request_id(extensions);
+            let client_ip = parts
+                .extensions
+                .get::<ClientIp>()
+                .map(|ip| ip.0.as_str())
+                .unwrap_or("unknown");
+            return request_scope::RequestScope::http(request_id.as_deref(), client_ip);
+        }
+        request_scope::RequestScope::current().unwrap_or_else(request_scope::RequestScope::stdio)
+    }
+
+    fn annotate_request_identity(
+        &self,
+        scope: &request_scope::RequestScope,
+        extensions: &rmcp::model::Extensions,
+    ) {
+        if let Some(athlete_id) = Self::request_credentials(extensions)
+            .map(|credentials| credentials.athlete_id)
+            .or_else(|| {
+                self.stdio_scope
+                    .as_ref()
+                    .map(|stdio| stdio.athlete_id.clone())
+            })
+        {
+            scope.annotate_athlete(&athlete_id);
+        }
+    }
+
+    /// Resolve the per-request correlation scope, attach the authenticated
+    /// identity (and optional tool name), and return it so the handler can
+    /// instrument its execution future.
+    fn begin_request_scope(
+        &self,
+        extensions: &rmcp::model::Extensions,
+        tool: Option<&str>,
+    ) -> request_scope::RequestScope {
+        let scope = self.request_scope(extensions);
+        self.annotate_request_identity(&scope, extensions);
+        if let Some(tool) = tool {
+            scope.annotate_tool(tool);
+        }
+        scope
+    }
+
     /// Client identity from either per-request `2026-07-28` `_meta` or the
     /// legacy `initialize` handshake (`clientInfo`).
     fn request_client(context: &RequestContext<RoleServer>) -> (String, String) {
-        context
+        let (name, version) = context
             .client_info()
             .map(|info| (info.name, info.version))
-            .unwrap_or_else(|| ("unknown".to_string(), "unknown".to_string()))
+            .unwrap_or_else(|| ("unknown".to_string(), "unknown".to_string()));
+        (
+            crate::safe_log_text::client_identity(&name),
+            crate::safe_log_text::client_identity(&version),
+        )
     }
 
     #[must_use]
@@ -443,7 +502,6 @@ impl IntervalsMcpHandler {
         args: rmcp::model::JsonObject,
         context: &RequestContext<RoleServer>,
         athlete_id: Option<&str>,
-        request_id: Option<&str>,
         client_name: &str,
         client_version: &str,
         started: std::time::Instant,
@@ -468,17 +526,15 @@ impl IntervalsMcpHandler {
                 let elapsed = started.elapsed();
                 metrics::record_raw_query(tool_name, "registry_unavailable");
                 metrics::record_tool_call(tool_name, false, elapsed.as_secs_f64());
-                tracing::warn!(
-                    athlete_id = athlete_id.unwrap_or("unknown"),
-                    client_name = %client_name,
-                    client_version = %client_version,
-                    tool = %tool_name,
-                    request_id = request_id.unwrap_or("unknown"),
-                    outcome = "registry_unavailable",
-                    latency_ms = elapsed.as_millis(),
-                    error = ?err,
-                    "raw query registry load failed"
-                );
+                boundary_events::RawQueryAudit {
+                    tool: tool_name,
+                    athlete_id: athlete_id.unwrap_or("unknown"),
+                    client_name,
+                    client_version,
+                    latency_ms: elapsed.as_millis() as u64,
+                    outcome: boundary_events::RawQueryOutcome::RegistryUnavailable { error: &err },
+                }
+                .emit();
                 return Err(err);
             }
         };
@@ -495,7 +551,7 @@ impl IntervalsMcpHandler {
                     Some(args),
                 );
                 let elapsed = started.elapsed();
-                let latency_ms = elapsed.as_millis();
+                let latency_ms = elapsed.as_millis() as u64;
                 match result {
                     Ok(response) => {
                         let (is_error, response_bytes) = match &response {
@@ -512,35 +568,37 @@ impl IntervalsMcpHandler {
                             outcome == "success",
                             elapsed.as_secs_f64(),
                         );
-                        tracing::info!(
-                            athlete_id = athlete_id.unwrap_or("unknown"),
-                            client_name = %client_name,
-                            client_version = %client_version,
-                            tool = %tool_name,
-                            spec_source = spec_source.as_str(),
-                            request_id = request_id.unwrap_or("unknown"),
-                            outcome,
+                        boundary_events::RawQueryAudit {
+                            tool: tool_name,
+                            athlete_id: athlete_id.unwrap_or("unknown"),
+                            client_name,
+                            client_version,
                             latency_ms,
-                            response_bytes,
-                            "raw query tool completed"
-                        );
+                            outcome: boundary_events::RawQueryOutcome::DiscoverCompleted {
+                                spec_source: spec_source.as_str(),
+                                outcome,
+                                response_bytes,
+                            },
+                        }
+                        .emit();
                         Ok(response)
                     }
                     Err(err) => {
                         metrics::record_raw_query(tool_name, "validation_error");
                         metrics::record_tool_call(tool_name, false, elapsed.as_secs_f64());
-                        tracing::warn!(
-                            athlete_id = athlete_id.unwrap_or("unknown"),
-                            client_name = %client_name,
-                            client_version = %client_version,
-                            tool = %tool_name,
-                            spec_source = spec_source.as_str(),
-                            request_id = request_id.unwrap_or("unknown"),
-                            outcome = "validation_error",
+                        boundary_events::RawQueryAudit {
+                            tool: tool_name,
+                            athlete_id: athlete_id.unwrap_or("unknown"),
+                            client_name,
+                            client_version,
                             latency_ms,
-                            error = ?err,
-                            "raw query tool failed"
-                        );
+                            outcome: boundary_events::RawQueryOutcome::DiscoverFailed {
+                                spec_source: spec_source.as_str(),
+                                outcome: "validation_error",
+                                error: &err,
+                            },
+                        }
+                        .emit();
                         raw_execution_error(err)
                     }
                 }
@@ -565,7 +623,7 @@ impl IntervalsMcpHandler {
                         .await;
                 }
                 let elapsed = started.elapsed();
-                let latency_ms = elapsed.as_millis();
+                let latency_ms = elapsed.as_millis() as u64;
                 match result {
                     Ok((response, telemetry)) => {
                         let outcome = telemetry.outcome.as_str();
@@ -573,37 +631,22 @@ impl IntervalsMcpHandler {
                             telemetry.outcome == dynamic::raw_query::RawQueryOutcome::Success;
                         metrics::record_raw_query(tool_name, outcome);
                         metrics::record_tool_call(tool_name, success, elapsed.as_secs_f64());
-                        if success && latency_ms < SLOW_TOOL_CALL_MS {
-                            tracing::info!(
-                                athlete_id = athlete_id.unwrap_or("unknown"),
-                                client_name = %client_name,
-                                client_version = %client_version,
-                                tool = %tool_name,
-                                operation_id = %telemetry.operation_id,
-                                spec_source = telemetry.spec_source.as_str(),
-                                request_id = request_id.unwrap_or("unknown"),
+                        boundary_events::RawQueryAudit {
+                            tool: tool_name,
+                            athlete_id: athlete_id.unwrap_or("unknown"),
+                            client_name,
+                            client_version,
+                            latency_ms,
+                            outcome: boundary_events::RawQueryOutcome::QueryCompleted {
+                                spec_source: telemetry.spec_source.as_str(),
                                 outcome,
-                                latency_ms,
-                                response_bytes = telemetry.response_bytes,
-                                redacted_count = telemetry.redacted_count,
-                                "raw query tool completed"
-                            );
-                        } else {
-                            tracing::warn!(
-                                athlete_id = athlete_id.unwrap_or("unknown"),
-                                client_name = %client_name,
-                                client_version = %client_version,
-                                tool = %tool_name,
-                                operation_id = %telemetry.operation_id,
-                                spec_source = telemetry.spec_source.as_str(),
-                                request_id = request_id.unwrap_or("unknown"),
-                                outcome,
-                                latency_ms,
-                                response_bytes = telemetry.response_bytes,
-                                redacted_count = telemetry.redacted_count,
-                                "raw query tool completed"
-                            );
+                                operation_id: &telemetry.operation_id,
+                                response_bytes: telemetry.response_bytes,
+                                redacted_count: telemetry.redacted_count,
+                                successful: success,
+                            },
                         }
+                        .emit();
                         Ok(response)
                     }
                     Err(err) => {
@@ -614,18 +657,19 @@ impl IntervalsMcpHandler {
                         };
                         metrics::record_raw_query(tool_name, outcome);
                         metrics::record_tool_call(tool_name, false, elapsed.as_secs_f64());
-                        tracing::warn!(
-                            athlete_id = athlete_id.unwrap_or("unknown"),
-                            client_name = %client_name,
-                            client_version = %client_version,
-                            tool = %tool_name,
-                            spec_source = spec_source.as_str(),
-                            request_id = request_id.unwrap_or("unknown"),
-                            outcome,
+                        boundary_events::RawQueryAudit {
+                            tool: tool_name,
+                            athlete_id: athlete_id.unwrap_or("unknown"),
+                            client_name,
+                            client_version,
                             latency_ms,
-                            error = ?err,
-                            "raw query tool failed"
-                        );
+                            outcome: boundary_events::RawQueryOutcome::QueryFailed {
+                                spec_source: spec_source.as_str(),
+                                outcome,
+                                error: &err,
+                            },
+                        }
+                        .emit();
                         raw_execution_error(err)
                     }
                 }
@@ -634,6 +678,170 @@ impl IntervalsMcpHandler {
                 format!("Unknown intent '{tool_name}'"),
                 None,
             )),
+        }
+    }
+    async fn call_tool_in_scope(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        metrics::record_mcp_method_call("tools/call");
+        let request_athlete_id =
+            Self::request_credentials(&context.extensions).map(|c| c.athlete_id);
+        let athlete_id = request_athlete_id.clone().or_else(|| {
+            self.stdio_scope
+                .as_ref()
+                .map(|scope| scope.athlete_id.clone())
+        });
+        let (client_name, client_version) = Self::request_client(&context);
+        let started = std::time::Instant::now();
+
+        let intent_name = request.name.as_ref();
+        let args: rmcp::model::JsonObject = request.arguments.unwrap_or_default();
+
+        if read_only_query_enabled()
+            && matches!(intent_name, "discover_raw_data" | "query_raw_data")
+        {
+            return tokio::select! {
+                biased;
+                () = context.ct.cancelled() => Err(ErrorData::internal_error(
+                    format!("Request cancelled: raw query '{intent_name}'"),
+                    None,
+                )),
+                res = self.call_raw_query_tool(
+                    intent_name,
+                    args,
+                    &context,
+                    athlete_id.as_deref(),
+                    &client_name,
+                    &client_version,
+                    started,
+                ) => res,
+            };
+        }
+
+        let client_for_request = self.client_for_extensions(&context.extensions);
+        if request_athlete_id.is_some() && client_for_request.is_none() {
+            return Err(ErrorData::internal_error(
+                "failed to create request client",
+                None,
+            ));
+        }
+
+        let (exec_ctx, cancel_bridge_task) = execution_context_from_request(&context);
+
+        // Route through the curated intent layer. Individual dynamic OpenAPI operations
+        // are private implementation capabilities, never MCP tool names.
+        let intent_result = match &client_for_request {
+            Some(client) => {
+                let base_url = Self::request_base_url(&context.extensions)
+                    .unwrap_or_else(|| "https://intervals.icu".to_string());
+                let owner = Self::request_parts(&context.extensions)
+                    .and_then(|parts| parts.extensions.get::<auth::IdempotencyOwner>())
+                    .ok_or_else(|| {
+                        cancel_bridge_task.abort();
+                        ErrorData::internal_error("missing authenticated identity", None)
+                    })?;
+                self.intent_router
+                    .route_with_client_and_context(
+                        client.clone(),
+                        intent_name,
+                        serde_json::Value::Object(args.clone()),
+                        intents::router::RouteScope {
+                            athlete_id: athlete_id.as_deref(),
+                            base_url: Some(&base_url),
+                            owner: Some(&owner.0),
+                        },
+                        &exec_ctx,
+                    )
+                    .await
+            }
+            None => {
+                self.intent_router
+                    .route_with_context(
+                        intent_name,
+                        serde_json::Value::Object(args.clone()),
+                        athlete_id.as_deref(),
+                        self.stdio_scope
+                            .as_ref()
+                            .map(|scope| scope.base_url.as_str()),
+                        None,
+                        &exec_ctx,
+                    )
+                    .await
+            }
+        };
+        cancel_bridge_task.abort();
+
+        // Business audit event: who ran which tool, from which client, with
+        // what outcome, latency and response budget.
+        let latency_ms = started.elapsed().as_millis() as u64;
+        let athlete_label = athlete_id.as_deref().unwrap_or("unknown");
+        match intent_result {
+            Ok(output) => {
+                let result = match intent_output_to_call_tool_result_with_fallback(
+                    &output,
+                    include_text_fallback_enabled(),
+                ) {
+                    Ok(result) => result,
+                    Err(e) => {
+                        boundary_events::ToolCallAudit {
+                            tool: intent_name,
+                            athlete_id: athlete_label,
+                            client_name: &client_name,
+                            client_version: &client_version,
+                            latency_ms,
+                            outcome: boundary_events::ToolCallOutcome::SerializationFailed {
+                                error: &e,
+                            },
+                        }
+                        .emit();
+                        return Err(ErrorData::internal_error(e.to_string(), None));
+                    }
+                };
+                let response_bytes = intents::types::structured_response_bytes(&result);
+                if boundary_events::tool_call_is_slow(latency_ms) {
+                    boundary_events::ToolCallAudit {
+                        tool: intent_name,
+                        athlete_id: athlete_label,
+                        client_name: &client_name,
+                        client_version: &client_version,
+                        latency_ms,
+                        outcome: boundary_events::ToolCallOutcome::Slow { response_bytes },
+                    }
+                    .emit();
+                } else {
+                    boundary_events::ToolCallAudit {
+                        tool: intent_name,
+                        athlete_id: athlete_label,
+                        client_name: &client_name,
+                        client_version: &client_version,
+                        latency_ms,
+                        outcome: boundary_events::ToolCallOutcome::Completed { response_bytes },
+                    }
+                    .emit();
+                }
+                Ok(CallToolResponse::from(result))
+            }
+            Err(e) => {
+                boundary_events::ToolCallAudit {
+                    tool: intent_name,
+                    athlete_id: athlete_label,
+                    client_name: &client_name,
+                    client_version: &client_version,
+                    latency_ms,
+                    outcome: boundary_events::ToolCallOutcome::Failed {
+                        error_kind: e.kind(),
+                        error: &e,
+                    },
+                }
+                .emit();
+                if let Some(tool_err) = intent_error_to_call_tool_result(&e) {
+                    Ok(CallToolResponse::from(tool_err))
+                } else {
+                    Err(intent_error_to_error_data(&e))
+                }
+            }
         }
     }
 }
@@ -649,10 +857,6 @@ fn raw_execution_error(err: ErrorData) -> Result<CallToolResponse, ErrorData> {
     }
     Err(err)
 }
-
-/// Latency at which a tool call is reported as `warn "tool call slow"`
-/// instead of the routine `info" completion event.
-const SLOW_TOOL_CALL_MS: u128 = 10_000;
 
 /// Public discovery cache TTL (5 minutes) for static tool/resource lists and
 /// `server/discover` under MCP `2026-07-28+`.
@@ -767,19 +971,24 @@ impl ServerHandler for IntervalsMcpHandler {
         request: rmcp::model::InitializeRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ServerConfig, ErrorData> {
-        metrics::record_mcp_session("started");
-        // Self-reported client identity (codex/claude/zed/...) from clientInfo.
-        tracing::info!(
-            request_id = Self::request_request_id(&context.extensions)
-                .as_deref()
-                .unwrap_or("unknown"),
-            client_name = %request.client_info.name,
-            client_version = %request.client_info.version,
-            "MCP client initialized"
-        );
-        let negotiated = self.negotiate_initialize(&request)?;
-        context.peer.set_peer_info(request);
-        Ok(negotiated)
+        let scope = self.begin_request_scope(&context.extensions, None);
+        scope
+            .instrument(async move {
+                metrics::record_mcp_session("started");
+                // Self-reported client identity (codex/claude/zed/...) from clientInfo.
+                let client_name = crate::safe_log_text::client_identity(&request.client_info.name);
+                let client_version =
+                    crate::safe_log_text::client_identity(&request.client_info.version);
+                tracing::info!(
+                    client_name = %client_name,
+                    client_version = %client_version,
+                    "MCP client initialized"
+                );
+                let negotiated = self.negotiate_initialize(&request)?;
+                context.peer.set_peer_info(request);
+                Ok(negotiated)
+            })
+            .await
     }
 
     async fn discover(
@@ -844,170 +1053,10 @@ impl ServerHandler for IntervalsMcpHandler {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        metrics::record_mcp_method_call("tools/call");
-        let request_athlete_id =
-            Self::request_credentials(&context.extensions).map(|c| c.athlete_id);
-        let athlete_id = request_athlete_id.clone().or_else(|| {
-            self.stdio_scope
-                .as_ref()
-                .map(|scope| scope.athlete_id.clone())
-        });
-        let request_id = Self::request_request_id(&context.extensions);
-        let (client_name, client_version) = Self::request_client(&context);
-        let started = std::time::Instant::now();
-
-        let intent_name = request.name.as_ref();
-        let args: rmcp::model::JsonObject = request.arguments.unwrap_or_default();
-
-        if read_only_query_enabled()
-            && matches!(intent_name, "discover_raw_data" | "query_raw_data")
-        {
-            return tokio::select! {
-                biased;
-                () = context.ct.cancelled() => Err(ErrorData::internal_error(
-                    format!("Request cancelled: raw query '{intent_name}'"),
-                    None,
-                )),
-                res = self.call_raw_query_tool(
-                    intent_name,
-                    args,
-                    &context,
-                    athlete_id.as_deref(),
-                    request_id.as_deref(),
-                    &client_name,
-                    &client_version,
-                    started,
-                ) => res,
-            };
-        }
-
-        let client_for_request = self.client_for_extensions(&context.extensions);
-        if request_athlete_id.is_some() && client_for_request.is_none() {
-            return Err(ErrorData::internal_error(
-                "failed to create request client",
-                None,
-            ));
-        }
-
-        let (exec_ctx, cancel_bridge_task) = execution_context_from_request(&context);
-
-        // Route through the curated intent layer. Individual dynamic OpenAPI operations
-        // are private implementation capabilities, never MCP tool names.
-        let intent_result = match &client_for_request {
-            Some(client) => {
-                let base_url = Self::request_base_url(&context.extensions)
-                    .unwrap_or_else(|| "https://intervals.icu".to_string());
-                let owner = Self::request_parts(&context.extensions)
-                    .and_then(|parts| parts.extensions.get::<auth::IdempotencyOwner>())
-                    .ok_or_else(|| {
-                        cancel_bridge_task.abort();
-                        ErrorData::internal_error("missing authenticated identity", None)
-                    })?;
-                self.intent_router
-                    .route_with_client_and_context(
-                        client.clone(),
-                        intent_name,
-                        serde_json::Value::Object(args.clone()),
-                        intents::router::RouteScope {
-                            athlete_id: athlete_id.as_deref(),
-                            base_url: Some(&base_url),
-                            owner: Some(&owner.0),
-                        },
-                        &exec_ctx,
-                    )
-                    .await
-            }
-            None => {
-                self.intent_router
-                    .route_with_context(
-                        intent_name,
-                        serde_json::Value::Object(args.clone()),
-                        athlete_id.as_deref(),
-                        self.stdio_scope
-                            .as_ref()
-                            .map(|scope| scope.base_url.as_str()),
-                        None,
-                        &exec_ctx,
-                    )
-                    .await
-            }
-        };
-        cancel_bridge_task.abort();
-
-        // Business audit event: who ran which tool, from which client, with
-        // what outcome, latency and response budget.
-        let latency_ms = started.elapsed().as_millis();
-        match intent_result {
-            Ok(output) => {
-                let result = match intent_output_to_call_tool_result_with_fallback(
-                    &output,
-                    include_text_fallback_enabled(),
-                ) {
-                    Ok(result) => result,
-                    Err(e) => {
-                        tracing::warn!(
-                            athlete_id = athlete_id.as_deref().unwrap_or("unknown"),
-                            client_name = %client_name,
-                            client_version = %client_version,
-                            tool = %intent_name,
-                            request_id = request_id.as_deref().unwrap_or("unknown"),
-                            outcome = "error",
-                            error_kind = "serialization",
-                            latency_ms,
-                            error = ?e,
-                            "tool call failed to serialize response"
-                        );
-                        return Err(ErrorData::internal_error(e.to_string(), None));
-                    }
-                };
-                let response_bytes = intents::types::structured_response_bytes(&result);
-                if latency_ms >= SLOW_TOOL_CALL_MS {
-                    tracing::warn!(
-                        athlete_id = athlete_id.as_deref().unwrap_or("unknown"),
-                        client_name = %client_name,
-                        client_version = %client_version,
-                        tool = %intent_name,
-                        request_id = request_id.as_deref().unwrap_or("unknown"),
-                        outcome = "slow",
-                        latency_ms,
-                        response_bytes,
-                        "tool call slow"
-                    );
-                } else {
-                    tracing::info!(
-                        athlete_id = athlete_id.as_deref().unwrap_or("unknown"),
-                        client_name = %client_name,
-                        client_version = %client_version,
-                        tool = %intent_name,
-                        request_id = request_id.as_deref().unwrap_or("unknown"),
-                        outcome = "ok",
-                        latency_ms,
-                        response_bytes,
-                        "tool call completed"
-                    );
-                }
-                Ok(CallToolResponse::from(result))
-            }
-            Err(e) => {
-                tracing::warn!(
-                    athlete_id = athlete_id.as_deref().unwrap_or("unknown"),
-                    client_name = %client_name,
-                    client_version = %client_version,
-                    tool = %intent_name,
-                    request_id = request_id.as_deref().unwrap_or("unknown"),
-                    outcome = "error",
-                    error_kind = e.kind(),
-                    latency_ms,
-                    error = ?e,
-                    "tool call completed"
-                );
-                if let Some(tool_err) = intent_error_to_call_tool_result(&e) {
-                    Ok(CallToolResponse::from(tool_err))
-                } else {
-                    Err(intent_error_to_error_data(&e))
-                }
-            }
-        }
+        let scope = self.begin_request_scope(&context.extensions, Some(request.name.as_ref()));
+        scope
+            .instrument(self.call_tool_in_scope(request, context))
+            .await
     }
 
     fn get_tool(&self, name: &str) -> Option<rmcp::model::Tool> {
@@ -1076,6 +1125,9 @@ impl ServerHandler for IntervalsMcpHandler {
         request: CompleteRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CompleteResult, ErrorData> {
+        let scope = self.begin_request_scope(&context.extensions, None);
+        scope
+            .instrument(async move {
         metrics::record_mcp_method_call("completion/complete");
         match request.r#ref {
             Reference::Prompt(prompt_ref) => {
@@ -1145,6 +1197,8 @@ impl ServerHandler for IntervalsMcpHandler {
                 Ok(CompleteResult::new(info))
             }
         }
+            })
+            .await
     }
 
     async fn list_skills(
@@ -1198,52 +1252,60 @@ impl ServerHandler for IntervalsMcpHandler {
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        metrics::record_mcp_method_call("resources/read");
-        if request.uri.starts_with("skill://") {
-            return skills::read(&request.uri).map(Into::into);
-        }
-        let client = self.resolve_request_client(&context.extensions)?;
+        let scope = self.begin_request_scope(&context.extensions, None);
+        scope
+            .instrument(async move {
+                metrics::record_mcp_method_call("resources/read");
+                if request.uri.starts_with("skill://") {
+                    return skills::read(&request.uri).map(Into::into);
+                }
+                let client = self.resolve_request_client(&context.extensions)?;
 
-        // P4.3 — activity stream resources
-        if request.uri.starts_with("activity://") {
-            let text = domains::resources::resolve_stream_resource_typed(&request.uri, &*client)
-                .await
-                .map_err(|err| match err {
-                    domains::resources::ResourceReadError::NotFound(msg) => {
-                        missing_resource(&request.uri, msg)
-                    }
-                    domains::resources::ResourceReadError::Upstream(msg) => {
-                        ErrorData::internal_error(msg, None)
-                    }
-                })?;
+                // P4.3 — activity stream resources
+                if request.uri.starts_with("activity://") {
+                    let text =
+                        domains::resources::resolve_stream_resource_typed(&request.uri, &*client)
+                            .await
+                            .map_err(|err| match err {
+                                domains::resources::ResourceReadError::NotFound(msg) => {
+                                    missing_resource(&request.uri, msg)
+                                }
+                                domains::resources::ResourceReadError::Upstream(msg) => {
+                                    ErrorData::internal_error(msg, None)
+                                }
+                            })?;
 
-            return Ok(ReadResourceResult::new(vec![
-                ResourceContents::text(text, request.uri).with_mime_type("application/json"),
-            ])
-            .into());
-        }
+                    return Ok(ReadResourceResult::new(vec![
+                        ResourceContents::text(text, request.uri)
+                            .with_mime_type("application/json"),
+                    ])
+                    .into());
+                }
 
-        if request.uri == "intervals-icu://athlete/profile" {
-            let text = domains::resources::build_athlete_profile_text(&*client)
-                .await
-                .map_err(|e| {
-                    if e.is_not_found() {
-                        missing_resource(&request.uri, e.to_string())
-                    } else {
-                        ErrorData::internal_error(e.to_string(), None)
-                    }
-                })?;
+                if request.uri == "intervals-icu://athlete/profile" {
+                    let text = domains::resources::build_athlete_profile_text(&*client)
+                        .await
+                        .map_err(|e| {
+                            if e.is_not_found() {
+                                missing_resource(&request.uri, e.to_string())
+                            } else {
+                                ErrorData::internal_error(e.to_string(), None)
+                            }
+                        })?;
 
-            Ok(ReadResourceResult::new(vec![
-                ResourceContents::text(text, request.uri).with_mime_type("application/json"),
-            ])
-            .into())
-        } else {
-            Err(missing_resource(
-                &request.uri,
-                format!("unknown resource URI: {}", request.uri),
-            ))
-        }
+                    Ok(ReadResourceResult::new(vec![
+                        ResourceContents::text(text, request.uri)
+                            .with_mime_type("application/json"),
+                    ])
+                    .into())
+                } else {
+                    Err(missing_resource(
+                        &request.uri,
+                        format!("unknown resource URI: {}", request.uri),
+                    ))
+                }
+            })
+            .await
     }
 }
 
@@ -1500,6 +1562,70 @@ mod tests {
         assert!(error.message.contains("missing_tool"));
         client.cancel().await.unwrap();
         server.cancel().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn mcp_initialize_and_tool_events_share_request_scope_correlation() {
+        use crate::test_support::logging::{LogCapture, request_scope_span};
+        use crate::test_support::mock::MockIntervalsClient;
+        use rmcp::ServiceExt;
+
+        let logs = LogCapture::new();
+        let _guard = logs.install();
+
+        let handler = IntervalsMcpHandler::new(std::sync::Arc::new(MockIntervalsClient::default()));
+        let (server_io, client_io) = tokio::io::duplex(8192);
+        let (server, client) = tokio::join!(handler.serve(server_io), ().serve(client_io));
+        let server = server.unwrap();
+        let client = client.unwrap();
+
+        client.list_tools(None).await.unwrap();
+        let _ = client
+            .call_tool(rmcp::model::CallToolRequestParams::new(
+                "correlation_probe_unknown_tool",
+            ))
+            .await;
+
+        client.cancel().await.unwrap();
+        server.cancel().await.unwrap();
+
+        let initialize = logs
+            .find_by_message("MCP client initialized")
+            .expect("initialize audit event must be captured");
+        let init_scope = request_scope_span(&initialize)
+            .expect("initialize event must carry the request_scope span");
+        assert_eq!(init_scope["surface"], "stdio");
+        let init_id = init_scope["request_id"]
+            .as_str()
+            .expect("initialize scope request_id");
+        assert_eq!(init_id.len(), 32, "generated id is 32 hex characters");
+        assert!(
+            init_id.chars().all(|c| c.is_ascii_hexdigit()),
+            "request id must be hex: {init_id}"
+        );
+
+        let tool_event = logs
+            .events()
+            .into_iter()
+            .find(|event| {
+                event.get("message").and_then(serde_json::Value::as_str)
+                    == Some("tool call completed")
+                    && event.get("tool").and_then(serde_json::Value::as_str)
+                        == Some("correlation_probe_unknown_tool")
+            })
+            .expect("tool audit event must be captured");
+        let tool_scope = request_scope_span(&tool_event)
+            .expect("tool audit event must carry the request_scope span");
+        assert_eq!(tool_scope["surface"], "stdio");
+        assert_eq!(tool_scope["tool"], "correlation_probe_unknown_tool");
+        let tool_id = tool_scope["request_id"]
+            .as_str()
+            .expect("tool scope request_id");
+        assert_eq!(tool_id.len(), 32);
+        assert_ne!(
+            init_id, tool_id,
+            "each MCP request must get its own scope id"
+        );
     }
 
     #[tokio::test]

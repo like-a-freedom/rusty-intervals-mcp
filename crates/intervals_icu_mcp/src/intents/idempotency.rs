@@ -166,7 +166,7 @@ async fn reserve_with_cancellation(
     let (dispatch_ack_tx, dispatch_ack_rx) = tokio::sync::oneshot::channel();
     let (operation_finished_tx, operation_finished_rx) = tokio::sync::oneshot::channel();
 
-    tokio::spawn(async move {
+    tokio::spawn(crate::request_scope::RequestScope::propagate(async move {
         let reservation = journal
             .reserve(
                 &token,
@@ -222,7 +222,7 @@ async fn reserve_with_cancellation(
         }
         mark_cancelled_operation_unknown(&journal, &token, &request_fingerprint, owner.as_deref())
             .await;
-    });
+    }));
 
     let reservation = reservation_rx
         .await
