@@ -1,4 +1,5 @@
 use crate::content::ExecutionContext;
+use crate::domains::events::preparation::workout_duration;
 use crate::intents::{ContentBlock, IntentError, IntentOutput, OutputMetadata};
 use intervals_icu_client::{Event, IntervalsClient};
 use serde_json::Value;
@@ -11,7 +12,6 @@ pub(super) async fn modify_training_with_context(
     handler: &ModifyTrainingHandler,
     input: &Value,
     client: &dyn IntervalsClient,
-    dry_run: bool,
     ctx: &ExecutionContext,
 ) -> Result<IntentOutput, IntentError> {
     let description_filter = input
@@ -69,16 +69,22 @@ pub(super) async fn modify_training_with_context(
             serde_json::json!({"before":before,"fields":fields})
         })
         .collect::<Vec<_>>();
-    let preview = IntentOutput::new(render_preview(input, &matching, &target_label, true))
-        .with_metadata(OutputMetadata {
-            events_modified: Some(0),
-            extra: std::collections::HashMap::from([
-                ("would_modify".into(), serde_json::json!(matching.len())),
-                ("conflicts".into(), serde_json::json!(conflicts)),
-                ("changes".into(), serde_json::json!(changes)),
-            ]),
-            ..Default::default()
-        });
+    let preview = IntentOutput::new(render_preview(
+        input,
+        &matching,
+        &per_event_fields,
+        &target_label,
+        true,
+    ))
+    .with_metadata(OutputMetadata {
+        events_modified: Some(0),
+        extra: std::collections::HashMap::from([
+            ("would_modify".into(), serde_json::json!(matching.len())),
+            ("conflicts".into(), serde_json::json!(conflicts)),
+            ("changes".into(), serde_json::json!(changes)),
+        ]),
+        ..Default::default()
+    });
     let snapshot = serde_json::json!({"events": matching, "fields": per_event_fields,"destination_calendar":destination_calendar});
     if let Some(output) = crate::intents::preview::guard(input, &snapshot, preview)? {
         return Ok(output);
@@ -97,27 +103,15 @@ pub(super) async fn modify_training_with_context(
             ..Default::default()
         }));
     }
-    let content = render_preview(input, &matching, &target_label, dry_run);
-    if !dry_run {
-        apply_updates(client, &event_ids, &per_event_fields, ctx).await?;
-    }
-
-    let mut suggestions = vec!["Changes ready to apply.".into()];
-    let mut next_actions = vec![
-        "To apply changes: set dry_run=false and pass preview_id with unchanged arguments and idempotency_token".into(),
-        "To view calendar: analyze_training with target_type: period".into(),
-    ];
-    if !dry_run {
-        suggestions = vec!["Training modified successfully.".into()];
-        next_actions =
-            vec!["To view updated calendar: analyze_training with target_type: period".into()];
-    }
-
+    apply_updates(client, &event_ids, &per_event_fields, ctx).await?;
+    let content = render_preview(input, &matching, &per_event_fields, &target_label, false);
     let mut output = IntentOutput::new(content)
-        .with_suggestions(suggestions)
-        .with_next_actions(next_actions)
+        .with_suggestions(vec!["Training modified successfully.".into()])
+        .with_next_actions(vec![
+            "To view updated calendar: analyze_training with target_type: period".into(),
+        ])
         .with_metadata(OutputMetadata {
-            events_modified: Some(if dry_run { 0 } else { matching.len() as u32 }),
+            events_modified: Some(matching.len() as u32),
             extra: std::collections::HashMap::from([
                 ("would_modify".into(), serde_json::json!(matching.len())),
                 ("changes".into(), serde_json::json!(changes)),
@@ -159,6 +153,23 @@ async fn prepare_edits(
     let mut per_event_fields = Vec::new();
     for event in matching {
         let mut fields = update_fields.clone();
+        // A partial edit must agree with the retained value on every selected event.
+        let timing = match (
+            fields["description"].as_str(),
+            fields["moving_time"].as_i64(),
+        ) {
+            (Some(description), None) => workout_duration(Some(description), event.moving_time),
+            (None, Some(seconds)) => super::check_timing(event.description.as_deref())
+                .and_then(|()| workout_duration(event.description.as_deref(), Some(seconds))),
+            _ => Ok(None),
+        };
+        timing.map_err(|error| match error {
+            IntentError::ValidationError(message) => IntentError::validation(format!(
+                "Event {}: {message}",
+                event.id.as_deref().unwrap_or_default()
+            )),
+            other => other,
+        })?;
         if let Some(days) = input.get("shift_days").and_then(Value::as_i64) {
             let start = crate::domains::events::normalize_event_start(&event.start_date_local)
                 .ok_or_else(|| {
@@ -293,6 +304,7 @@ fn render_no_matches(
 fn render_preview(
     input: &Value,
     matching: &[Event],
+    per_event_fields: &[Value],
     target_label: &str,
     dry_run: bool,
 ) -> Vec<ContentBlock> {
@@ -306,37 +318,24 @@ fn render_preview(
         matching.len()
     ))];
 
-    let new_date = input.get("new_date").and_then(Value::as_str);
     let mut rows = Vec::new();
-    for event in matching {
-        let event_title = event.name.clone();
-        if let Some(new_date) = new_date {
-            rows.push(vec![
-                "Date".into(),
-                event_title.clone(),
-                new_date.to_string(),
-            ]);
-        }
-        if let Some(new_name) = input.get("new_name").and_then(Value::as_str) {
-            rows.push(vec![
-                "Name".into(),
-                event_title.clone(),
-                new_name.to_string(),
-            ]);
-        }
-        if let Some(new_description) = input.get("new_description").and_then(Value::as_str) {
-            rows.push(vec![
-                "Description".into(),
-                event_title.clone(),
-                new_description.to_string(),
-            ]);
-        }
-        if let Some(new_duration) = input.get("new_duration").and_then(Value::as_str) {
-            rows.push(vec![
-                "Duration".into(),
-                event_title.clone(),
-                new_duration.to_string(),
-            ]);
+    for (event, fields) in matching.iter().zip(per_event_fields) {
+        for (key, label) in [
+            ("start_date_local", "Date"),
+            ("name", "Name"),
+            ("description", "Description"),
+            ("moving_time", "Duration (seconds)"),
+            ("distance", "Distance (meters)"),
+            ("indoor", "Indoor"),
+            ("type", "Sport"),
+            ("category", "Category"),
+        ] {
+            if let Some(value) = fields.get(key) {
+                let text = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_owned);
+                rows.push(vec![label.into(), event.name.clone(), text]);
+            }
         }
     }
     if !rows.is_empty() {
@@ -348,7 +347,6 @@ fn render_preview(
 
     content.extend(super::render_workout_validation(
         input["new_description"].as_str(),
-        input["new_duration"].as_str(),
     ));
     content
 }

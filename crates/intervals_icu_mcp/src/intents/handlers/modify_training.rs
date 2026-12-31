@@ -225,6 +225,16 @@ impl ModifyTrainingHandler {
             }
             fields.insert("moving_time".into(), serde_json::json!(seconds));
         }
+        // A complete replacement can be checked before selection or journal reservation.
+        if let Some(description) = fields.get("description").and_then(Value::as_str) {
+            actions::check_timing(Some(description))?;
+            if let Some(seconds) = fields.get("moving_time").and_then(Value::as_i64) {
+                crate::domains::events::preparation::workout_duration(
+                    Some(description),
+                    Some(seconds),
+                )?;
+            }
+        }
         if fields.is_empty() && input.get("shift_days").is_none() {
             return Err(IntentError::validation(
                 "Modify action requires at least one new_* field to change.".to_string(),
@@ -334,6 +344,31 @@ impl ModifyTrainingInput {
                 "library_workout_id must be a positive library item ID.",
             ));
         }
+        if parsed.library_workout_id.is_some()
+            && !matches!(parsed.action, ModifyTrainingAction::Create)
+        {
+            return Err(IntentError::validation(
+                "library_workout_id is only supported for create.",
+            ));
+        }
+        if matches!(parsed.action, ModifyTrainingAction::Modify) {
+            if parsed
+                .new_name
+                .as_deref()
+                .is_some_and(|s| s.trim().is_empty())
+                || parsed
+                    .new_type
+                    .as_deref()
+                    .is_some_and(|s| s.trim().is_empty())
+            {
+                return Err(IntentError::validation(
+                    "A replacement name or sport cannot be blank.",
+                ));
+            }
+            if input.get("shift_days").is_some() && parsed.shift_days.is_none() {
+                return Err(IntentError::validation("shift_days must be an integer."));
+            }
+        }
         Ok(parsed)
     }
 
@@ -407,7 +442,7 @@ impl IntentHandler for ModifyTrainingHandler {
         let parsed = ModifyTrainingInput::parse(&input)?;
         match parsed.action {
             ModifyTrainingAction::Modify => {
-                self.modify_training_with_context(&input, client.as_ref(), parsed.dry_run, ctx)
+                self.modify_training_with_context(&input, client.as_ref(), ctx)
                     .await
             }
             ModifyTrainingAction::Create => {

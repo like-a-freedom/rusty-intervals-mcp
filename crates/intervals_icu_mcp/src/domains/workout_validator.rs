@@ -9,8 +9,8 @@
 //! - Missing `%` on ramp boundaries
 //! - Mismatch between step duration sum and `new_duration` field
 //!
-//! Wire this into `modify_training` (especially `dry_run` mode) to give
-//! agents early feedback.
+//! Calendar writes enforce exact totals during event preparation. Syntax
+//! warnings provide additional guidance in the preview.
 
 /// A single validation warning.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,8 +56,21 @@ pub struct WorkoutValidation {
 /// Returns `None` if no duration pattern is found.
 fn parse_step_duration(line: &str) -> Option<u32> {
     instruction_tokens(line)
-        .filter_map(duration_token)
-        .reduce(u32::saturating_add)
+        .filter_map(|token| {
+            // Keep a negative duration as an invalid step instead of silently
+            // skipping it. A bare dash is the list marker, not a time.
+            if let Some(unsigned) = token.strip_prefix(['-', '−']) {
+                return duration_token(unsigned).map(|_| 0);
+            }
+            duration_token(token)
+        })
+        .reduce(|a, b| {
+            if a == 0 || b == 0 {
+                0
+            } else {
+                a.saturating_add(b)
+            }
+        })
 }
 
 // Keep coaching cues in the saved text without counting their numbers as targets.
@@ -91,6 +104,9 @@ fn has_distance_token(line: &str) -> bool {
 
 // Consume a complete time token so cadence, speed and pace units never add time.
 fn duration_token(mut token: &str) -> Option<u32> {
+    if token.is_empty() {
+        return None;
+    }
     let mut total = 0u32;
     let mut previous_unit = u32::MAX;
     while !token.is_empty() {
@@ -236,10 +252,21 @@ pub(crate) fn has_distance_step(description: &str) -> bool {
         .any(|section| section.has_distance)
 }
 
+fn invalid_timing(sections: &[WorkoutSection]) -> bool {
+    sections.iter().any(|section| {
+        section.repeat_count == 0 || section.steps.iter().any(|step| step.duration_seconds == 0)
+    })
+}
+
+/// Keep invalid groups out of direct writes even when other steps sum correctly.
+pub(crate) fn has_invalid_timing(description: &str) -> bool {
+    invalid_timing(&parse_workout_sections(description))
+}
+
 /// A guide needs a positive step and may not silently skip a whole group.
 pub(crate) fn has_workout_step(description: &str) -> bool {
     let sections = parse_workout_sections(description);
-    if sections.iter().any(|section| section.repeat_count == 0) {
+    if invalid_timing(&sections) {
         return false;
     }
     sections.iter().any(|section| {

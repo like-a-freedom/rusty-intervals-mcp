@@ -157,8 +157,10 @@ async fn instructions_in_parentheses_do_not_invalidate_a_timed_step() {
 }
 
 #[tokio::test]
-async fn zero_repeat_groups_block_approval_even_alongside_real_steps() {
+async fn invalid_timing_blocks_approval_even_alongside_real_steps() {
     for steps in [
+        "- 45m Z2\n- -5m Z3",
+        "- 45m Z2\n- 0s Z3",
         "0x\n- 45m Z2",
         "- 45m Z2\n\nMain Set 0x\n- 2m Z4",
         "0x\n- 400mtr Z2",

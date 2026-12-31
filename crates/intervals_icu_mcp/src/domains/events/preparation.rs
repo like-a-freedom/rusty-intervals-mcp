@@ -1,7 +1,7 @@
 //! Shared calendar rules for single-event changes and planned sessions.
 use super::{validate_and_prepare_event, validation_error_to_string};
 use crate::content::IntentError;
-use crate::domains::workout_validator::validate_workout_description;
+use crate::domains::workout_validator::{has_distance_step, sum_step_durations_with_repeats};
 use intervals_icu_client::{Event, EventCategory, domains::workout::WorkoutItem};
 
 pub(crate) fn parse_duration_to_seconds(duration: &str) -> Result<i64, IntentError> {
@@ -20,9 +20,9 @@ pub(crate) fn parse_duration_to_seconds(duration: &str) -> Result<i64, IntentErr
         .parse::<i64>()
         .map_err(|_| IntentError::validation(format!("Invalid duration minutes: {}", duration)))?;
 
-    if !(0..60).contains(&minutes) || hours < 0 {
+    if !(0..60).contains(&minutes) || hours < 0 || (hours == 0 && minutes == 0) {
         return Err(IntentError::validation(format!(
-            "Invalid duration value: {}. Use H:MM.",
+            "Invalid duration value: {}. Use a positive H:MM.",
             duration
         )));
     }
@@ -56,6 +56,36 @@ pub(crate) fn parse_category(category: &str) -> Result<EventCategory, IntentErro
             ));
         }
     })
+}
+
+/// Check the effective event, including any fields retained by a partial edit.
+/// Only creation uses the inferred duration when no time was supplied.
+pub(crate) fn workout_duration(
+    description: Option<&str>,
+    requested: Option<i64>,
+) -> Result<Option<i64>, IntentError> {
+    let Some(description) = description else {
+        return Ok(requested);
+    };
+    let steps = i64::from(sum_step_durations_with_repeats(description));
+    if steps == 0 {
+        return Ok(requested);
+    }
+    let mixed = has_distance_step(description);
+    let Some(requested) = requested else {
+        return Ok((!mixed).then_some(steps));
+    };
+    if mixed && requested <= steps {
+        return Err(IntentError::validation(format!(
+            "The requested {requested}s must exceed the {steps}s of timed Workout Builder steps to leave time for distance steps."
+        )));
+    }
+    if !mixed && requested != steps {
+        return Err(IntentError::validation(format!(
+            "The requested duration differs from Workout Builder steps. Requested {requested}s, parsed {steps}s. Correct the timed steps without dropping instructions."
+        )));
+    }
+    Ok(Some(requested))
 }
 
 /// Calendar values supplied by one agreed session or a single create request.
@@ -146,38 +176,19 @@ impl<'a> EventDraft<'a> {
                 "Duration must be positive; new_duration and new_duration_s must agree when both are supplied.",
             ));
         }
-        let builder_duration = self
-            .description
-            .map(|description| validate_workout_description(description, None).total_step_seconds)
-            .filter(|seconds| *seconds > 0)
-            .map(i64::from);
-        let mixed = self
-            .description
-            .is_some_and(crate::domains::workout_validator::has_distance_step);
-        if let Some((requested, steps)) = exact_duration.or(duration).zip(builder_duration) {
-            if mixed && requested <= steps {
-                return Err(IntentError::validation(format!(
-                    "The requested {requested}s must exceed the {steps}s of timed Workout Builder steps to leave time for distance steps."
-                )));
-            }
-            if !mixed && requested != steps {
-                let fragment: String = self
-                    .description
-                    .unwrap_or_default()
-                    .chars()
-                    .take(160)
-                    .collect();
-                return Err(IntentError::validation(format!(
-                    "The requested duration differs from Workout Builder steps. Requested {requested}s, parsed {steps}s in {fragment:?}. Correct the timed steps without dropping instructions."
-                )));
-            }
-        }
+        let moving_time = workout_duration(self.description, exact_duration.or(duration)).map_err(
+            |error| match (error, self.description) {
+                (IntentError::ValidationError(message), Some(description)) => {
+                    let fragment: String = description.chars().take(160).collect();
+                    IntentError::validation(format!("{message} Steps: {fragment:?}"))
+                }
+                (error, _) => error,
+            },
+        )?;
         validate_and_prepare_event(intervals_icu_client::Event {
             distance: self.distance_m,
             indoor: self.indoor,
-            moving_time: exact_duration
-                .or(duration)
-                .or(builder_duration.filter(|_| !mixed)),
+            moving_time,
             id: None,
             start_date_local: self.local_start.to_owned(),
             name: self.name.unwrap_or("New Workout").to_owned(),

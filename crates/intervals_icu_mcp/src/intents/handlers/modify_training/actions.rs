@@ -9,7 +9,6 @@
 
 use crate::content::ExecutionContext;
 use crate::content::date::{parse_date, validate_date_range};
-use crate::domains::events::preparation::parse_duration_to_seconds;
 use crate::domains::workout_validator::{format_duration_short, validate_workout_description};
 use crate::intents::idempotency::rejected_before_dispatch;
 use crate::intents::{ContentBlock, IntentError, IntentOutput, OutputMetadata};
@@ -44,15 +43,18 @@ fn deletion_ids(events: &[Event]) -> Result<Vec<&str>, IntentError> {
     Ok(ids)
 }
 
-fn render_workout_validation(
-    description: Option<&str>,
-    duration: Option<&str>,
-) -> Option<ContentBlock> {
-    let description = description?;
-    let expected_seconds = duration
-        .and_then(|duration| parse_duration_to_seconds(duration).ok())
-        .map(|seconds| seconds as u32);
-    let validation = validate_workout_description(description, expected_seconds);
+pub(super) fn check_timing(description: Option<&str>) -> Result<(), IntentError> {
+    if description.is_some_and(crate::domains::workout_validator::has_invalid_timing) {
+        return Err(IntentError::validation(
+            "Workout Builder repeats and timed steps must be positive.",
+        ));
+    }
+    Ok(())
+}
+
+fn render_workout_validation(description: Option<&str>) -> Option<ContentBlock> {
+    // Exact duration agreement has already been checked on the effective fields.
+    let validation = validate_workout_description(description?, None);
     if validation.warnings.is_empty() {
         return None;
     }
@@ -73,6 +75,14 @@ fn render_workout_validation(
 
 impl super::ModifyTrainingHandler {
     pub(super) fn resolve_target_scope(input: &Value) -> Result<TargetScope, IntentError> {
+        if input
+            .get("target_description_contains")
+            .is_some_and(|value| value.as_str().is_none_or(|s| s.trim().is_empty()))
+        {
+            return Err(IntentError::validation(
+                "Specify a non-empty target_description_contains or omit the filter.",
+            ));
+        }
         if let Some(ids) = input.get("target_event_ids") {
             if [
                 "target_date",
@@ -110,7 +120,10 @@ impl super::ModifyTrainingHandler {
         let target_date_to = input.get("target_date_to").and_then(Value::as_str);
 
         match (target_date, target_date_from, target_date_to) {
-            (Some(date), _, _) => {
+            (Some(_), Some(_), _) | (Some(_), _, Some(_)) => Err(IntentError::validation(
+                "Use target_date or a range, not both.",
+            )),
+            (Some(date), None, None) => {
                 let parsed = parse_date(date, "target_date")?;
                 Ok(TargetScope::Single(parsed))
             }
@@ -133,10 +146,9 @@ impl super::ModifyTrainingHandler {
         &self,
         input: &Value,
         client: &dyn IntervalsClient,
-        dry_run: bool,
         ctx: &ExecutionContext,
     ) -> Result<IntentOutput, IntentError> {
-        modify::modify_training_with_context(self, input, client, dry_run, ctx).await
+        modify::modify_training_with_context(self, input, client, ctx).await
     }
 
     pub(super) async fn create_training(
@@ -163,6 +175,7 @@ impl super::ModifyTrainingHandler {
         let source = draft
             .inherit(parsed.library_workout_id, &library)
             .map_err(rejected_before_dispatch)?;
+        check_timing(draft.description).map_err(rejected_before_dispatch)?;
         let new_date = draft.local_start;
         let new_event = draft.prepare().map_err(rejected_before_dispatch)?;
         let new_name = &new_event.name;
@@ -183,10 +196,9 @@ impl super::ModifyTrainingHandler {
                 ]),
                 ..Default::default()
             });
-            output.content.extend(render_workout_validation(
-                new_event.description.as_deref(),
-                parsed.new_duration.as_deref(),
-            ));
+            output
+                .content
+                .extend(render_workout_validation(new_event.description.as_deref()));
             if let Some(source) = &source {
                 output
                     .metadata

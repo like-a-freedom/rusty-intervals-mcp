@@ -2712,3 +2712,139 @@ impl ModifyTrainingHandler {
         self.execute(input, client, cache).await
     }
 }
+
+#[tokio::test]
+async fn modify_checks_duration_against_the_resulting_workout_before_preview() {
+    let client = Arc::new(MockIntervalsClient::builder().with_events(vec![Event {
+        distance: None,
+        indoor: None,
+        id: Some("4101".into()),
+        start_date_local: "2027-02-02T18:00:00".into(),
+        name: "Ride".into(),
+        category: EventCategory::Workout,
+        description: Some("- 30m Z2".into()),
+        r#type: Some("Ride".into()),
+        moving_time: Some(1800),
+    }]));
+    for patch in [
+        json!({"new_duration":"0:45", "new_description":"3x\n- 8m Z3\n- 2m Z1"}),
+        json!({"new_duration_s":1801}),
+        json!({"new_description":"- 30m Z2\n- -5m Z3"}),
+        json!({"new_description":"- 45m Z2"}),
+        json!({"new_description":"- 30m Z2\n- 1km Z3"}),
+    ] {
+        let mut input = json!({"action":"modify","target_event_ids":["4101"],"dry_run":true,"idempotency_token":"modify-duration"});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        let result = ModifyTrainingHandler::new()
+            .execute(input, client.clone(), None)
+            .await;
+        if patch.get("new_description").is_none() {
+            let error = result.as_ref().unwrap_err().to_string();
+            assert!(
+                error.contains("4101") && !error.contains("30m Z2"),
+                "{error}"
+            );
+        }
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(|e| e.to_string().contains("Workout Builder")),
+            "{patch}: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn modify_checks_invalid_and_ambiguous_calendar_arguments() {
+    for mut args in [
+        json!({"action":"create","new_date":"2027-02-02","new_type":"Ride","new_duration":"0:00"}),
+        json!({"action":"modify","target_date":"2027-02-02","new_duration":"0:00"}),
+        json!({"action":"modify","target_date":"2027-02-02","new_duration":"0:45","new_description":"- 30m Z2"}),
+        json!({"action":"modify","target_date":"2027-02-02","new_name":"  "}),
+        json!({"action":"modify","target_date":"2027-02-02","shift_days":null}),
+        json!({"action":"modify","target_date":"2027-02-02","new_type":" "}),
+        json!({"action":"delete","target_date":"2027-02-02","target_description_contains":""}),
+        json!({"action":"delete","target_date":"2027-02-02","target_date_from":"2027-02-04","target_date_to":"2027-02-05"}),
+        json!({"action":"modify","target_date":"2027-02-02","new_name":"Ride","library_workout_id":1}),
+    ] {
+        args["dry_run"] = json!(true);
+        args["idempotency_token"] = json!("invalid-edit");
+        let result = ModifyTrainingHandler::new()
+            .execute(args.clone(), Arc::new(MockIntervalsClient::builder()), None)
+            .await;
+        assert!(
+            matches!(result, Err(IntentError::ValidationError(_))),
+            "{args}: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn modify_checks_every_selected_event_before_sending_any_update() {
+    let events =
+        [("4101", "18:00:00", 1800), ("4102", "20:00:00", 2700)].map(|(id, time, seconds)| Event {
+            id: Some(id.into()),
+            start_date_local: format!("2027-02-02T{time}"),
+            name: "Ride".into(),
+            category: EventCategory::Workout,
+            r#type: Some("Ride".into()),
+            moving_time: Some(seconds),
+            description: None,
+            indoor: None,
+            distance: None,
+        });
+    let client = Arc::new(MockIntervalsClient::builder().with_events(events.into()));
+    let observations = client.observations();
+    let handler = ModifyTrainingHandler::new();
+    let mut args = json!({"action":"modify","target_event_ids":["4101","4102"],"new_description":"- 30m Z2","idempotency_token":"batch-time","dry_run":true});
+    for dry in [true, false] {
+        args["dry_run"] = json!(dry);
+        let err = handler
+            .execute(args.clone(), client.clone(), None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("2700s"), "{err}");
+        assert!(err.to_string().contains("4102"), "{err}");
+        assert!(observations.update_event_ids.lock().unwrap().is_empty());
+    }
+    args["new_duration_s"] = json!(1800);
+    args["dry_run"] = json!(true);
+    let output = handler
+        .execute(args.clone(), client.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        output.metadata.extra["changes"][1]["fields"]["moving_time"],
+        1800
+    );
+    assert!(content_text(&output.content).contains("1800"));
+    args["preview_id"] = output.metadata.extra["preview_id"].clone();
+    args["dry_run"] = json!(false);
+    handler.execute(args, client, None).await.unwrap();
+    assert_eq!(
+        *observations.update_event_ids.lock().unwrap(),
+        ["4101", "4102"]
+    );
+}
+
+#[tokio::test]
+async fn modify_checks_invalid_step_groups_cannot_disappear_from_totals() {
+    for description in [
+        "- 30m Z2\n\n0x\n- 10m Z3",
+        "- 30m Z2\n- 0s Z3",
+        "- 30m Z2\n- -5m Z3",
+        "- 30m Z2\n- −5m Z3",
+    ] {
+        let input = json!({"action":"create","new_date":"2027-02-02","new_type":"Ride","new_description":description,"new_duration_s":1800,"dry_run":true,"idempotency_token":"invalid-group"});
+        let result = ModifyTrainingHandler::new()
+            .execute(input, Arc::new(MockIntervalsClient::builder()), None)
+            .await;
+        assert!(
+            matches!(result, Err(IntentError::ValidationError(_))),
+            "{description}: {result:?}"
+        );
+    }
+}
