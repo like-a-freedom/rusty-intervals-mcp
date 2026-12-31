@@ -949,3 +949,64 @@ async fn workout_selection_distinguishes_containers_with_the_same_numeric_id() {
             .any(|row| row.id == 12 && row.folder_id == Some(10))
     );
 }
+
+#[tokio::test]
+async fn upstream_slot_is_held_until_response_body_is_consumed() {
+    use intervals_icu_client::{UpstreamRateLimitConfig, http_client::IntervalsTransport};
+    use std::time::Duration;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let transport = IntervalsTransport::with_rate_limit(UpstreamRateLimitConfig {
+        enabled: true,
+        max_concurrent: 1,
+        min_interval: Duration::ZERO,
+        ..Default::default()
+    })
+    .unwrap();
+    let client = ReqwestIntervalsClient::with_transport(
+        &base,
+        "i1",
+        SecretString::new("test".into()),
+        &transport,
+    );
+    let load = async {
+        let (first, second) = tokio::join!(
+            client.get_activity_details("i1"),
+            client.get_activity_details("i2")
+        );
+        first.unwrap();
+        second.unwrap();
+    };
+    let serve = async {
+        async fn read_headers(stream: &mut tokio::net::TcpStream) {
+            let mut buf = Vec::new();
+            while !buf.ends_with(b"\r\n\r\n") {
+                buf.push(stream.read_u8().await.unwrap());
+            }
+        }
+        let (mut first, _) = listener.accept().await.unwrap();
+        read_headers(&mut first).await;
+        let headers = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n";
+        first.write_all(headers).await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), listener.accept())
+                .await
+                .is_err(),
+            "another request started before the first body arrived"
+        );
+        first.write_all(b"{}").await.unwrap();
+        let (mut second, _) = listener.accept().await.unwrap();
+        read_headers(&mut second).await;
+        second.write_all(headers).await.unwrap();
+        second.write_all(b"{}").await.unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(serve, load);
+    })
+    .await
+    .unwrap();
+}

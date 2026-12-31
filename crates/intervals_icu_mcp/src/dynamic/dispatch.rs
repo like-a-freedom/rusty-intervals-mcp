@@ -85,7 +85,7 @@ pub(crate) async fn dispatch_with_client(
         req = req.json(&body);
     }
 
-    let resp = match typed_client {
+    let mut resp = match typed_client {
         Some(client) => client.execute_raw(req).await.map_err(|e| e.to_string()),
         None => req.send().await.map_err(|e| e.to_string()),
     }
@@ -103,10 +103,14 @@ pub(crate) async fn dispatch_with_client(
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_string();
-    let bytes = resp.bytes().await.map_err(|e| {
+    // Reading chunks retains the transport slot in the response extensions.
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
         ErrorData::internal_error(format!("failed to read HTTP response body: {e}"), None)
-    })?;
-
+    })? {
+        bytes.extend_from_slice(&chunk);
+    }
+    drop(resp);
     let body_json = parse_response_body(&bytes, &content_type);
 
     let compact_enabled = args

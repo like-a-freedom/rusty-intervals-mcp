@@ -119,6 +119,22 @@ impl UpstreamRateLimiter {
 
         let waited_from = std::time::Instant::now();
         let permit = self.semaphore.acquire().await.ok();
+        self.wait_for_turn(waited_from).await;
+        UpstreamPermit { _permit: permit }
+    }
+
+    /// The HTTP response can outlive the client that started its transfer.
+    pub(crate) async fn acquire_owned(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        if !self.config.enabled {
+            return None;
+        }
+        let waited_from = std::time::Instant::now();
+        let permit = self.semaphore.clone().acquire_owned().await.ok();
+        self.wait_for_turn(waited_from).await;
+        permit
+    }
+
+    async fn wait_for_turn(&self, waited_from: std::time::Instant) {
         loop {
             let sleep_until = {
                 let mut state = self.schedule.lock().await;
@@ -149,7 +165,6 @@ impl UpstreamRateLimiter {
         // and would mislead, since the three waits overlap.
         histogram!("intervals_icu_client_upstream_acquire_wait_seconds")
             .record(waited_from.elapsed().as_secs_f64());
-        UpstreamPermit { _permit: permit }
     }
 
     /// Whether an `HTTP 429` response on `attempt` (0-indexed) should be retried.

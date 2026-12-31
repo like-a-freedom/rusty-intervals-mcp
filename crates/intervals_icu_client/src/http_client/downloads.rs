@@ -28,7 +28,7 @@ impl ReqwestIntervalsClient {
         mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Option<String>> {
         let url = format!("{}/api/v1/activity/{}/file", self.base_url, activity_id);
-        let (resp, method) = self
+        let (resp, method, _slot) = self
             .execute_raw_with_method(self.request(reqwest::Method::GET, &url))
             .await?;
         if !resp.status().is_success() {

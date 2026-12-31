@@ -274,20 +274,29 @@ impl ReqwestIntervalsClient {
     /// Handles per-athlete rate shaping, `429` cooldown/retry for safe reads,
     /// circuit breaker, timing, metrics, and transport errors.
     /// The caller is responsible for interpreting the response body.
+    /// Read via `chunk()` to retain the concurrency slot throughout streaming.
+    /// Consuming the response can drop its extensions before the body is read.
     ///
     /// # Errors
     /// Returns a transport error or an error when the circuit is open.
     pub async fn execute_raw(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
-        self.execute_raw_with_method(request)
-            .await
-            .map(|(resp, _)| resp)
+        let (mut response, _, slot) = self.execute_raw_with_method(request).await?;
+        // Raw dispatch reads chunks on this response. Keep its slot until drop.
+        if let Some(slot) = slot {
+            response.extensions_mut().insert(std::sync::Arc::new(slot));
+        }
+        Ok(response)
     }
 
     /// Execute a request and return both the raw response and the resolved HTTP method name.
     pub(crate) async fn execute_raw_with_method(
         &self,
         request: reqwest::RequestBuilder,
-    ) -> Result<(reqwest::Response, String)> {
+    ) -> Result<(
+        reqwest::Response,
+        String,
+        Option<tokio::sync::OwnedSemaphorePermit>,
+    )> {
         let (http_method, method, path) = Self::request_method_and_path(&request);
         let mut current = request;
         let mut attempt = 0u32;
@@ -308,7 +317,7 @@ impl ReqwestIntervalsClient {
                 )));
             };
 
-            let limiter_permit = self.rate_limiter.acquire().await;
+            let limiter_permit = self.rate_limiter.acquire_owned().await;
             let retry_clone = http_method
                 .as_ref()
                 .filter(|m| self.rate_limiter.should_retry_429(m, attempt))
@@ -344,8 +353,6 @@ impl ReqwestIntervalsClient {
                 }
             };
 
-            drop(limiter_permit);
-
             let status = resp.status().as_u16();
 
             histogram!("intervals_icu_client_upstream_request_duration_seconds").record(duration);
@@ -373,6 +380,8 @@ impl ReqwestIntervalsClient {
                         delay_ms = delay.as_millis() as u64,
                         "upstream rate-limited (429); backing off before retry"
                     );
+                    drop(resp);
+                    drop(limiter_permit);
                     let paused = std::time::Instant::now();
                     tokio::time::sleep(delay).await;
                     histogram!("intervals_icu_client_upstream_429_retry_delay_seconds")
@@ -386,7 +395,7 @@ impl ReqwestIntervalsClient {
             // Status interpretation stays with the callers: fallback probes
             // (e.g. best-efforts parameter retries) legitimately observe 4xx
             // responses without treating them as failures.
-            return Ok((resp, method));
+            return Ok((resp, method, limiter_permit));
         }
     }
 
@@ -395,7 +404,7 @@ impl ReqwestIntervalsClient {
         &self,
         request: reqwest::RequestBuilder,
     ) -> Result<T> {
-        let (resp, method) = self.execute_raw_with_method(request).await?;
+        let (resp, method, _slot) = self.execute_raw_with_method(request).await?;
         self.decode_json_response(resp, &method).await
     }
 
@@ -436,7 +445,7 @@ impl ReqwestIntervalsClient {
 
     /// Execute a request and expect a text response.
     async fn execute_text(&self, request: reqwest::RequestBuilder) -> Result<String> {
-        let (resp, method) = self.execute_raw_with_method(request).await?;
+        let (resp, method, _slot) = self.execute_raw_with_method(request).await?;
         if !resp.status().is_success() {
             return Err(self.error_from_response_with_method(resp, &method).await);
         }
@@ -445,7 +454,7 @@ impl ReqwestIntervalsClient {
 
     /// Execute a request with no expected response body.
     async fn execute_empty(&self, request: reqwest::RequestBuilder) -> Result<()> {
-        let (resp, method) = self.execute_raw_with_method(request).await?;
+        let (resp, method, _slot) = self.execute_raw_with_method(request).await?;
         if !resp.status().is_success() {
             return Err(self.error_from_response_with_method(resp, &method).await);
         }
@@ -511,7 +520,7 @@ impl ReqwestIntervalsClient {
         url: String,
         output_path: Option<PathBuf>,
     ) -> Result<Option<String>> {
-        let (resp, method) = self
+        let (resp, method, _slot) = self
             .execute_raw_with_method(self.request(reqwest::Method::GET, &url))
             .await?;
         if !resp.status().is_success() {

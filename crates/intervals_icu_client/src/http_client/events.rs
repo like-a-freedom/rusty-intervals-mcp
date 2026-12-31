@@ -38,7 +38,7 @@ impl ReqwestIntervalsClient {
                 })
             })?;
 
-        let (resp, method) = self
+        let (resp, method, _slot) = self
             .execute_raw_with_method(self.request(reqwest::Method::POST, &url).json(&ev))
             .await?;
         self.decode_json_response(resp, &method).await
@@ -46,7 +46,7 @@ impl ReqwestIntervalsClient {
 
     pub(crate) async fn fetch_event(&self, event_id: &str) -> Result<crate::Event> {
         let url = self.api_url(&["athlete", &self.athlete_id, "events", event_id]);
-        let (resp, method) = self
+        let (resp, method, _slot) = self
             .execute_raw_with_method(self.request(reqwest::Method::GET, &url))
             .await?;
         if !resp.status().is_success() {

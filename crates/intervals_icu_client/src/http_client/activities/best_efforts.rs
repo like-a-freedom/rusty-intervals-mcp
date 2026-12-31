@@ -69,7 +69,7 @@ impl ReqwestIntervalsClient {
         for params in &attempts {
             let query: Vec<(&str, &str)> =
                 params.iter().map(|(key, value)| (*key, *value)).collect();
-            let (response, method) = self
+            let (response, method, _slot) = self
                 .execute_raw_with_method(self.request(reqwest::Method::GET, url).query(&query))
                 .await?;
             if response.status().is_success() {
@@ -106,7 +106,7 @@ impl ReqwestIntervalsClient {
         for params in parameter_sets.iter().chain(extended_parameter_sets.iter()) {
             let query: Vec<(&str, &str)> =
                 params.iter().map(|(key, value)| (*key, *value)).collect();
-            let (response, method) = self
+            let (response, method, _slot) = self
                 .execute_raw_with_method(self.request(reqwest::Method::GET, url).query(&query))
                 .await?;
             if response.status().is_success() {
