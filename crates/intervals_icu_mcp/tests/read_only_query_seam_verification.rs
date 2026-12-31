@@ -401,6 +401,26 @@ async fn verify_ten_representative_agent_workflows_and_token_budgets() {
         .mount(&upstream)
         .await;
 
+    Mock::given(method("GET"))
+        .and(path("/api/v1/activity/proxy-error/streams"))
+        .respond_with(
+            ResponseTemplate::new(502).set_body_string("<html>private upstream text</html>"),
+        )
+        .mount(&upstream)
+        .await;
+    for (id, body) in [
+        ("empty", ""),
+        ("html", "<html>unexpected</html>"),
+        ("scalar", r#""ok""#),
+        ("object", r#"{"binary":true,"id":1}"#),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/activity/{id}/streams")))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&upstream)
+            .await;
+    }
+
     let client = ReqwestIntervalsClient::new(
         &upstream.uri(),
         "ath1".to_string(),
@@ -688,6 +708,33 @@ async fn verify_ten_representative_agent_workflows_and_token_budgets() {
             .contains("only permits JSON"),
         "{denied_ext_json}"
     );
+
+    for id in ["html", "scalar", "object", "proxy-error", "empty"] {
+        let response = service
+            .call_tool(call_params(
+                "query_raw_data",
+                serde_json::json!({
+                    "operation_id":"getActivityStreamsRaw", "params":{"id":id}
+                }),
+            ))
+            .await
+            .unwrap();
+        let data = response.structured_content.unwrap();
+        match id {
+            "html" | "empty" => {
+                assert_eq!(response.is_error, Some(true), "{data}");
+                assert!(!data.to_string().contains("unexpected"));
+            }
+            "proxy-error" => {
+                assert_eq!(response.is_error, Some(true));
+                assert_eq!(data["status"], 502);
+                assert_eq!(data["error"], "upstream_error");
+                assert!(!data.to_string().contains("private upstream text"));
+            }
+            "scalar" => assert_eq!(data["data"], "ok"),
+            _ => assert_eq!(data["data"]["id"], 1),
+        }
+    }
 
     let too_large = service
         .call_tool(call_params(

@@ -246,14 +246,10 @@ pub async fn execute_query_raw_data(
     dispatch_args.insert("compact".to_string(), Value::Bool(false));
     dispatch_args.insert("body_only".to_string(), Value::Bool(true));
 
-    let raw_result = match credentials {
-        Some(creds) => {
-            runtime
-                .dispatch_for_request(creds, op, Some(&dispatch_args))
-                .await?
-        }
-        None => runtime.dispatch_openapi(op, Some(&dispatch_args)).await?,
-    };
+    use crate::dynamic::dispatch::BodyKind;
+    let (raw_result, kind) = runtime
+        .dispatch_decoded(credentials, op, Some(&dispatch_args))
+        .await?;
 
     if raw_result.is_error == Some(true) {
         let mut err_val = extract_result_value(&raw_result);
@@ -264,17 +260,23 @@ pub async fn execute_query_raw_data(
         if bytes > MAX_RAW_RESPONSE_BYTES {
             let status = err_val.get("status").cloned().unwrap_or(Value::Null);
             let content_type = err_val.get("content_type").cloned().unwrap_or(Value::Null);
-            let body_preview: String = err_val
-                .get("body")
-                .and_then(Value::as_str)
-                .map(|s| s.chars().take(1024).collect())
-                .unwrap_or_else(|| {
-                    serde_json::to_string(&err_val)
-                        .unwrap_or_default()
-                        .chars()
-                        .take(1024)
-                        .collect()
-                });
+            let body_preview: Option<String> = if kind == BodyKind::Json {
+                Some(
+                    err_val
+                        .get("body")
+                        .and_then(Value::as_str)
+                        .map(|s| s.chars().take(1024).collect())
+                        .unwrap_or_else(|| {
+                            serde_json::to_string(&err_val)
+                                .unwrap_or_default()
+                                .chars()
+                                .take(1024)
+                                .collect()
+                        }),
+                )
+            } else {
+                None
+            };
             err_val = serde_json::json!({
                 "error": "upstream_error_truncated",
                 "operation_id": op_id,
@@ -284,6 +286,10 @@ pub async fn execute_query_raw_data(
                 "max_bytes": MAX_RAW_RESPONSE_BYTES,
                 "body_preview": body_preview,
             });
+            bytes = serde_json::to_vec(&err_val).map(|v| v.len()).unwrap_or(0);
+        } else if kind != BodyKind::Json {
+            // Key-based redaction cannot sanitize plain text or proxy error pages.
+            err_val["body"] = Value::Null;
             bytes = serde_json::to_vec(&err_val).map(|v| v.len()).unwrap_or(0);
         }
         return Ok((
@@ -298,18 +304,15 @@ pub async fn execute_query_raw_data(
         ));
     }
 
-    let mut data = extract_result_value(&raw_result);
-    if data.get("binary").and_then(Value::as_bool) == Some(true) {
-        let content_type = data
-            .get("content_type")
-            .and_then(Value::as_str)
-            .unwrap_or("application/octet-stream");
+    if kind != BodyKind::Json {
         let payload = build_policy_error_payload(
-            "binary_response_denied",
+            if kind == BodyKind::Binary {
+                "binary_response_denied"
+            } else {
+                "non_json_response_denied"
+            },
             &op_id,
-            format!(
-                "Operation '{op_id}' returned non-UTF8 binary data (content-type '{content_type}'), which is excluded from the JSON-only query seam."
-            ),
+            format!("Operation '{op_id}' returned a non-JSON response."),
             "Use discover_raw_data to choose a JSON read operation or pass JSON parameters.",
         );
         return Ok((
@@ -323,6 +326,7 @@ pub async fn execute_query_raw_data(
             },
         ));
     }
+    let mut data = extract_result_value(&raw_result);
     let redacted_fields = redact_sensitive_fields(&mut data);
     let redacted_count = redacted_fields.len();
 
@@ -793,6 +797,7 @@ mod tests {
         let sc = resp.structured_content.unwrap();
         assert_eq!(sc["error"], "upstream_error_truncated");
         assert_eq!(sc["status"], 502);
+        assert!(sc["body_preview"].is_null());
 
         // 3. Binary sentinel body from an unlisted GET endpoint must be rejected.
         let bin_server = MockServer::start().await;

@@ -188,16 +188,9 @@ impl DynamicRuntime {
         operation: &crate::dynamic::types::DynamicOperation,
         arguments: Option<&rmcp::model::JsonObject>,
     ) -> Result<rmcp::model::CallToolResult, ErrorData> {
-        crate::dynamic::dispatch::dispatch_with_client(
-            &self.http_client,
-            self.typed_client.as_ref(),
-            &self.config.base_url,
-            &self.config.athlete_id,
-            &self.config.api_key,
-            operation,
-            arguments,
-        )
-        .await
+        self.dispatch_decoded(None, operation, arguments)
+            .await
+            .map(|(result, _)| result)
     }
 
     pub(crate) async fn dispatch_for_request(
@@ -206,13 +199,28 @@ impl DynamicRuntime {
         operation: &crate::dynamic::types::DynamicOperation,
         arguments: Option<&rmcp::model::JsonObject>,
     ) -> Result<rmcp::model::CallToolResult, ErrorData> {
+        self.dispatch_decoded(Some(credentials), operation, arguments)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    pub(super) async fn dispatch_decoded(
+        &self,
+        credentials: Option<&crate::auth::DecryptedCredentials>,
+        operation: &crate::dynamic::types::DynamicOperation,
+        arguments: Option<&rmcp::model::JsonObject>,
+    ) -> Result<(rmcp::model::CallToolResult, super::dispatch::BodyKind), ErrorData> {
         use secrecy::ExposeSecret;
+        let (athlete, key) = match credentials {
+            Some(creds) => (creds.athlete_id.as_str(), creds.api_key.expose_secret()),
+            None => (self.athlete_id(), self.api_key()),
+        };
         crate::dynamic::dispatch::dispatch_with_client(
             &self.http_client,
             self.typed_client.as_ref(),
             &self.config.base_url,
-            &credentials.athlete_id,
-            credentials.api_key.expose_secret(),
+            athlete,
+            key,
             operation,
             arguments,
         )

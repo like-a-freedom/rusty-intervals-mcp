@@ -24,9 +24,17 @@ pub async fn dispatch_operation(
         arguments,
     )
     .await
+    .map(|(result, _)| result)
 }
 
-pub(crate) async fn dispatch_with_client(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BodyKind {
+    Json,
+    Text,
+    Binary,
+}
+
+pub(super) async fn dispatch_with_client(
     http_client: &reqwest::Client,
     typed_client: Option<&intervals_icu_client::http_client::ReqwestIntervalsClient>,
     base_url: &str,
@@ -34,7 +42,7 @@ pub(crate) async fn dispatch_with_client(
     api_key: &str,
     operation: &DynamicOperation,
     arguments: Option<&JsonObject>,
-) -> Result<CallToolResult, ErrorData> {
+) -> Result<(CallToolResult, BodyKind), ErrorData> {
     if api_key.is_empty() {
         return Err(ErrorData::invalid_request(
             "INTERVALS_ICU_API_KEY is required for dynamic OpenAPI tool calls",
@@ -111,7 +119,7 @@ pub(crate) async fn dispatch_with_client(
         bytes.extend_from_slice(&chunk);
     }
     drop(resp);
-    let body_json = parse_response_body(&bytes, &content_type);
+    let (body_json, kind) = parse_response_body(&bytes, &content_type);
 
     let compact_enabled = args
         .get("compact")
@@ -151,7 +159,7 @@ pub(crate) async fn dispatch_with_client(
     };
 
     if status.is_success() && body_only {
-        return Ok(CallToolResult::structured(normalized_body));
+        return Ok((CallToolResult::structured(normalized_body), kind));
     }
 
     let wrapper = serde_json::json!({
@@ -161,9 +169,9 @@ pub(crate) async fn dispatch_with_client(
     });
 
     if status.is_success() {
-        Ok(CallToolResult::structured(wrapper))
+        Ok((CallToolResult::structured(wrapper), kind))
     } else {
-        Ok(CallToolResult::structured_error(wrapper))
+        Ok((CallToolResult::structured_error(wrapper), kind))
     }
 }
 
@@ -232,23 +240,27 @@ fn value_to_query(value: &Value) -> String {
     }
 }
 
-fn parse_response_body(bytes: &[u8], content_type: &str) -> Value {
+fn parse_response_body(bytes: &[u8], content_type: &str) -> (Value, BodyKind) {
     if bytes.is_empty() {
-        return Value::Null;
+        // Preserve the generic adapter’s null value without claiming an empty body is JSON.
+        return (Value::Null, BodyKind::Text);
     }
 
     if let Ok(json) = serde_json::from_slice::<Value>(bytes) {
-        return json;
+        return (json, BodyKind::Json);
     }
 
     match str::from_utf8(bytes) {
-        Ok(text) => Value::String(text.to_string()),
-        Err(_) => serde_json::json!({
-            "binary": true,
-            "content_type": content_type,
-            "byte_length": bytes.len(),
-            "message": "Non-UTF8 response body omitted from MCP payload"
-        }),
+        Ok(text) => (Value::String(text.to_string()), BodyKind::Text),
+        Err(_) => (
+            serde_json::json!({
+                "binary": true,
+                "content_type": content_type,
+                "byte_length": bytes.len(),
+                "message": "Non-UTF8 response body omitted from MCP payload"
+            }),
+            BodyKind::Binary,
+        ),
     }
 }
 
@@ -364,21 +376,21 @@ mod tests {
 
     #[test]
     fn test_parse_response_body_empty() {
-        let result = parse_response_body(&[], "application/json");
+        let (result, _) = parse_response_body(&[], "application/json");
         assert_eq!(result, Value::Null);
     }
 
     #[test]
     fn test_parse_response_body_valid_json() {
         let json_bytes = b"{\"key\": \"value\"}";
-        let result = parse_response_body(json_bytes, "application/json");
+        let (result, _) = parse_response_body(json_bytes, "application/json");
         assert_eq!(result.get("key").and_then(|v| v.as_str()), Some("value"));
     }
 
     #[test]
     fn test_parse_response_body_json_array() {
         let json_bytes = b"[1, 2, 3]";
-        let result = parse_response_body(json_bytes, "application/json");
+        let (result, _) = parse_response_body(json_bytes, "application/json");
         assert!(result.is_array());
         assert_eq!(result.as_array().unwrap().len(), 3);
     }
@@ -386,7 +398,7 @@ mod tests {
     #[test]
     fn test_parse_response_body_plain_text() {
         let text_bytes = b"Hello, World!";
-        let result = parse_response_body(text_bytes, "text/plain");
+        let (result, _) = parse_response_body(text_bytes, "text/plain");
         assert_eq!(result, Value::String("Hello, World!".to_string()));
     }
 
@@ -394,7 +406,7 @@ mod tests {
     fn test_parse_response_body_invalid_utf8() {
         // Invalid UTF-8 bytes
         let invalid_bytes = &[0xFF, 0xFE, 0xFD];
-        let result = parse_response_body(invalid_bytes, "application/octet-stream");
+        let (result, _) = parse_response_body(invalid_bytes, "application/octet-stream");
 
         assert!(result.is_object());
         assert_eq!(result.get("binary").and_then(|v| v.as_bool()), Some(true));
@@ -404,14 +416,14 @@ mod tests {
     #[test]
     fn test_parse_response_body_json_number() {
         let json_bytes = b"42";
-        let result = parse_response_body(json_bytes, "application/json");
+        let (result, _) = parse_response_body(json_bytes, "application/json");
         assert_eq!(result.as_i64(), Some(42));
     }
 
     #[test]
     fn test_parse_response_body_json_float() {
         let json_bytes = b"3.14";
-        let result = parse_response_body(json_bytes, "application/json");
+        let (result, _) = parse_response_body(json_bytes, "application/json");
         assert!(
             result
                 .as_f64()
@@ -422,21 +434,21 @@ mod tests {
     #[test]
     fn test_parse_response_body_json_boolean() {
         let json_bytes = b"true";
-        let result = parse_response_body(json_bytes, "application/json");
+        let (result, _) = parse_response_body(json_bytes, "application/json");
         assert_eq!(result.as_bool(), Some(true));
     }
 
     #[test]
     fn test_parse_response_body_json_null() {
         let json_bytes = b"null";
-        let result = parse_response_body(json_bytes, "application/json");
+        let (result, _) = parse_response_body(json_bytes, "application/json");
         assert!(result.is_null());
     }
 
     #[test]
     fn test_parse_response_body_unicode() {
         let unicode_bytes = "Hello, 世界!".as_bytes();
-        let result = parse_response_body(unicode_bytes, "text/plain");
+        let (result, _) = parse_response_body(unicode_bytes, "text/plain");
         assert_eq!(result, Value::String("Hello, 世界!".to_string()));
     }
 
@@ -461,7 +473,7 @@ mod tests {
     fn test_parse_body_roundtrip() {
         let original = json!({"status": "ok", "count": 42});
         let bytes = serde_json::to_vec(&original).unwrap();
-        let result = parse_response_body(&bytes, "application/json");
+        let (result, _) = parse_response_body(&bytes, "application/json");
 
         assert_eq!(result.get("status").and_then(|v| v.as_str()), Some("ok"));
         assert_eq!(result.get("count").and_then(|v| v.as_i64()), Some(42));

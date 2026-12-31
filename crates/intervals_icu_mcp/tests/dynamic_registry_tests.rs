@@ -11,6 +11,16 @@ use serde_json::json;
 use std::collections::HashSet;
 
 #[test]
+fn json_scalar_response_is_preserved_in_the_registry() {
+    let mut spec = create_test_spec();
+    spec["paths"]["/api/v1/athlete/{id}/profile"]["get"]["responses"]["200"]["content"]["application/json"]
+        ["schema"] = json!({"type":"string"});
+    let registry = parse_openapi_spec(&spec, &empty_tags(), &empty_tags()).unwrap();
+    let op = registry.operation("getAthleteProfile").unwrap();
+    assert_eq!(op.output_schema.as_ref().unwrap()["type"], "string");
+}
+
+#[test]
 fn workout_contract_recognizes_default_and_wildcard_json_metadata() {
     let spec = serde_json::from_str(include_str!(
         "fixtures/intervals-icu-workout-openapi-2026-12-10.json"

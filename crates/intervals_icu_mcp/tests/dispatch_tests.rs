@@ -881,6 +881,10 @@ async fn test_dispatch_plain_text_response() {
     let content = serde_json::to_string(&response.content).unwrap();
 
     assert!(content.contains("raw text response"));
+    assert_eq!(
+        response.structured_content,
+        Some(json!("raw text response"))
+    );
 }
 
 #[tokio::test]
