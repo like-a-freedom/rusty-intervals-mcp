@@ -5,6 +5,8 @@
 }
 ---
 
-Use `modify_training` for calendar events and copies of library workouts. Prefer exact `target_event_ids` when changing existing events. For completed workout feedback, use `annotate_activity`.
+Use `modify_training` for planned events. Use `annotate_activity` for recordings and `plan_training` for new blocks.
 
-Read [preview and apply](references/calendar.md) before writing. Changes and deletion require a matching `preview_id`. Keep the user's authorization separate from the preview token.
+- Before preview or apply, read [calendar checks](references/calendar.md). Prefer exact event IDs. Wait for separate approval.
+- When editing duration, distance or steps, read [workout timing](references/timing.md).
+- For a shift or library copy, read [move and copy examples](references/examples.md).

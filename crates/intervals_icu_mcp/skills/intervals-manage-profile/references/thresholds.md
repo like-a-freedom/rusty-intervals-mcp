@@ -13,19 +13,3 @@ Show the selected sport and setting, old and new bpm, source and history choice.
 ```
 
 Set `apply_to_activities` explicitly. There is no default. When history application is unavailable, no thresholds change. Ask before switching to false. Check `threshold_update` for the separate readbacks of AeT and LT and the history outcome. Missing values remain unknown.
-
-## Daily report
-
-Use the athlete's local YYYY-MM-DD and only the fields they reported in `wellness`. Scores range from 1 to 4. Sleep duration uses `sleepSecs`. Confirm the meaning of any ambiguous rating. Report the readback verdict separately from acceptance.
-
-## Calendar context
-
-Save only an expressly agreed rule. Use `modify_training` to preview a NOTE with `new_name` exactly `Coaching context`, effective date in `new_date` and this kind of JSON string in `new_description`.
-
-```json
-{"kind":"availability","value":"No Friday sessions","confirmed_on":"2026-12-01","valid_until":"2026-12-18"}
-```
-
-Use one of goal, availability, constraint, preference, phase or race_priority. Limit the value to 512 UTF-8 bytes and validity to 365 days from the note date. Read back `coaching_context` on the effective date. If rules disagree, ask the athlete before planning.
-
-Planning adds four trailing seven-day windows by sport before the local date, wellness on that date, current settings and 84 days ahead. Inspect `metadata.planning.sources`. Empty means no rows, missing means observations lack the requested measurements, unavailable means the read failed. Treat unconfirmed sessions as unresolved. Check missing counts, skipped rows and both truncation flags before inferring a trend.

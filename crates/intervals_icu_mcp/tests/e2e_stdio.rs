@@ -4101,6 +4101,16 @@ async fn stdio_coaching_workflows_explain_confirmation_and_uncertain_results() {
         ),
         (
             "manage-profile",
+            "references/wellness.md",
+            &["sleepSecs", "preview_id"],
+        ),
+        (
+            "manage-profile",
+            "references/context.md",
+            &["planning", "Coaching context"],
+        ),
+        (
+            "manage-profile",
             "references/thresholds.md",
             &["sport_settings_id", "preview_id", "apply_to_activities"],
         ),
@@ -4133,6 +4143,31 @@ async fn stdio_coaching_workflows_explain_confirmation_and_uncertain_results() {
                 "stale_preview",
                 "operation_status",
             ],
+        ),
+        (
+            "modify-training",
+            "references/timing.md",
+            &["new_duration_s", "new_description", "1,800", "recovery"],
+        ),
+        (
+            "modify-training",
+            "references/examples.md",
+            &["library_workout_id", "shift_days"],
+        ),
+        (
+            "annotate-activity",
+            "references/confirmation.md",
+            &["mark_done_event_id", "utc_offset_minutes"],
+        ),
+        (
+            "plan-training",
+            "references/block.md",
+            &["coaching_context", "min_recovery_hours"],
+        ),
+        (
+            "plan-training",
+            "references/approval.md",
+            &["metadata.apply", "operation_status"],
         ),
         (
             "modify-training",

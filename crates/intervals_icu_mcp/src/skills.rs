@@ -45,19 +45,38 @@ const BUNDLES: &[Bundle] = &[
     ),
     bundle!(
         "intervals-plan-training",
-        ["SKILL.md", "references/planning.md"]
+        [
+            "SKILL.md",
+            "references/planning.md",
+            "references/block.md",
+            "references/approval.md"
+        ]
     ),
     bundle!(
         "intervals-modify-training",
-        ["SKILL.md", "references/calendar.md"]
+        [
+            "SKILL.md",
+            "references/calendar.md",
+            "references/timing.md",
+            "references/examples.md"
+        ]
     ),
     bundle!(
         "intervals-annotate-activity",
-        ["SKILL.md", "references/lactate.md"]
+        [
+            "SKILL.md",
+            "references/lactate.md",
+            "references/confirmation.md"
+        ]
     ),
     bundle!(
         "intervals-manage-profile",
-        ["SKILL.md", "references/thresholds.md"]
+        [
+            "SKILL.md",
+            "references/thresholds.md",
+            "references/wellness.md",
+            "references/context.md"
+        ]
     ),
     bundle!("intervals-manage-gear", ["SKILL.md", "references/gear.md"]),
     bundle!("intervals-raw-data", ["SKILL.md", "references/query.md"]),
@@ -240,6 +259,25 @@ mod tests {
                 assert!(
                     catalog.files.iter().any(|file| file.uri == target),
                     "Unserved reference: {target}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_reference_is_reachable_from_its_entrypoint() {
+        let catalog = Catalog::build(true).unwrap();
+        for file in &catalog.files {
+            if let Some((base, path)) = file.uri.split_once("/references/") {
+                let entry = catalog
+                    .files
+                    .iter()
+                    .find(|f| f.uri == format!("{base}/SKILL.md"))
+                    .unwrap();
+                assert!(
+                    entry.text.contains(&format!("](references/{path})")),
+                    "{}",
+                    file.uri
                 );
             }
         }

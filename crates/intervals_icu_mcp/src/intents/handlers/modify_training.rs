@@ -258,7 +258,7 @@ enum ModifyTrainingAction {
 struct ModifyTrainingInput {
     /// Create, edit or remove calendar events.
     action: ModifyTrainingAction,
-    /// Copy this library workout into the calendar. The original template is never edited.
+    /// Create only. Copy a library workout without editing the original.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     library_workout_id: Option<i64>,
@@ -275,7 +275,7 @@ struct ModifyTrainingInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     target_date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    /// Filter the selected date by description.
+    /// Nonblank substring of the name or description for a date or range.
     target_description_contains: Option<String>,
     /// Range start for batch operations
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -311,10 +311,10 @@ struct ModifyTrainingInput {
         skip_serializing_if = "Option::is_none"
     )]
     new_distance_m: Option<f64>,
-    /// New duration (e.g., '1:30')
+    /// Positive H:MM. Editing duration or steps checks the retained field on each event.
     #[serde(skip_serializing_if = "Option::is_none")]
     new_duration: Option<String>,
-    /// Exact planned seconds. Use instead of new_duration when seconds matter.
+    /// Positive seconds. Include all repeats and recoveries. For mixed steps see skill://intervals-modify-training/references/timing.md
     #[serde(skip_serializing_if = "Option::is_none")]
     new_duration_s: Option<i64>,
     /// Calendar event category (usually 'Workout'; other values include RaceA, RaceB, RaceC, Sick, Injured, Note, Holiday, Plan, Target)
@@ -409,7 +409,7 @@ impl IntentHandler for ModifyTrainingHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Modifies or creates calendar training events (create, modify, delete). For create, target_date aliases new_date. Use new_type for workouts. Preview with dry_run: true and idempotency_token. After approval reuse preview_id. For recordings use annotate_activity. Batch edits: skill://intervals-modify-training/references/calendar.md"
+        "Modifies or creates calendar training events (create, modify, delete). For recordings use annotate_activity. Preview with dry_run=true and idempotency_token. After approval reuse preview_id. Selection: skill://intervals-modify-training/references/calendar.md"
     }
 
     fn input_schema(&self) -> Value {

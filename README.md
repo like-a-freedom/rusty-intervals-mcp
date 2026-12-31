@@ -139,7 +139,7 @@ For consultations, set `MCP_READ_ONLY=true`. The server allows reads and support
 
 Use this sequence for plan blocks, edits, deletes, library copies, reported ratings, date-selected annotations, manual completion, wellness and sport-specific thresholds. Gear changes have no preview and require confirmation before calling. The standard server journals all five writing intents. Previews never reserve a journal key.
 
-Calendar edits and deletes require a usable ID for every selected event, including matches by date. Bulk deletion requires distinct numeric IDs. An empty selection makes no changes. For deletions, `metadata.writes` counts accepted requests by event and `metadata.events_deleted` counts confirmed removals. Before creating a replacement, check that the removal count is positive and the status is `verified`.
+Choose exact IDs, one date or a complete date range. A date selection can include a nonblank name or description filter. Calendar edits and deletes require a usable ID for every selected event, including matches by date. Bulk deletion requires distinct numeric IDs. An empty selection makes no changes. For deletions, `metadata.writes` counts accepted requests by event and `metadata.events_deleted` counts confirmed removals. Before creating a replacement, check that the removal count is positive and the status is `verified`.
 
 When a mutation is cancelled, panics, loses its response, or returns an error after it may have reached Intervals.icu, its outcome is uncertain. Retries with the same idempotency token are blocked. Local validation runs before reservation. If a read or validation step during preparation proves no write was sent, the journal releases that reservation. For example, a library workout can disappear after preview. Its failed apply leaves no operation to inspect. An `unavailable` status alone never proves that a write was safe to repeat.
 
@@ -305,7 +305,9 @@ Use `sessions[].indoor` in a plan or `new_indoor` in `modify_training`. Set `tru
 
 Use `sessions[].distance_m` or `modify_training.new_distance_m` for a positive distance in meters. Omission preserves an existing value or inherits a positive library distance. For a race, `new_category: "RaceB"` and `new_distance_m: 21097.5` work without an expected finish time. Never use the cutoff as the duration. Plans still require a duration for the weekly budget. Preview and readback use the upstream field `distance`. Inspect `metadata.mismatches[].fields` if a requested value is missing or different.
 
-In `plan_training`, use a positive repeat count. For mixed workouts, include time for each separate distance step in `duration_s`. For example, 45 minutes followed by 400 meters requires more than 2700 seconds. A distance cue inside a timed step adds no extra time.
+When editing duration or steps, `modify_training` checks the resulting workout for every selected event before preview and apply. Omitted fields keep their saved values. If the total changes, send the full `new_description` and the matching positive `new_duration_s` or `new_duration` (H:MM) together. One mismatch blocks the entire batch. See [workout timing](crates/intervals_icu_mcp/skills/intervals-modify-training/references/timing.md).
+
+Use positive repeat counts and timed steps in both calendar tools. For mixed workouts, include time for each separate distance step in `duration_s`. For example, 45 minutes followed by 400 meters requires more than 2700 seconds. A distance cue inside a timed step adds no extra time.
 
 `modify_training` normalizes `new_category` before preview and write. For example, `Workout` becomes `WORKOUT` and `RaceB` becomes `RACE_B`. Unknown categories are rejected. For an informational marker, create a `PLAN` without `new_type`. If readback shows a different category or an unexpected sport, the result is `unverified`. Check the calendar before making another change.
 

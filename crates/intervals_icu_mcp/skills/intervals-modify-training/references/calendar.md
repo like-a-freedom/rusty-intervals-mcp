@@ -1,43 +1,15 @@
-# Preview and apply
+# Calendar checks
 
-Inspect affected dates with `analyze_training` and `include_sessions: true`. Identify each calendar event ID. A recorded activity ID identifies a different object.
+Identify calendar IDs with `analyze_training` and `include_sessions: true`. Use `target_event_ids` alone, or select one date or a complete range. A nonblank `target_description_contains` narrows a date selection by title or description. Omitting it selects every matching event.
 
-Space out batch previews. On HTTP 429 wait for `Retry-After` and retry only missing dry runs with the original payloads and tokens. If a write outcome is unclear, stop and check operation status and the calendar before doing anything else.
+For duration or step changes, check [workout timing](timing.md). For shifts or library copies, see [examples](examples.md).
 
-For modification or deletion, prefer `target_event_ids`. Do not combine IDs with date or text selectors. Review `changes`, `would_modify`, `would_delete` and any conflicts. Preview counters for actual writes are zero.
+Preview with `dry_run: true` and a unique `idempotency_token`. Check `metadata.changes`, selected IDs, original values, proposed fields, counts and conflicts. A preview makes zero writes. Resolve conflicts before approval. In consultation mode stop here.
 
-Bulk deletion requires distinct numeric IDs. If a selected ID is missing or invalid, inspect the calendar and preview the corrected selection. Create a replacement only after a nonempty deletion is verified.
+Use `shift_days` to preserve local times or `new_date` for an exact start. For a new Workout set `new_type` or copy a library workout. For a sportless marker use `new_category: "PLAN"`. Create and edit normalize categories such as `RaceB` to `RACE_B`. Check the normalized fields.
 
-Call with `dry_run: true` and an `idempotency_token`. After the user authorizes the displayed changes, repeat the same arguments with `dry_run: false` and the returned `preview_id`. The preview expires after 15 minutes. A server restart invalidates open previews. Changed selection, fields or destination calendar require a new preview. A preview token does not establish human consent.
+For bulk deletion require distinct numeric IDs. Before creating a replacement, verify that `events_deleted` is positive and `status` is `verified`.
 
-Use `shift_days` to move selected IDs together while preserving local times and spacing. Exclude protected races, rest days and manually edited sessions from the selected IDs. Inspect destination conflicts. Use `new_date` for an exact new local start. Set `new_type` explicitly when creating a Workout. Non-workout categories include Sick, Injured, Holiday, Note and RaceA/B/C. Unknown categories are rejected.
+After separate approval repeat the exact arguments and token with `dry_run: false` and the returned `preview_id`. Edits, deletions and library copies require this receipt. It expires after 15 minutes or a restart. Changed selection, fields or destination calendar require a new preview and approval.
 
-Create and edit normalize `new_category` before preview and write. For example, `Workout` becomes `WORKOUT` and `RaceB` becomes `RACE_B`. To create an informational marker, use `PLAN` and omit `new_type`. Inspect any category or sport mismatch before further changes.
-
-Use `new_duration_s` for exact seconds, or `new_duration` in H:MM. If both are supplied, they must agree. Keep Workout Builder targets and units in `new_description`. Creation can derive duration from unambiguous timed steps. A supplied duration must match the timed steps plus any time needed for separate distance steps.
-
-Use `new_distance_m` for positive meters. Omit it to preserve the event or inherit the template distance. For a race with no expected finish time, leave duration unset and keep any cutoff in the description. Check `distance` in the preview and in `events[].actual` after saving.
-
-Each repeat includes its full recovery. Start the next section with a heading or blank line. For three efforts and only two recoveries, repeat the pair twice, then list the last effort outside the block. Use explicit pace units such as `7:15-7:00/km Pace`.
-
-For a future workout, append notes as plain text after a blank line below all steps. Keep all existing steps because `new_description` replaces the full text. Avoid step prefixes and repeat markers in notes. Separate comments require a recorded activity.
-
-To place a library workout, use `action: create`, `library_workout_id` and `new_date`. The server copies its current sport, duration, name, description and indoor setting. Use `new_indoor` to choose indoor (`true`) or outdoor (`false`). Omit it to preserve the template or event setting. The template remains unchanged. Review the source fingerprint and use preview/apply. If the template changes, preview again.
-
-```json
-{"action":"modify","target_event_ids":["4101","4102"],"shift_days":1,"dry_run":true,"idempotency_token":"move-block-7"}
-```
-
-```json
-{"action":"modify","target_event_ids":["4101","4102"],"shift_days":1,"dry_run":false,"preview_id":"<returned preview_id>","idempotency_token":"move-block-7"}
-```
-
-```json
-{"action":"create","library_workout_id":27,"new_date":"2027-02-02T18:00:00","dry_run":true,"idempotency_token":"copy-library-27"}
-```
-
-After apply, inspect `events`, `mismatches`, `status` and `verification_scope`. Calendar-field verification covers the saved fields shown in the response. Parsed workout steps can be unavailable. Report that limit instead of claiming device delivery or full target verification.
-
-After a timeout, cancellation, partial result or `unverified` status, reconcile the returned IDs before further writes. Already-dispatched changes may have completed. Retry an identical confirmed write only with its original token. Never use a new token to bypass an unknown outcome.
-
-For remaining weeks, select only affected IDs. Review the identity and original values in `changes[].before` against `fields`. Unchanged descriptions can be omitted from this view. The complete selection still guards the apply.
+Inspect `events`, `mismatches`, `status` and `verification_scope`. Calendar readback cannot establish device delivery. After a timeout, cancellation, partial or unverified result, check `manage_profile` action `operation_status` with the original token and reconcile IDs before further writes. Never bypass an unknown result with a fresh token. On HTTP 429 wait for `Retry-After` and retry only missing previews.
