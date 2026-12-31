@@ -10,6 +10,50 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
 use tokio::io::AsyncWriteExt;
 
+// Publish only complete files. Keep the temporary file on the same filesystem
+// so a rename replaces the destination in one operation.
+pub(super) struct PendingDownload(std::path::PathBuf);
+
+impl PendingDownload {
+    pub(super) async fn create(
+        destination: &std::path::Path,
+    ) -> std::io::Result<(Self, tokio::fs::File)> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let name = format!(".intervals-{}-{id}.part", std::process::id());
+            let path = destination.with_file_name(name);
+            if path == destination {
+                continue;
+            }
+            match options.open(&path).await {
+                Ok(file) => return Ok((Self(path), file)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    pub(super) async fn publish(mut self, destination: &std::path::Path) -> std::io::Result<()> {
+        tokio::fs::rename(&self.0, destination).await?;
+        self.0.clear();
+        Ok(())
+    }
+}
+
+impl Drop for PendingDownload {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+}
+
 impl ReqwestIntervalsClient {
     pub(crate) async fn fetch_download_activity_file(
         &self,
@@ -27,6 +71,12 @@ impl ReqwestIntervalsClient {
         progress_tx: tokio::sync::mpsc::Sender<crate::DownloadProgress>,
         mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Option<String>> {
+        let cancelled = || IntervalsError::Cancelled {
+            reason: "download cancelled".to_string(),
+        };
+        if *cancel_rx.borrow() {
+            return Err(cancelled());
+        }
         let url = format!("{}/api/v1/activity/{}/file", self.base_url, activity_id);
         let (resp, method, _slot) = self
             .execute_raw_with_method(self.request(reqwest::Method::GET, &url))
@@ -41,71 +91,56 @@ impl ReqwestIntervalsClient {
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.parse::<u64>().ok());
 
-        if let Some(path) = output_path {
-            let mut stream = resp.bytes_stream();
-            let mut file = tokio::fs::File::create(&path).await?;
-            let mut downloaded: u64 = 0;
-
-            loop {
-                let chunk = tokio::select! {
-                    biased;
-                    _ = cancel_rx.changed() => {
-                        if *cancel_rx.borrow() {
-                            return Err(IntervalsError::Cancelled {
-                                reason: "download cancelled".to_string(),
-                            });
-                        }
-                        continue;
-                    }
-                    c = stream.next() => c,
-                };
-
-                let Some(chunk) = chunk else { break };
-
-                let bytes = chunk
-                    .map_err(TransportError::from)
-                    .map_err(IntervalsError::from)?;
+        if *cancel_rx.borrow() {
+            return Err(cancelled());
+        }
+        let mut file = match &output_path {
+            Some(path) => Some(PendingDownload::create(path).await?),
+            None => None,
+        };
+        let mut stream = resp.bytes_stream();
+        let mut downloaded = 0u64;
+        let mut all_bytes = Vec::new();
+        let mut listening = true;
+        loop {
+            let chunk = tokio::select! {
+                biased;
+                change = cancel_rx.changed(), if listening => {
+                    // A dropped sender has no more changes and must not starve the stream.
+                    listening = change.is_ok();
+                    if *cancel_rx.borrow() {return Err(cancelled());}
+                    continue;
+                }
+                c = stream.next() => c,
+            };
+            let Some(chunk) = chunk else { break };
+            let bytes = chunk
+                .map_err(TransportError::from)
+                .map_err(IntervalsError::from)?;
+            if let Some((_, file)) = &mut file {
                 file.write_all(&bytes).await?;
-                downloaded = downloaded.saturating_add(bytes.len() as u64);
-
-                let _ = progress_tx.try_send(crate::DownloadProgress {
-                    bytes_downloaded: downloaded,
-                    total_bytes: total,
-                });
-
-                if *cancel_rx.borrow() {
-                    return Err(IntervalsError::Cancelled {
-                        reason: "download cancelled".to_string(),
-                    });
-                }
-            }
-
-            file.sync_all().await?;
-            Ok(Some(path.to_string_lossy().to_string()))
-        } else {
-            let mut stream = resp.bytes_stream();
-            let mut downloaded: u64 = 0;
-            let mut all_bytes = Vec::new();
-
-            while let Some(chunk) = stream.next().await {
-                let bytes = chunk
-                    .map_err(TransportError::from)
-                    .map_err(IntervalsError::from)?;
-                downloaded = downloaded.saturating_add(bytes.len() as u64);
+            } else {
                 all_bytes.extend_from_slice(&bytes);
-
-                let _ = progress_tx.try_send(crate::DownloadProgress {
-                    bytes_downloaded: downloaded,
-                    total_bytes: total,
-                });
-
-                if *cancel_rx.borrow() {
-                    return Err(IntervalsError::Cancelled {
-                        reason: "download cancelled".to_string(),
-                    });
-                }
             }
-
+            downloaded = downloaded.saturating_add(bytes.len() as u64);
+            let _ = progress_tx.try_send(crate::DownloadProgress {
+                bytes_downloaded: downloaded,
+                total_bytes: total,
+            });
+            if *cancel_rx.borrow() {
+                return Err(cancelled());
+            }
+        }
+        if let (Some((pending, mut file)), Some(path)) = (file, output_path) {
+            file.flush().await?;
+            file.sync_all().await?;
+            drop(file);
+            if *cancel_rx.borrow() {
+                return Err(cancelled());
+            }
+            pending.publish(&path).await?;
+            Ok(Some(path.to_string_lossy().into_owned()))
+        } else {
             Ok(Some(STANDARD.encode(&all_bytes)))
         }
     }

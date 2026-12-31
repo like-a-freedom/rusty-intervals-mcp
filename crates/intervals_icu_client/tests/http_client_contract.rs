@@ -1010,3 +1010,88 @@ async fn upstream_slot_is_held_until_response_body_is_consumed() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn cancelled_download_never_truncates_an_existing_file() {
+    let server = common::setup_mock().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/activity/a1/file"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![1, 2, 3]))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("activity.fit");
+    std::fs::write(&file, b"existing").unwrap();
+    let (progress, _) = tokio::sync::mpsc::channel(1);
+    let (_cancel, cancel_rx) = tokio::sync::watch::channel(true);
+    let result = common::setup_client(&server)
+        .download_activity_file_with_progress("a1", Some(file.clone()), progress, cancel_rx)
+        .await;
+    assert!(matches!(
+        result,
+        Err(intervals_icu_client::IntervalsError::Cancelled { .. })
+    ));
+    assert_eq!(std::fs::read(file).unwrap(), b"existing");
+}
+
+#[tokio::test]
+async fn closing_cancel_channel_does_not_starve_the_file_stream() {
+    let server = common::setup_mock().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/activity/a1/file"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![1, 2, 3]))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("activity.fit");
+    let (progress, _) = tokio::sync::mpsc::channel(1);
+    let (cancel, cancel_rx) = tokio::sync::watch::channel(false);
+    drop(cancel);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        common::setup_client(&server).download_activity_file_with_progress(
+            "a1",
+            Some(file.clone()),
+            progress,
+            cancel_rx,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(std::fs::read(file).unwrap(), [1, 2, 3]);
+}
+
+#[tokio::test]
+async fn incomplete_download_preserves_the_destination() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = ReqwestIntervalsClient::new(
+        &format!("http://{}", listener.local_addr().unwrap()),
+        "i1",
+        SecretString::new("test".into()),
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("activity.fit");
+    std::fs::write(&path, b"existing").unwrap();
+    let serve = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = Vec::new();
+        while !buf.ends_with(b"\r\n\r\n") {
+            buf.push(socket.read_u8().await.unwrap());
+        }
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial")
+            .await
+            .unwrap();
+        socket.shutdown().await.unwrap();
+    };
+    let (_, result) = tokio::join!(
+        serve,
+        client.download_activity_file("a1", Some(path.clone()))
+    );
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(path).unwrap(), b"existing");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}

@@ -1768,6 +1768,7 @@ async fn download_activity_file_with_progress_can_be_cancelled() {
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cancelled.bin");
+    std::fs::write(&path, b"existing").unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel(2);
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
 
@@ -1797,6 +1798,8 @@ async fn download_activity_file_with_progress_can_be_cancelled() {
         }
         e => panic!("expected Cancelled error, got: {e:?}"),
     }
+    assert_eq!(std::fs::read(path).unwrap(), b"existing");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
 #[tokio::test]

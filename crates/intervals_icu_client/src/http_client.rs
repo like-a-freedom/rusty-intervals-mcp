@@ -529,14 +529,17 @@ impl ReqwestIntervalsClient {
 
         if let Some(path) = output_path {
             let mut stream = resp.bytes_stream();
-            let mut file = tokio::fs::File::create(&path).await?;
+            let (pending, mut file) = downloads::PendingDownload::create(&path).await?;
             while let Some(chunk) = stream.next().await {
                 let bytes = chunk
                     .map_err(TransportError::from)
                     .map_err(IntervalsError::from)?;
                 file.write_all(&bytes).await?;
             }
+            file.flush().await?;
             file.sync_all().await?;
+            drop(file);
+            pending.publish(&path).await?;
             return Ok(None);
         }
 
