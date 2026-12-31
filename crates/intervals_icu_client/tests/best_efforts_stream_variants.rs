@@ -179,3 +179,33 @@ async fn best_efforts_prefers_watts_over_distance_and_annotates_stream() {
         Some(303.51666)
     );
 }
+
+#[tokio::test]
+async fn fallback_never_repeats_a_rejected_parameter_set() {
+    let server = common::setup_mock().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/activity/act7/best-efforts"))
+        .respond_with(ResponseTemplate::new(422))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/activity/act7/streams"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"power":[1],"speed":[2]})),
+        )
+        .mount(&server)
+        .await;
+    assert!(
+        common::setup_client(&server)
+            .get_best_efforts("act7", None)
+            .await
+            .is_err()
+    );
+    let mut queries = std::collections::HashSet::new();
+    for req in server.received_requests().await.unwrap() {
+        if req.url.path().ends_with("/best-efforts") {
+            assert!(queries.insert(req.url.clone()), "repeated {}", req.url);
+        }
+    }
+    assert_eq!(queries.len(), 10);
+}

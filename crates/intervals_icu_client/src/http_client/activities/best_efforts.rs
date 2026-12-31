@@ -94,20 +94,21 @@ impl ReqwestIntervalsClient {
         url: &str,
         candidate: &str,
     ) -> Result<Option<serde_json::Value>> {
-        let parameter_sets = [
-            vec![("stream", candidate), ("duration", "60")],
-            vec![("stream", candidate), ("distance", "1000")],
-            vec![("stream", candidate), ("duration", "300")],
-        ];
-        let mut extended_parameter_sets: Vec<Vec<(&str, &str)>> = parameter_sets.to_vec();
-        extended_parameter_sets.push(vec![("stream", candidate), ("count", "8")]);
-        extended_parameter_sets.push(vec![("stream", candidate)]);
+        let mut parameter_sets = Vec::new();
+        // The default ladder already tried these three combinations for power.
+        if candidate != "power" {
+            parameter_sets.extend([
+                vec![("stream", candidate), ("duration", "60")],
+                vec![("stream", candidate), ("distance", "1000")],
+                vec![("stream", candidate), ("duration", "300")],
+            ]);
+        }
+        parameter_sets.push(vec![("stream", candidate), ("count", "8")]);
+        parameter_sets.push(vec![("stream", candidate)]);
 
-        for params in parameter_sets.iter().chain(extended_parameter_sets.iter()) {
-            let query: Vec<(&str, &str)> =
-                params.iter().map(|(key, value)| (*key, *value)).collect();
+        for params in parameter_sets {
             let (response, method, _slot) = self
-                .execute_raw_with_method(self.request(reqwest::Method::GET, url).query(&query))
+                .execute_raw_with_method(self.request(reqwest::Method::GET, url).query(&params))
                 .await?;
             if response.status().is_success() {
                 let value = self.decode_json_response(response, &method).await?;
