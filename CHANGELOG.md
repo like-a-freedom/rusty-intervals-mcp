@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [5.4.1] - 2026-12-31
+
+### Changed
+- Show every edited field in calendar previews, including exact seconds, distance, indoor status and the new local start.
+- Link tool descriptions and coaching prompts to focused guides for planning, calendar edits, activity annotations and profile updates. Existing skill links still work.
+
+### Fixed
+- Check the resulting workout duration against all timed steps and repeats on both preview and apply. Partial edits use the saved values. A mismatch on any selected event blocks the whole batch before the first write.
+- Reject nonpositive timed steps and repeat counts in both calendar tools. Reject ambiguous date selectors and blank description filters that could affect unintended events.
+- Keep existing downloads intact on cancellation or connection failure. Count active body reads toward the upstream concurrency limit and skip duplicate best-efforts requests.
+- Enforce JSON-only raw queries without echoing proxy error pages. Accept valid JSON strings and objects containing a `binary` field.
+
+### Other
+- Update `intervals_icu_client` to `2.23.1`. No new dependencies or configuration changes.
+
 ## [5.4.0] - 2026-12-30
 
 ### Added
